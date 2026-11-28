@@ -288,6 +288,30 @@ describe("AUTO-01 派活纯逻辑", () => {
     expect(selectNext([ready], [queued(ready.path)], new Set([ready.id]))).toBeNull();
   });
 
+  it("AC-5: 单独一行 Partial: yes 的已合并 PR 不算实现,夹在其他文字中的不算该标记", () => {
+    const path = "specs/M0-02-search-tools.md";
+    const mentioned = `Spec: ${path}\n`;
+    const partial = pull({
+      body: `${mentioned}Partial: yes`,
+      files: ["src/agent/loop.ts"],
+      merged: true,
+    });
+    const partialPadded = pull({
+      body: `${mentioned} \tPartial: yes  \n`,
+      files: ["src/agent/loop.ts"],
+      merged: true,
+      number: 2,
+    });
+    const partialInline = pull({
+      body: `${mentioned}回执里提到 Partial: yes 但不是单独一行`,
+      files: ["src/agent/loop.ts"],
+      merged: true,
+      number: 3,
+    });
+    expect(isImplemented(path, [partial, partialPadded])).toBe(false);
+    expect(isImplemented(path, [partialInline])).toBe(true);
+  });
+
   it("AC-6: 派活请求使用仓库、main、autoCreatePR 与模型优先级,指令只替换路径", () => {
     const path = "specs/M0-02-search-tools.md";
     const withModel = spec(path, { model: "composer-2", extra: "SENTINEL-9f3 不能出现在指令里" });
@@ -319,6 +343,7 @@ describe("AUTO-01 派活纯逻辑", () => {
     const template = markdown.slice(fence + 4, markdown.indexOf("\n```", fence));
     const prompt = buildCursorPrompt(withModel);
     expect(prompt).toBe(template.replaceAll("<spec 路径>", path));
+    expect(prompt).toContain("在 PR 描述第二行单独写一行『Partial: yes』,并在回执里说明");
     expect(prompt).not.toContain("<spec 路径>");
     expect(prompt).not.toContain("SENTINEL-9f3");
     expect(prompt.split(path)).toHaveLength(3);

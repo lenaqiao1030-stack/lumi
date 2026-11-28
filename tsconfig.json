@@ -6,7 +6,9 @@
     "moduleResolution": "NodeNext",
     "noUncheckedIndexedAccess": true,
     "noImplicitOverride": true,
-    "skipLibCheck": true
+    "skipLibCheck": true,
+    "allowImportingTsExtensions": true,
+    "noEmit": true
   },
-  "include": ["src", "tests", "evals", "vitest.config.ts"]
+  "include": ["src", "tests", "evals", "vitest.config.ts", ".github/scripts/auto-loop"]
 }

@@ -1,11 +1,11 @@
 import { randomUUID } from "node:crypto";
 import { describeError, runPostToolUse, runPreToolUse } from "./hooks.js";
+import { resolveRunLimits, type BudgetRunResult, type Limits, type LimitsInput, type RunStatus } from "./limits.js";
 import type {
   Hooks,
   Message,
   ModelClient,
   ModelResponse,
-  RunResult,
   ToolCall,
   ToolContext,
   ToolDefinition,
@@ -16,6 +16,36 @@ import type {
 type ToolMessage = Extract<Message, { role: "tool" }>;
 
 type ParsedInput = { ok: true; data: unknown } | { ok: false; message: string };
+
+type StopReason = "timeout" | "aborted";
+
+interface Clock {
+  now(): Date;
+}
+
+interface RunState {
+  runId: string;
+  signal: AbortSignal;
+  limits: Limits;
+  maxTurns: number;
+  clock: Clock;
+  startedAt: number;
+  stop: { reason?: StopReason };
+  abort(reason: StopReason, cause: unknown): void;
+}
+
+interface RunOptions {
+  model: ModelClient;
+  system: string;
+  tools: ToolDefinition[];
+  hooks?: Hooks;
+  input: string;
+  maxTurns: number;
+  limits?: LimitsInput;
+  signal?: AbortSignal;
+  clock?: Clock;
+  newRunId?: () => string;
+}
 
 function validationMessage(error: { issues: ReadonlyArray<{ message: string }> }): string {
   const messages = error.issues
@@ -92,34 +122,79 @@ function linkAbort(parent: AbortSignal, child: AbortController): () => void {
   };
 }
 
+function linkExternal(signal: AbortSignal | undefined, onAbort: (cause: unknown) => void): () => void {
+  if (signal === undefined) {
+    return () => undefined;
+  }
+  const notify = (): void => {
+    onAbort(signal.reason);
+  };
+  if (signal.aborted) {
+    notify();
+    return () => undefined;
+  }
+  signal.addEventListener("abort", notify);
+  return () => {
+    signal.removeEventListener("abort", notify);
+  };
+}
+
+// work 稍后拒绝时不能变成未处理拒绝;调用方仍通过返回的 Promise 拿到同一次失败。
+function withSignal<T>(signal: AbortSignal, work: Promise<T>): Promise<T> {
+  void work.catch(() => undefined);
+  if (signal.aborted) {
+    return Promise.reject(signal.reason ?? new Error("aborted"));
+  }
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = (): void => {
+      reject(signal.reason ?? new Error("aborted"));
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+    work.then(
+      (value) => {
+        signal.removeEventListener("abort", onAbort);
+        resolve(value);
+      },
+      (error: unknown) => {
+        signal.removeEventListener("abort", onAbort);
+        reject(error);
+      },
+    );
+  });
+}
+
+function errorOutput(error: unknown): ToolOutput {
+  return {
+    content: describeError(error),
+    trust: "untrusted",
+    isError: true,
+  };
+}
+
 async function executeWithTimeout(
   tool: ToolDefinition,
   input: unknown,
   ctx: ToolContext,
   controller: AbortController,
 ): Promise<ToolOutput> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
+  if (ctx.signal.aborted) {
+    return errorOutput(ctx.signal.reason ?? new Error("aborted"));
+  }
+  let execution: Promise<ToolOutput>;
   try {
-    return await Promise.race([
-      tool.execute(input, ctx),
-      new Promise<never>((_resolve, reject) => {
-        timer = setTimeout(() => {
-          const error = new Error(`tool "${tool.name}" exceeded timeoutMs ${tool.timeoutMs}`);
-          controller.abort(error);
-          reject(error);
-        }, tool.timeoutMs);
-      }),
-    ]);
+    execution = tool.execute(input, ctx);
   } catch (error) {
-    return {
-      content: describeError(error),
-      trust: "untrusted",
-      isError: true,
-    };
+    return errorOutput(error);
+  }
+  const timer = setTimeout(() => {
+    controller.abort(new Error(`tool "${tool.name}" exceeded timeoutMs ${tool.timeoutMs}`));
+  }, tool.timeoutMs);
+  try {
+    return await withSignal(ctx.signal, execution);
+  } catch (error) {
+    return errorOutput(error);
   } finally {
-    if (timer !== undefined) {
-      clearTimeout(timer);
-    }
+    clearTimeout(timer);
   }
 }
 
@@ -182,69 +257,136 @@ function assistantMessage(response: ModelResponse): Extract<Message, { role: "as
   };
 }
 
-export function runAgent(opts: {
-  model: ModelClient;
-  system: string;
-  tools: ToolDefinition[];
-  hooks?: Hooks;
-  input: string;
-  maxTurns: number;
-}): Promise<RunResult> {
+function endRun(
+  status: RunStatus,
+  messages: Message[],
+  turns: number,
+  extra?: { finalText?: string; error?: string },
+): BudgetRunResult {
+  const result: BudgetRunResult = { status, messages, turns };
+  if (extra?.finalText !== undefined) {
+    result.finalText = extra.finalText;
+  }
+  if (extra?.error !== undefined) {
+    result.error = extra.error;
+  }
+  return result;
+}
+
+function haltReason(state: RunState): StopReason | undefined {
+  if (state.stop.reason !== undefined) {
+    return state.stop.reason;
+  }
+  if (state.signal.aborted) {
+    state.stop.reason = "aborted";
+    return "aborted";
+  }
+  if (state.clock.now().getTime() - state.startedAt >= state.limits.maxDurationMs) {
+    state.abort("timeout", new Error("run exceeded maxDurationMs"));
+    return "timeout";
+  }
+  return undefined;
+}
+
+export function runAgent(opts: RunOptions): Promise<BudgetRunResult> {
+  const resolved = resolveRunLimits(opts.maxTurns, opts.limits);
   const messages: Message[] = [{ role: "user", content: opts.input }];
   const registry = indexTools(opts.tools);
+  const clock = opts.clock ?? { now: () => new Date() };
   const runController = new AbortController();
-  const run = { runId: randomUUID(), signal: runController.signal };
+  const stop: { reason?: StopReason } = {};
+  const state: RunState = {
+    runId: opts.newRunId?.() ?? randomUUID(),
+    signal: runController.signal,
+    limits: resolved.limits,
+    maxTurns: resolved.maxTurns,
+    clock,
+    startedAt: clock.now().getTime(),
+    stop,
+    abort(reason, cause) {
+      if (stop.reason !== undefined) {
+        return;
+      }
+      stop.reason = reason;
+      runController.abort(cause);
+    },
+  };
+  // 不 unref:只挂在 AbortSignal 上、没有其他句柄时,unref 会让进程在超时触发前退出。
+  const timer = setTimeout(() => {
+    state.abort("timeout", new Error("run exceeded maxDurationMs"));
+  }, state.limits.maxDurationMs);
+  const unlinkExternal = linkExternal(opts.signal, (cause) => {
+    state.abort("aborted", cause);
+  });
 
-  return runLoop(opts, messages, registry, run);
+  return runLoop(opts, messages, registry, state).finally(() => {
+    clearTimeout(timer);
+    unlinkExternal();
+  });
 }
 
 async function runLoop(
-  opts: {
-    model: ModelClient;
-    system: string;
-    tools: ToolDefinition[];
-    hooks?: Hooks;
-    maxTurns: number;
-  },
+  opts: RunOptions,
   messages: Message[],
   registry: ReadonlyMap<string, ToolDefinition>,
-  run: { runId: string; signal: AbortSignal },
-): Promise<RunResult> {
+  state: RunState,
+): Promise<BudgetRunResult> {
   let turns = 0;
+  let toolCalls = 0;
+  const usage = { inputTokens: 0, outputTokens: 0 };
+  const run = { runId: state.runId, signal: state.signal };
 
-  while (turns < opts.maxTurns) {
+  while (turns < state.maxTurns) {
+    const halted = haltReason(state);
+    if (halted !== undefined) {
+      return endRun(halted, messages, turns);
+    }
+    // 单次模型调用自身可能超出预算,这是已知限制。只在下一次调用前检查,且按「超过」处理:累计大于上限才停。
+    if (usage.inputTokens + usage.outputTokens > state.limits.maxTotalTokens) {
+      return endRun("budget_exhausted", messages, turns);
+    }
+
     turns += 1;
     let response: ModelResponse;
     try {
-      response = await opts.model.complete({
+      const pending = opts.model.complete({
         system: opts.system,
         messages,
         tools: opts.tools,
-        signal: run.signal,
+        signal: state.signal,
       });
+      response = await withSignal(state.signal, pending);
     } catch (error) {
-      return {
-        status: "error",
-        messages,
-        turns,
-        error: describeError(error),
-      };
+      const haltedAfter = haltReason(state);
+      if (haltedAfter !== undefined) {
+        return endRun(haltedAfter, messages, turns);
+      }
+      return endRun("error", messages, turns, { error: describeError(error) });
     }
 
+    usage.inputTokens += response.usage.inputTokens;
+    usage.outputTokens += response.usage.outputTokens;
     messages.push(assistantMessage(response));
     if (response.toolCalls.length === 0) {
-      return {
-        status: "completed",
-        messages,
-        finalText: response.text,
-        turns,
-      };
+      return endRun("completed", messages, turns, { finalText: response.text });
     }
 
     for (const call of response.toolCalls) {
+      const haltedBefore = haltReason(state);
+      if (haltedBefore !== undefined) {
+        return endRun(haltedBefore, messages, turns);
+      }
+      if (toolCalls >= state.limits.maxToolCalls) {
+        return endRun("max_tool_calls", messages, turns);
+      }
+      toolCalls += 1;
       await performCall(call, registry, opts.hooks, run, messages);
+      const haltedAfter = haltReason(state);
+      if (haltedAfter !== undefined) {
+        return endRun(haltedAfter, messages, turns);
+      }
     }
   }
 
-  return { status: "max_turns", messages, turns };
+  return endRun("max_turns", messages, turns);
 }

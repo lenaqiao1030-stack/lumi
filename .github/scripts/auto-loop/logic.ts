@@ -452,3 +452,311 @@ export function stateAfterDispatch(
     lastError: null,
   };
 }
+
+export type CursorErrorClass = "quota" | "auth" | "busy" | "transient" | "fatal";
+
+export type CursorRunView = {
+  status: string;
+  prUrl: string | null;
+};
+
+export type CursorFailure = {
+  error: CursorErrorClass;
+  httpStatus: number;
+  code: string | null;
+};
+
+export type AdvanceEffect = {
+  state: LoopState;
+  changed: boolean;
+  closeIssue: boolean;
+  notifyHuman: boolean;
+  reason: string | null;
+  warning: string | null;
+};
+
+export type TrackedLoop = {
+  state: LoopState;
+  closed: boolean;
+};
+
+const ACTIVE_RUN_STATUSES = new Set(["CREATING", "RUNNING", "WAITING_FOR_BACKGROUND_WORK"]);
+const FAILED_RUN_STATUSES = new Set(["ERROR", "CANCELLED", "EXPIRED"]);
+
+const AUTH_REASON = "Cursor 密钥失效或方案不支持。建议检查 auto-loop 环境里的密钥和方案权限,修好后把跟踪状态改回 queued。";
+const PARTIAL_REASON = "第一部分已合并,请人工派后续部分。建议按 spec 的拆分方案人工派后续部分,完成后关闭此跟踪 Issue。";
+
+function unchanged(state: LoopState, warning: string | null = null): AdvanceEffect {
+  return { state, changed: false, closeIssue: false, notifyHuman: false, reason: null, warning };
+}
+
+function moved(
+  state: LoopState,
+  patch: Partial<LoopState>,
+  options: { closeIssue?: boolean; notifyHuman?: boolean; reason?: string | null; warning?: string | null } = {},
+): AdvanceEffect {
+  return {
+    state: { ...state, ...patch },
+    changed: true,
+    closeIssue: options.closeIssue ?? false,
+    notifyHuman: options.notifyHuman ?? false,
+    reason: options.reason ?? null,
+    warning: options.warning ?? null,
+  };
+}
+
+function needsHuman(state: LoopState, reason: string, now: string, warning: string | null = null): AdvanceEffect {
+  return moved(
+    state,
+    { status: "needs_human", updatedAt: now, lastError: reason },
+    { notifyHuman: true, reason, warning },
+  );
+}
+
+function readErrorCode(body: unknown): string | null {
+  let value: unknown = body;
+  if (typeof value === "string") {
+    try {
+      value = JSON.parse(value);
+    } catch {
+      return null;
+    }
+  }
+  if (!isRecord(value)) return null;
+  const codes: string[] = [];
+  if (typeof value.code === "string" && value.code !== "") codes.push(value.code);
+  const error = value.error;
+  if (isRecord(error) && typeof error.code === "string" && error.code !== "") codes.push(error.code);
+  return codes.length === 0 ? null : codes.join(" ");
+}
+
+/** 只看 HTTP 状态和错误码字段。文档里的 v1 错误码在 `error.code`。 */
+export function classifyCursorError(httpStatus: number, body: unknown): CursorErrorClass {
+  const code = readErrorCode(body)?.toLowerCase() ?? "";
+  if (httpStatus === 429 || code.includes("usage_limit") || code.includes("rate_limit") || code.includes("quota")) {
+    return "quota";
+  }
+  if (httpStatus === 401 || httpStatus === 403) return "auth";
+  if (httpStatus === 409 || code.includes("busy")) return "busy";
+  if (httpStatus === 0 || httpStatus === 408 || (httpStatus >= 500 && httpStatus <= 599)) return "transient";
+  return "fatal";
+}
+
+export function cursorFailure(httpStatus: number, body: unknown): CursorFailure {
+  return { error: classifyCursorError(httpStatus, body), httpStatus, code: readErrorCode(body) };
+}
+
+export function prNumberFromUrl(url: string): number | null {
+  const match = /\/pull\/(\d+)(?!\d)/.exec(url);
+  if (!match?.[1]) return null;
+  const number = Number(match[1]);
+  return Number.isSafeInteger(number) && number > 0 ? number : null;
+}
+
+export function redactSecrets(text: string, secrets: readonly string[]): string {
+  const unique = [...new Set(secrets.map((secret) => secret.trim()).filter((secret) => secret.length > 0))];
+  unique.sort((left, right) => right.length - left.length);
+  let out = text;
+  for (const secret of unique) out = out.split(secret).join("***");
+  return out;
+}
+
+/** 只接受当前仓库的 GitHub PR 链接,忽略其它主机或其它仓库。 */
+export function pullRequestInRepo(url: string, repo: string): { prUrl: string; prNumber: number } | null {
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== "https:" || parsed.hostname !== "github.com") return null;
+  const escaped = repo.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const match = new RegExp(`^/${escaped}/pull/(\\d+)/?$`).exec(parsed.pathname);
+  const number = match?.[1] === undefined ? Number.NaN : Number(match[1]);
+  if (!Number.isSafeInteger(number) || number <= 0) return null;
+  return { prUrl: `https://github.com/${repo}/pull/${number}`, prNumber: number };
+}
+
+export function needsHumanComment(owner: string, reason: string): string {
+  return `@${owner} 需要你决定:${reason}`;
+}
+
+export function specPathFromTitle(title: string): string | null {
+  const prefix = "[auto-loop] ";
+  if (!title.startsWith(prefix)) return null;
+  const path = title.slice(prefix.length).trim();
+  if (!path.startsWith("specs/") || !path.endsWith(".md") || path.includes("..")) return null;
+  return path;
+}
+
+/** 已关闭的跟踪 Issue 不占进行中名额,也不进入推进列表。 */
+export function openLoopStates(tracked: readonly TrackedLoop[]): LoopState[] {
+  return tracked.filter((item) => !item.closed).map((item) => item.state);
+}
+
+export function readCursorLaunch(body: unknown): { agentId: string; runId: string } | null {
+  if (!isRecord(body)) return null;
+  const agent = body.agent;
+  if (!isRecord(agent) || typeof agent.id !== "string" || agent.id === "") return null;
+  const run = body.run;
+  const runId =
+    isRecord(run) && typeof run.id === "string" && run.id !== ""
+      ? run.id
+      : typeof agent.latestRunId === "string" && agent.latestRunId !== ""
+        ? agent.latestRunId
+        : null;
+  return runId === null ? null : { agentId: agent.id, runId };
+}
+
+export function readCursorRun(body: unknown): CursorRunView | null {
+  if (!isRecord(body) || typeof body.status !== "string" || body.status === "") return null;
+  let prUrl: string | null = null;
+  const git = body.git;
+  if (isRecord(git) && Array.isArray(git.branches)) {
+    for (const branch of git.branches) {
+      if (!isRecord(branch) || typeof branch.prUrl !== "string" || branch.prUrl === "") continue;
+      prUrl = branch.prUrl;
+      break;
+    }
+  }
+  return { status: body.status, prUrl };
+}
+
+export function resumeQuotaWait(state: LoopState, now: string): AdvanceEffect {
+  if (state.status !== "waiting_quota" || state.agentId !== null || state.runId !== null) return unchanged(state);
+  return moved(state, { status: "queued", updatedAt: now, lastError: null });
+}
+
+function failureReason(kind: "poll" | "launch", failure: CursorFailure): string {
+  if (failure.error === "auth") return AUTH_REASON;
+  if (kind === "launch") {
+    return "Cursor 派活失败。建议查看本次 Actions 日志中的 HTTP 状态,确认后把跟踪状态改回 queued,或关闭跟踪 Issue。";
+  }
+  return "查询 Cursor 任务失败。建议查看本次 Actions 日志,确认后关闭跟踪 Issue,或把跟踪状态改回 queued。";
+}
+
+function applyCursorFailure(state: LoopState, now: string, kind: "poll" | "launch", failure: CursorFailure): AdvanceEffect {
+  if (failure.error === "quota") {
+    if (kind === "launch") {
+      return moved(
+        state,
+        {
+          status: "waiting_quota",
+          agentId: null,
+          runId: null,
+          updatedAt: now,
+          lastError: "Cursor 额度或限流,等下一个整点重试",
+        },
+        { warning: "Cursor 额度或限流,已改为等额度,下一次运行重试" },
+      );
+    }
+    return unchanged(state, "查询 Cursor 任务遇到额度或限流,状态保持进行中,下次重试");
+  }
+  if (failure.error === "transient") {
+    const keep = kind === "launch" ? "状态保持排队" : "状态保持进行中";
+    return unchanged(state, `Cursor 请求遇到临时错误,${keep},下次重试`);
+  }
+  return needsHuman(state, failureReason(kind, failure), now);
+}
+
+export function advanceRunning(
+  state: LoopState,
+  now: string,
+  outcome: { ok: true; run: CursorRunView } | { ok: false; failure: CursorFailure },
+  repo?: string,
+): AdvanceEffect {
+  if (state.status !== "running") return unchanged(state);
+  if (state.agentId === null || state.runId === null) {
+    return needsHuman(
+      state,
+      "跟踪状态是进行中,但没有 Cursor 任务编号,无法查询。建议人工核对后把状态改回 queued,或关闭跟踪 Issue。",
+      now,
+    );
+  }
+  if (!outcome.ok) return applyCursorFailure(state, now, "poll", outcome.failure);
+  const { status, prUrl } = outcome.run;
+  if (ACTIVE_RUN_STATUSES.has(status)) return unchanged(state);
+  if (status === "FINISHED" && prUrl !== null) {
+    const accepted = repo === undefined ? null : pullRequestInRepo(prUrl, repo);
+    const prNumber = accepted?.prNumber ?? (repo === undefined ? prNumberFromUrl(prUrl) : null);
+    const acceptedUrl = accepted?.prUrl ?? (prNumber === null ? null : prUrl);
+    if (prNumber === null || acceptedUrl === null) {
+      return needsHuman(
+        state,
+        "Cursor 任务已完成,但 PR 链接不属于当前仓库或无法解析编号。建议核对链接后把跟踪状态改回 queued,或关闭跟踪 Issue。",
+        now,
+      );
+    }
+    return moved(state, { status: "in_review", prUrl: acceptedUrl, prNumber, updatedAt: now, lastError: null });
+  }
+  if (status === "FINISHED") {
+    return needsHuman(
+      state,
+      "Cursor 任务已完成,但结果里没有 PR 链接。建议查看该任务是否推送失败,确认后关闭跟踪 Issue,或把状态改回 queued。",
+      now,
+    );
+  }
+  if (FAILED_RUN_STATUSES.has(status)) {
+    const verb = status === "ERROR" ? "失败" : status === "CANCELLED" ? "已取消" : "已过期";
+    return needsHuman(
+      state,
+      `Cursor 任务${verb}(${status}),没有产出可审查的 PR。建议查看 Cursor 任务后关闭跟踪 Issue,或把状态改回 queued。`,
+      now,
+    );
+  }
+  return needsHuman(
+    state,
+    "Cursor 任务返回了无法识别的状态。建议人工查看任务后关闭跟踪 Issue,或把状态改回 queued。",
+    now,
+  );
+}
+
+export function advanceInReview(
+  state: LoopState,
+  now: string,
+  outcome: { ok: true; pr: { state: "open" | "closed"; merged: boolean; body: string } | null } | { ok: false; failure: CursorFailure },
+): AdvanceEffect {
+  if (state.status !== "in_review") return unchanged(state);
+  if (!outcome.ok) {
+    if (outcome.failure.error === "transient" || outcome.failure.error === "quota") {
+      return unchanged(state, "查询跟踪 PR 遇到临时错误,状态保持审查中,下次重试");
+    }
+    return needsHuman(state, failureReason("poll", outcome.failure), now);
+  }
+  const pr = outcome.pr;
+  if (pr === null) {
+    return needsHuman(
+      state,
+      "找不到跟踪的 PR。建议确认 PR 是否被删除,然后关闭跟踪 Issue,或把状态改回 queued。",
+      now,
+    );
+  }
+  if (pr.state === "open") return unchanged(state);
+  if (pr.merged && isPartialDelivery(pr.body)) return needsHuman(state, PARTIAL_REASON, now);
+  if (pr.merged) {
+    return moved(state, { status: "done", updatedAt: now, lastError: null }, { closeIssue: true });
+  }
+  return needsHuman(
+    state,
+    "跟踪的 PR 已关闭且未合并。建议确认是否放弃这份 spec;若要继续,重新打开 PR 后把跟踪状态改回 in_review。",
+    now,
+  );
+}
+
+export function applyLaunchResult(
+  state: LoopState,
+  now: string,
+  result: { ok: true; agentId: string; runId: string } | { ok: false; failure: CursorFailure },
+): AdvanceEffect {
+  if (result.ok) {
+    return {
+      state: stateAfterDispatch(state, { agentId: result.agentId, runId: result.runId, at: now }),
+      changed: true,
+      closeIssue: false,
+      notifyHuman: false,
+      reason: null,
+      warning: null,
+    };
+  }
+  return applyCursorFailure(state, now, "launch", result.failure);
+}

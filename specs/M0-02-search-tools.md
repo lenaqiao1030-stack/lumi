@@ -1,13 +1,13 @@
 # M0-02 搜索工具:web_search 与 web_fetch
 
-- 状态:草稿(待你冻结 G3)
+- 状态:已冻结(G3)
 - 风险等级:R2(web_fetch 涉及出站网络与 SSRF 防护;合并前由你逐项审阅安全相关测试)
 - 对应设计章节:docs/design/lumi.md 第十章(Tool System、防提示注入)、第九章(研究员工具集)
 - 依赖的前置 spec:M0-01
 
 ## 1. 背景与目标
 
-为领域研究员提供两个只读工具:`web_search`(找候选)与 `web_fetch`(读正文)。两者都属于 `read` 类、并发安全,返回内容一律标记为 `untrusted`。
+为领域研究员提供两个只读工具:`web_search`(找候选)与 `web_fetch`(读正文)。两者都属于 `read` 类,返回内容一律标记为 `untrusted`。
 
 本 spec 只定义搜索提供方的接口并用假实现测试,**不选定具体搜索服务**;真实适配器留给后续 spec(需要你先在 SOP 的 A3 中定搜索 API 选型)。
 
@@ -35,11 +35,11 @@ interface SearchProvider {
 
 // web_search
 //   input:  { query: string (1..200), maxResults?: int (1..10, 默认 5) }
-//   sideEffect: 'read',concurrencySafe: true,timeoutMs: 15000
+//   sideEffect: 'read',timeoutMs: 15000
 
 // web_fetch
 //   input:  { url: string }
-//   sideEffect: 'read',concurrencySafe: true,timeoutMs: 15000
+//   sideEffect: 'read',timeoutMs: 15000
 
 interface FetchDeps {
   fetchImpl: typeof fetch;
@@ -56,7 +56,7 @@ interface FetchDeps {
 
 web_search:
 
-- AC-1:工具定义为 `sideEffect: 'read'`、`concurrencySafe: true`;`inputSchema` 拒绝空 query、超长 query、`maxResults` 越界
+- AC-1:工具定义为 `sideEffect: 'read'`;`inputSchema` 拒绝空 query、超长 query、`maxResults` 越界
 - AC-2:调用 provider,把结果格式化为带编号的文本(title、url、snippet),`trust` 为 `untrusted`
 - AC-3:provider 抛错:返回 `isError: true`,错误信息不含堆栈与任何密钥
 - AC-4:provider 返回 0 条:不是错误,内容明确说明「无结果」

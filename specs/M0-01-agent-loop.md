@@ -1,6 +1,6 @@
 # M0-01 手写 Agent loop 骨架
 
-- 状态:草稿(待你冻结 G3)
+- 状态:已冻结(G3)
 - 风险等级:R2(定义工具权限与 Hook 的骨架,属于治理代码;合并前由你逐项审阅)
 - 对应设计章节:docs/design/lumi.md 第十章(Agent loop、Tool System、Governance)、第十四章(M0)
 - 依赖的前置 spec:无
@@ -42,8 +42,6 @@ interface ToolDefinition<I = unknown> {
   description: string;
   inputSchema: z.ZodType<I>;
   sideEffect: SideEffect;
-  idempotent: boolean;
-  concurrencySafe: boolean;
   timeoutMs: number;
   execute(input: I, ctx: ToolContext): Promise<ToolOutput>;
 }
@@ -83,7 +81,7 @@ function runAgent(opts: {
 
 设计决定:
 
-- 同一轮的多个工具调用:`concurrencySafe` 为 true 的并行执行(并发上限固定常量 4),其余串行;回填的 tool 消息顺序与模型给出的调用顺序一致
+- 同一轮的多个工具调用按模型给出的顺序逐个串行执行,回填的 tool 消息顺序与调用顺序一致(并行执行推迟到真正需要时再加)
 - 工具未显式给出 `trust` 时,按 `untrusted` 处理
 - `preToolUse` 抛异常按 deny 处理(fail-closed);`postToolUse` 抛异常只记录,不影响循环
 
@@ -91,7 +89,7 @@ function runAgent(opts: {
 
 - AC-1:模型返回不含工具调用的文本时,循环在该轮以 `completed` 结束,`finalText` 等于该文本
 - AC-2:模型请求工具时,按 `inputSchema` 解析输入并执行工具,结果以 tool 消息回填,下一轮的模型请求中能看到该消息
-- AC-3:同一轮多个调用,`concurrencySafe` 的并行、其余串行;回填顺序与调用顺序一致
+- AC-3:同一轮多个调用按顺序串行执行;回填顺序与调用顺序一致
 - AC-4:未知工具名:回填 `isError: true` 的 tool 消息,循环继续,不抛异常
 - AC-5:输入不满足 `inputSchema`:回填包含校验失败原因的错误消息,工具不被执行
 - AC-6:工具抛异常或超过 `timeoutMs`:捕获并回填 `isError: true`,循环继续
@@ -105,7 +103,7 @@ function runAgent(opts: {
 
 - 全部使用 `FakeModelClient` 与假工具,禁止真实模型与真实网络
 - 每条 AC 至少一个测试,测试名以 `AC-n:` 开头
-- AC-3 用可控的延迟与完成顺序证明「并行」与「顺序回填」
+- AC-3 用可控的完成顺序证明「串行执行」与「顺序回填」
 - AC-6 的超时测试使用假定时器,不真实等待
 
 ## 6. 涉及文件与依赖
@@ -131,7 +129,7 @@ function runAgent(opts: {
 ## 9. 完成定义
 
 - 所有 AC 有对应测试且通过;`pnpm lint`、`pnpm typecheck`、`pnpm test` 通过
-- 变更约 400 行以内;若超出,拆为 M0-01a(类型与循环核心:AC-1、2、4、5、6、10、11)与 M0-01b(并行、Hook、trust:AC-3、7、8、9)两个 PR
+- 变更约 400 行以内;若超出,拆为 M0-01a(类型与循环核心:AC-1、2、4、5、6、10、11)与 M0-01b(Hook、trust:AC-3、7、8、9)两个 PR
 - 回执完整
 
 ## 10. 开放问题

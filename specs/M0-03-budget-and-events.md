@@ -1,6 +1,6 @@
 # M0-03 预算、超时、取消与事件流
 
-- 状态:草稿(待你冻结 G3)
+- 状态:已冻结(G3)
 - 风险等级:R1
 - 对应设计章节:docs/design/lumi.md 第十章(Agent loop:终止条件写死、事件流)、第十四章(M0)
 - 依赖的前置 spec:M0-01
@@ -73,7 +73,7 @@ function createJsonlSink(write: (line: string) => void): EventSink;
 - AC-5:超过 `maxDurationMs`:以 `timeout` 结束,进行中的模型调用与工具调用收到 abort 信号
 - AC-6:外部 `AbortSignal` 触发:以 `aborted` 结束,级联取消,没有悬挂的 Promise
 - AC-7:每次运行都产生事件序列:`run_started` 为第一个,`run_finished` 为最后一个且恰好一个(包括 error 在内的任何终止方式);同一 `runId`;`seq` 从 1 开始严格递增
-- AC-8:每个 `tool_call_started` 之后都有对应的 `tool_call_finished` 或 `tool_call_denied`;并行工具的事件允许交错,但各自成对
+- AC-8:每个 `tool_call_started` 之后都有对应的 `tool_call_finished` 或 `tool_call_denied`
 - AC-9:`inputSummary` 被截断并脱敏;事件中不含工具返回的正文
 - AC-10:`createJsonlSink` 每个事件输出一行合法 JSON;`write` 抛异常不得中断运行
 - AC-11:`run_finished` 中的 `usage`、`toolCalls`、`durationMs` 与实际一致

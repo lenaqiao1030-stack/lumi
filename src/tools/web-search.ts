@@ -1,63 +1,13 @@
+import type { ToolDefinition } from "../agent/index.js";
+import { z } from "zod";
 import type { SearchHit, SearchProvider } from "./search-provider.js";
 
-const QUERY_MIN = 1;
-const QUERY_MAX = 200;
-const RESULTS_MIN = 1;
-const RESULTS_MAX = 10;
-const DEFAULT_MAX_RESULTS = 5;
+export const webSearchInputSchema = z.object({
+  query: z.string().min(1).max(200),
+  maxResults: z.number().int().min(1).max(10).default(5),
+});
 
-export interface WebSearchInput {
-  query: string;
-  maxResults: number;
-}
-
-export type WebSearchParseResult =
-  | { success: true; data: WebSearchInput }
-  | { success: false };
-
-export interface WebSearchInputSchema {
-  safeParse(input: unknown): WebSearchParseResult;
-}
-
-interface ToolContext {
-  runId: string;
-  signal: AbortSignal;
-}
-
-interface ToolOutput {
-  content: string;
-  trust: "untrusted";
-  isError?: boolean;
-}
-
-function isRecord(input: unknown): input is Record<string, unknown> {
-  return typeof input === "object" && input !== null;
-}
-
-export const webSearchInputSchema: WebSearchInputSchema = {
-  safeParse(input: unknown): WebSearchParseResult {
-    if (!isRecord(input) || typeof input.query !== "string") {
-      return { success: false };
-    }
-    const query = input.query;
-    if (query.length < QUERY_MIN || query.length > QUERY_MAX) {
-      return { success: false };
-    }
-    if (!("maxResults" in input) || input.maxResults === undefined) {
-      return { success: true, data: { query, maxResults: DEFAULT_MAX_RESULTS } };
-    }
-    const maxResults = input.maxResults;
-    if (
-      typeof maxResults !== "number" ||
-      !Number.isInteger(maxResults) ||
-      maxResults < RESULTS_MIN ||
-      maxResults > RESULTS_MAX
-    ) {
-      return { success: false };
-    }
-    return { success: true, data: { query, maxResults } };
-  },
-};
+export type WebSearchInput = z.infer<typeof webSearchInputSchema>;
 
 function formatHits(hits: readonly SearchHit[]): string {
   return hits
@@ -67,14 +17,9 @@ function formatHits(hits: readonly SearchHit[]): string {
     .join("\n\n");
 }
 
-export function createWebSearchTool(provider: SearchProvider): {
-  name: "web_search";
-  description: string;
-  inputSchema: WebSearchInputSchema;
-  sideEffect: "read";
-  timeoutMs: number;
-  execute(input: WebSearchInput, ctx: ToolContext): Promise<ToolOutput>;
-} {
+export function createWebSearchTool(
+  provider: SearchProvider,
+): ToolDefinition<WebSearchInput> {
   return {
     name: "web_search",
     description:

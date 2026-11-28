@@ -7,7 +7,7 @@ import { normalize } from 'node:path';
 import process from 'node:process';
 
 // 显式取用全局能力,使脚本在没有声明 Node 全局变量的 ESLint 配置下也能通过 no-undef
-const { fetch, AbortSignal } = globalThis;
+const { fetch, AbortSignal, TextDecoder } = globalThis;
 
 const MARKER = '<!-- kimi-review -->';
 const MAX_DIFF_CHARS = 120_000;
@@ -130,6 +130,50 @@ async function publish(body) {
   }
 }
 
+function appendSseLine(line, content) {
+  const trimmed = line.trimEnd();
+  if (!trimmed.startsWith('data: ')) return { content, done: false };
+  const payload = trimmed.slice(6);
+  if (payload === '[DONE]') return { content, done: true };
+  try {
+    const chunk = JSON.parse(payload);
+    const piece = chunk?.choices?.[0]?.delta?.content;
+    if (typeof piece === 'string') return { content: content + piece, done: false };
+  } catch {
+    // 无法解析的行跳过
+  }
+  return { content, done: false };
+}
+
+// 流式读取 Kimi SSE 响应,在 KIMI_TIMEOUT_MS 内把 delta.content 拼成完整审查文本
+async function readKimiStream(body) {
+  const decoder = new TextDecoder();
+  const reader = body.getReader();
+  let buffer = '';
+  let content = '';
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const lines = buffer.split('\n');
+      buffer = lines.pop() ?? '';
+      for (const line of lines) {
+        const step = appendSseLine(line, content);
+        content = step.content;
+        if (step.done) return content;
+      }
+    }
+    if (buffer.length > 0) {
+      const step = appendSseLine(buffer, content);
+      return step.content;
+    }
+    return content;
+  } finally {
+    reader.releaseLock();
+  }
+}
+
 async function main() {
   if (!KIMI_API_KEY) return warn('KIMI_API_KEY 未配置,跳过 Kimi 审查');
   if (!KIMI_BASE_URL || !KIMI_MODEL) return warn('KIMI_BASE_URL 或 KIMI_MODEL 未配置(应设为仓库变量),跳过 Kimi 审查');
@@ -192,6 +236,7 @@ async function main() {
     headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${KIMI_API_KEY}` },
     body: JSON.stringify({
       model: KIMI_MODEL,
+      stream: true,
       messages: [
         { role: 'system', content: systemPrompt },
         { role: 'user', content: userMessage },
@@ -200,8 +245,7 @@ async function main() {
     signal: AbortSignal.timeout(KIMI_TIMEOUT_MS),
   });
   if (!res.ok) throw new Error(`Kimi API 返回 ${res.status}`);
-  const data = await res.json();
-  const review = data?.choices?.[0]?.message?.content;
+  const review = await readKimiStream(res.body);
   if (typeof review !== 'string' || review.trim() === '') throw new Error('Kimi 返回内容为空');
 
   const notes = [

@@ -14,7 +14,7 @@ const MAX_DIFF_CHARS = 120_000;
 const MAX_TEXT_CHARS = 30_000;
 const MAX_COMMENT_CHARS = 60_000;
 const MAX_COMMENT_PAGES = 10;
-const KIMI_TIMEOUT_MS = 180_000;
+const KIMI_TIMEOUT_MS = 600_000;
 const GITHUB_TIMEOUT_MS = 30_000;
 // 体积大、价值低的文件不送审,并在材料里明确告知模型
 const EXCLUDED_FROM_DIFF = new Set(['pnpm-lock.yaml']);

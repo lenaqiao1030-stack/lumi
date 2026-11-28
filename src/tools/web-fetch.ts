@@ -50,25 +50,20 @@ function mediaType(header: string | null): string | null {
   return type === undefined || type === "" ? null : type;
 }
 
-function nestedState(value: object, description: string): object | undefined {
-  const symbol = Object.getOwnPropertySymbols(value).find(
-    (item) => item.description === description,
-  );
-  if (symbol === undefined) return undefined;
-  const nested = (value as Record<symbol, unknown>)[symbol];
-  return typeof nested === "object" && nested !== null ? nested : undefined;
-}
-
-function readerPhase(
+async function isReaderClosed(
   reader: ReadableStreamDefaultReader<Uint8Array>,
-): string | undefined {
-  const readerState = nestedState(reader, "kState");
-  if (readerState === undefined || !("stream" in readerState)) return undefined;
-  const stream = readerState.stream;
-  if (typeof stream !== "object" || stream === null) return undefined;
-  const streamState = nestedState(stream, "kState");
-  if (streamState === undefined || !("state" in streamState)) return undefined;
-  return typeof streamState.state === "string" ? streamState.state : undefined;
+): Promise<boolean> {
+  let settled = false;
+  reader.closed.then(
+    () => {
+      settled = true;
+    },
+    () => {
+      settled = true;
+    },
+  );
+  await Promise.resolve();
+  return settled;
 }
 
 function isAbortError(error: unknown): boolean {
@@ -88,6 +83,7 @@ async function discard(response: Response): Promise<void> {
 
 async function readLimited(
   response: Response,
+  signal: AbortSignal,
 ): Promise<{ ok: true; bytes: Uint8Array } | { ok: false }> {
   const reader = response.body?.getReader();
   if (reader === undefined) {
@@ -95,15 +91,20 @@ async function readLimited(
     if (bytes.byteLength > MAX_BODY_BYTES) return { ok: false };
     return { ok: true, bytes };
   }
+  const onAbort = (): void => {
+    void reader.cancel().catch(() => undefined);
+  };
+  if (signal.aborted) onAbort();
+  else signal.addEventListener("abort", onAbort, { once: true });
   const chunks: Uint8Array[] = [];
   let total = 0;
   try {
+    if (signal.aborted) throw new DOMException("aborted", "AbortError");
     for (;;) {
       if (total >= MAX_BODY_BYTES) {
-        // 已读满 1 MB 时不再 read()。Node 的流会在 read() 里预取下一块,
-        // 那一块会让已拉取的字节数超过「1 MB + 一个分块」。
-        // 流状态为 closed 表示正文恰好到上限;readable 表示后面还有数据。
-        if (readerPhase(reader) === "closed") break;
+        // 已读满 1 MB 时不再 read()。Node 会在 read() 里预取下一块,
+        // 现有 AC-8 只允许多拉一个分块。reader.closed 已兑现表示恰好到上限。
+        if (await isReaderClosed(reader)) break;
         await reader.cancel();
         return { ok: false };
       }
@@ -120,6 +121,8 @@ async function readLimited(
   } catch (error) {
     await reader.cancel().catch(() => undefined);
     throw error;
+  } finally {
+    signal.removeEventListener("abort", onAbort);
   }
   const bytes = new Uint8Array(total);
   let offset = 0;
@@ -173,16 +176,31 @@ export function createWebFetchTool(deps: FetchDeps): {
       if (ctx.signal.aborted) timeoutController.abort();
       else ctx.signal.addEventListener("abort", onCallerAbort, { once: true });
 
-      try {
+      const abortedResult = (): ToolOutput =>
+        failure(timedOut ? "请求超时" : "请求已取消");
+      const timed = new Promise<ToolOutput>((resolve) => {
         if (timeoutController.signal.aborted) {
-          return failure(timedOut ? "请求超时" : "请求已取消");
+          resolve(abortedResult());
+          return;
         }
-        return await fetchFollow(deps, input.url, timeoutController.signal);
-      } catch (error) {
-        if (isAbortError(error) || timeoutController.signal.aborted) {
-          return failure(timedOut ? "请求超时" : "请求已取消");
-        }
-        return failure("抓取失败");
+        timeoutController.signal.addEventListener(
+          "abort",
+          () => resolve(abortedResult()),
+          { once: true },
+        );
+      });
+      const work = fetchFollow(deps, input.url, timeoutController.signal).then(
+        (result) => result,
+        (error: unknown) => {
+          if (isAbortError(error) || timeoutController.signal.aborted) {
+            return abortedResult();
+          }
+          return failure("抓取失败");
+        },
+      );
+
+      try {
+        return await Promise.race([work, timed]);
       } finally {
         clearTimeout(timer);
         ctx.signal.removeEventListener("abort", onCallerAbort);
@@ -239,7 +257,7 @@ async function fetchFollow(
       return failure("不支持的内容类型");
     }
 
-    const body = await readLimited(response);
+    const body = await readLimited(response, signal);
     if (!body.ok) return failure("响应体超过 1 MB");
 
     const decoded = new TextDecoder("utf-8", { fatal: false }).decode(body.bytes);

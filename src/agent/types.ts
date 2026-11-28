@@ -1,0 +1,82 @@
+import type { ZodType } from "zod";
+
+export type SideEffect = "read" | "write_internal" | "write_external" | "destructive";
+
+export type Trust = "trusted" | "untrusted";
+
+export interface ToolOutput {
+  content: string;
+  trust?: Trust;
+  isError?: boolean;
+}
+
+export interface ToolContext {
+  runId: string;
+  signal: AbortSignal;
+}
+
+export interface ToolInputSchema<I> {
+  safeParse(
+    input: unknown,
+  ):
+    | { success: true; data: I }
+    | { success: false; error: { issues: ReadonlyArray<{ message: string }> } };
+}
+
+export interface ToolDefinition<I = unknown> {
+  name: string;
+  description: string;
+  // 已有测试的假 schema 与 Zod 4 的 ZodType 不能直接互转,并上结构类型后两边都能赋值。
+  inputSchema: ZodType<I> | ToolInputSchema<I>;
+  sideEffect: SideEffect;
+  timeoutMs: number;
+  execute(input: I, ctx: ToolContext): Promise<ToolOutput>;
+}
+
+export type ToolCall = { id: string; name: string; input: unknown };
+
+export type Message =
+  | { role: "user"; content: string }
+  | { role: "assistant"; content: string; toolCalls: ToolCall[] }
+  | {
+      role: "tool";
+      callId: string;
+      name: string;
+      content: string;
+      trust: Trust;
+      isError: boolean;
+    };
+
+export interface ModelResponse {
+  text: string;
+  toolCalls: ToolCall[];
+  usage: { inputTokens: number; outputTokens: number };
+}
+
+export interface ModelClient {
+  complete(req: {
+    system: string;
+    messages: Message[];
+    tools: ToolDefinition[];
+    signal: AbortSignal;
+  }): Promise<ModelResponse>;
+}
+
+export type PreToolDecision =
+  | { decision: "allow"; input?: unknown }
+  | { decision: "deny"; reason: string };
+
+export interface Hooks {
+  preToolUse?(call: ToolCall, tool: ToolDefinition, ctx: ToolContext): Promise<PreToolDecision>;
+  postToolUse?(call: ToolCall, output: ToolOutput, ctx: ToolContext): Promise<void>;
+}
+
+export type RunStatus = "completed" | "max_turns" | "error";
+
+export interface RunResult {
+  status: RunStatus;
+  messages: Message[];
+  finalText?: string;
+  turns: number;
+  error?: string;
+}

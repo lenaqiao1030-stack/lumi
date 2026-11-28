@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { z } from "zod";
 import { runAgent } from "../../src/agent/index.js";
 import type { Message, ToolContext, ToolDefinition, ToolOutput } from "../../src/agent/index.js";
 import { FakeModelClient, textResponse, toolResponse } from "../helpers/fake-model.js";
@@ -583,5 +584,76 @@ describe("runAgent", () => {
       expect.arrayContaining([expect.objectContaining({ role: "user", content: "hi" })]),
     );
     expect(toolMessages(result.messages).map((message) => message.content)).toEqual(["partial"]);
+  });
+
+  it("AC-2: zod inputSchema 把解析后的数据交给工具,下一轮能看到回填", async () => {
+    const seen: Query[] = [];
+    const tool: ToolDefinition<Query> = {
+      name: "lookup",
+      description: "lookup",
+      inputSchema: z.object({ query: z.string().trim() }),
+      sideEffect: "read",
+      timeoutMs: 1_000,
+      execute: async (input) => {
+        seen.push(input);
+        return { content: "found" };
+      },
+    };
+    const model = new FakeModelClient([
+      toolResponse([{ id: "call-zod", name: "lookup", input: { query: "  lumi  ", extra: true } }]),
+      textResponse("done"),
+    ]);
+
+    const result = await run(model, { tools: [tool], input: "search" });
+
+    expect(seen).toEqual([{ query: "lumi" }]);
+    expect(result.status).toBe("completed");
+    expect(result.finalText).toBe("done");
+    expect(model.requests[1]?.messages).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          role: "tool",
+          callId: "call-zod",
+          name: "lookup",
+          content: "found",
+        }),
+      ]),
+    );
+  });
+
+  it("AC-5: zod inputSchema 校验失败时回填 issue message 且不执行工具", async () => {
+    const schema = z.object({ query: z.string() });
+    const invalid = { query: 1 };
+    const parsed = schema.safeParse(invalid);
+    if (parsed.success) {
+      throw new Error("fixture should fail validation");
+    }
+    const reason = parsed.error.issues[0]?.message;
+    if (reason === undefined || reason.length === 0) {
+      throw new Error("fixture should expose a validation reason");
+    }
+    let executed = false;
+    const tool: ToolDefinition<Query> = {
+      name: "lookup",
+      description: "lookup",
+      inputSchema: schema,
+      sideEffect: "read",
+      timeoutMs: 1_000,
+      execute: async () => {
+        executed = true;
+        return { content: "should-not-run" };
+      },
+    };
+    const model = new FakeModelClient([
+      toolResponse([{ id: "call-zod-bad", name: "lookup", input: invalid }]),
+      textResponse("after invalid"),
+    ]);
+
+    const result = await run(model, { tools: [tool], input: "bad" });
+
+    expect(executed).toBe(false);
+    expect(result.status).toBe("completed");
+    const [message] = toolMessages(result.messages);
+    expect(message?.content).toContain(reason);
   });
 });

@@ -264,13 +264,21 @@ async function fetchFollow(
   }
 }
 
+function hostForGuard(hostname: string): string {
+  if (hostname.startsWith("[") && hostname.endsWith("]")) {
+    return hostname.slice(1, -1);
+  }
+  return hostname;
+}
+
 async function guardTarget(
   deps: FetchDeps,
   raw: string,
 ): Promise<{ ok: true } | { ok: false; message: string }> {
   const validated = validateFetchUrl(raw);
   if (!validated.ok) return validated;
-  const host = validated.url.hostname;
+  // URL.hostname 对 IPv6 字面量带方括号。先去掉再判断；被拦截的字面量不解析、不抓取。
+  const host = hostForGuard(validated.url.hostname);
   if (isIpLiteral(host) && isBlockedIp(host)) {
     return { ok: false, message: "目标地址不被允许" };
   }

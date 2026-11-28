@@ -7,16 +7,26 @@ blockList.addSubnet("10.0.0.0", 8, "ipv4");
 blockList.addSubnet("172.16.0.0", 12, "ipv4");
 blockList.addSubnet("192.168.0.0", 16, "ipv4");
 blockList.addSubnet("169.254.0.0", 16, "ipv4");
+blockList.addSubnet("0.0.0.0", 8, "ipv4");
+blockList.addSubnet("100.64.0.0", 10, "ipv4");
+blockList.addSubnet("224.0.0.0", 4, "ipv4");
+blockList.addSubnet("240.0.0.0", 4, "ipv4");
 
 blockList.addAddress("::1", "ipv6");
+blockList.addAddress("::", "ipv6");
 blockList.addSubnet("fc00::", 7, "ipv6");
 blockList.addSubnet("fe80::", 10, "ipv6");
+blockList.addSubnet("ff00::", 8, "ipv6");
 // IPv4 映射地址（::ffff:0:0/96）按对应 IPv4 网段拦截，含十六进制与展开写法。
 blockList.addSubnet("::ffff:127.0.0.0", 104, "ipv6");
 blockList.addSubnet("::ffff:10.0.0.0", 104, "ipv6");
 blockList.addSubnet("::ffff:172.16.0.0", 108, "ipv6");
 blockList.addSubnet("::ffff:192.168.0.0", 112, "ipv6");
 blockList.addSubnet("::ffff:169.254.0.0", 112, "ipv6");
+blockList.addSubnet("::ffff:0.0.0.0", 104, "ipv6");
+blockList.addSubnet("::ffff:100.64.0.0", 106, "ipv6");
+blockList.addSubnet("::ffff:224.0.0.0", 100, "ipv6");
+blockList.addSubnet("::ffff:240.0.0.0", 100, "ipv6");
 
 export type UrlGuardResult =
   | { ok: true; url: URL }

@@ -13,7 +13,6 @@ import {
   decodeState,
   openLoopStates,
   parseSpec,
-  planCursorLaunch,
   planNewTrackingIssues,
   prNumberFromUrl,
   readCursorLaunch,
@@ -60,6 +59,10 @@ type World = {
   cursorRun: { status: number; body: unknown };
   recorded: Recorded[];
   nextIssue: number;
+  fullIssuePages: boolean;
+  failCommentPosts: number;
+  failLabelPosts: boolean;
+  failPatchContaining: string | null;
 };
 
 function specFile(path: string, model?: string): SpecFile {
@@ -109,6 +112,10 @@ function world(): World {
     cursorRun: { status: 200, body: { id: "run-1", status: "RUNNING", result: "SENTINEL_MODEL_TEXT" } },
     recorded: [],
     nextIssue: 1,
+    fullIssuePages: false,
+    failCommentPosts: 0,
+    failLabelPosts: false,
+    failPatchContaining: null,
   };
 }
 
@@ -155,6 +162,7 @@ function fakeFetch(box: World): typeof fetch {
       return json(201, { name });
     }
     if (path === "/repos/example/lumi/issues" && method === "GET") {
+      if (box.fullIssuePages) return json(200, Array.from({ length: 100 }, () => ({ number: 1, title: "noise", state: "open" })));
       return json(200, box.issues);
     }
     if (path === "/repos/example/lumi/issues" && method === "POST") {
@@ -176,12 +184,14 @@ function fakeFetch(box: World): typeof fetch {
       const issue = box.issues.find((item) => item.number === number);
       const payload = JSON.parse(body ?? "{}") as { body?: string; state?: "open" | "closed" };
       if (!issue) return json(404, {});
+      if (box.failPatchContaining !== null && (payload.body ?? "").includes(box.failPatchContaining)) return json(500, {});
       if (payload.body !== undefined) issue.body = payload.body;
       if (payload.state) issue.state = payload.state;
       return json(200, issue);
     }
     const issueLabels = /^\/repos\/example\/lumi\/issues\/(\d+)\/labels$/.exec(path);
     if (issueLabels && method === "POST") {
+      if (box.failLabelPosts) return json(500, {});
       const number = Number(issueLabels[1]);
       const issue = box.issues.find((item) => item.number === number);
       const payload = JSON.parse(body ?? "{}") as { labels: string[] };
@@ -192,7 +202,15 @@ function fakeFetch(box: World): typeof fetch {
       return json(200, issue.labels);
     }
     const issueComments = /^\/repos\/example\/lumi\/issues\/(\d+)\/comments$/.exec(path);
+    if (issueComments && method === "GET") {
+      const number = Number(issueComments[1]);
+      return json(200, box.comments.filter((item) => item.number === number).map((item) => ({ body: item.body })));
+    }
     if (issueComments && method === "POST") {
+      if (box.failCommentPosts > 0) {
+        box.failCommentPosts -= 1;
+        return json(500, {});
+      }
       const number = Number(issueComments[1]);
       const payload = JSON.parse(body ?? "{}") as { body: string };
       box.comments.push({ number, body: payload.body });
@@ -379,7 +397,14 @@ describe("AUTO-01 派活状态迁移", () => {
     expect(transient.changed).toBe(false);
     expect(transient.state.status).toBe("queued");
     const busy = applyLaunchResult(queued, NOW, { ok: false, failure: { error: "busy", httpStatus: 409, code: "agent_busy" } });
-    expect(busy.changed).toBe(false);
+    expect(busy.state.status).toBe("needs_human");
+    expect(busy.notifyHuman).toBe(true);
+    const foreign = advanceRunning(loopState(SPEC, { status: "running", agentId: "bc-1", runId: "run-1", round: 1 }), NOW, {
+      ok: true,
+      run: { status: "FINISHED", prUrl: "https://github.com/evil/other/pull/12" },
+    }, "example/lumi");
+    expect(foreign.state.status).toBe("needs_human");
+    expect(foreign.reason).toContain("不属于当前仓库");
     const polled = advanceRunning(loopState(SPEC, { status: "running", agentId: "bc-1", runId: "run-1", round: 1 }), NOW, {
       ok: false,
       failure: { error: "quota", httpStatus: 429, code: "rate_limit_exceeded" },
@@ -388,9 +413,9 @@ describe("AUTO-01 派活状态迁移", () => {
     expect(polled.state.status).toBe("running");
   });
 
-  it("AC-12: 密钥字符串替换为 ***", () => {
-    expect(redactSecrets(`token ${KEY} then ${TOKEN}`, [KEY, TOKEN, "", "short"])).toBe("token *** then ***");
-    expect(redactSecrets("untouched", ["tiny"])).toBe("untouched");
+  it("AC-12: 密钥字符串替换为 ***,包括短密钥", () => {
+    expect(redactSecrets(`token ${KEY} then ${TOKEN}`, [KEY, TOKEN, ""])).toBe("token *** then ***");
+    expect(redactSecrets("saw Zz9 in the log", ["Zz9", ""])).toBe("saw *** in the log");
   });
 });
 
@@ -398,6 +423,10 @@ describe("AUTO-01 派活 I/O", () => {
   it("AC-8: 集成:新冻结 spec 连续运行走完 queued、running、in_review、done", async () => {
     const box = world();
     const warnings: string[] = [];
+    const queuedRun = await runDispatch(io(box, [specFile(SPEC)], warnings, { CURSOR_MODEL: " " }));
+    expect(queuedRun.exitCode).toBe(0);
+    expect(stateOf(box.issues[0]).status).toBe("queued");
+    expect(box.issues[0]?.body).toContain("状态：排队");
     const files = [specFile(SPEC, "composer-2")];
     const first = await runDispatch(io(box, files, warnings));
     expect(first.exitCode).toBe(0);
@@ -408,9 +437,18 @@ describe("AUTO-01 派活 I/O", () => {
     expect(post).toHaveLength(1);
     expect(post[0]?.signal).toBe(true);
     expect(Buffer.from((post[0]?.headers.Authorization ?? "").replace("Basic ", ""), "base64").toString("utf8")).toBe(`${KEY}:`);
-    const launch = planCursorLaunch(info(SPEC, "composer-2"), "example/lumi", "fallback-model");
-    expect(launch.ok).toBe(true);
-    if (launch.ok) expect(JSON.parse(post[0]?.body ?? "null")).toEqual(launch.request.body);
+    const sent = JSON.parse(post[0]?.body ?? "null") as {
+      autoCreatePR?: boolean;
+      model?: { id?: string };
+      repos?: { url?: string; startingRef?: string }[];
+      prompt?: { text?: string };
+    };
+    expect(sent.autoCreatePR).toBe(true);
+    expect(sent.model).toEqual({ id: "composer-2" });
+    expect(sent.repos).toEqual([{ url: "https://github.com/example/lumi", startingRef: "main" }]);
+    expect(sent.prompt?.text?.startsWith("实现 specs/M0-02-search-tools.md。")).toBe(true);
+    expect(sent.prompt?.text).not.toContain("SENTINEL_SPEC_BODY");
+    expect(sent.prompt?.text).not.toContain("<spec 路径>");
     expect(box.issues[0]?.body).not.toContain("SENTINEL_SPEC_BODY");
     expect(REQUEST_TIMEOUT_MS).toBe(30_000);
 
@@ -524,7 +562,7 @@ describe("AUTO-01 派活 I/O", () => {
     expect(cursorPosts(partial)).toHaveLength(0);
   });
 
-  it("AC-9: quota 下次运行重试,auth 转 needs_human,transient 与 busy 保持原状态", async () => {
+  it("AC-9: quota 下次运行重试,auth 与 busy 转 needs_human,transient 保持原状态", async () => {
     const quota = world();
     quota.cursorCreate = { status: 429, body: { error: { code: "rate_limit_exceeded", message: `SENTINEL_MODEL_TEXT ${KEY}` } } };
     const quotaWarnings: string[] = [];
@@ -559,10 +597,10 @@ describe("AUTO-01 派活 I/O", () => {
 
     const busy = world();
     busy.cursorCreate = { status: 409, body: { error: { code: "agent_busy", message: "SENTINEL_MODEL_TEXT" } } };
-    const busyWarnings: string[] = [];
-    await runDispatch(io(busy, [specFile(SPEC, "composer-2")], busyWarnings));
-    expect(stateOf(busy.issues[0]).status).toBe("queued");
-    expect(busyWarnings.some((line) => line.includes("忙碌"))).toBe(true);
+    await runDispatch(io(busy, [specFile(SPEC, "composer-2")], []));
+    expect(stateOf(busy.issues[0]).status).toBe("needs_human");
+    expect(busy.comments[0]?.body).toContain("@octocat 需要你决定:");
+    expect(busy.issues[0]?.body).not.toContain("SENTINEL_MODEL_TEXT");
 
     const poll = world();
     poll.issues.push(issueFrom(loopState(SPEC, { status: "running", agentId: "bc-1", runId: "run-1", round: 1 })));
@@ -630,6 +668,87 @@ describe("AUTO-01 派活 I/O", () => {
     expect(blob).not.toContain("SENTINEL_MODEL_TEXT");
     expect(warnings.some((line) => line.includes("***"))).toBe(true);
     expect(stateOf(box.issues[0]).status).toBe("needs_human");
+  });
+
+  it("AC-12: 短密钥出现在错误码里时日志和 Issue 仍被打码", async () => {
+    const box = world();
+    box.cursorCreate = { status: 400, body: { error: { code: "bad_Zz9", message: "Zz9 SENTINEL_MODEL_TEXT" } } };
+    const warnings: string[] = [];
+    await runDispatch(io(box, [specFile(SPEC, "composer-2")], warnings, { CURSOR_API_KEY: "Zz9" }));
+    const blob = [warnings.join("\n"), box.issues[0]?.body ?? "", box.comments.map((item) => item.body).join("\n")].join("\n");
+    expect(blob).not.toContain("Zz9");
+    expect(warnings.some((line) => line.includes("***"))).toBe(true);
+  });
+
+  it("AC-11: 已有标签或评论失败时仍会 @ 所有者,下一轮补发", async () => {
+    const labeled = world();
+    labeled.issues.push(
+      issueFrom(loopState(SPEC, { status: "running", agentId: "bc-1", runId: "run-1", round: 1 }), { labels: ["auto-loop", "needs-human"] }),
+    );
+    labeled.cursorRun = { status: 200, body: { status: "ERROR", result: "SENTINEL_MODEL_TEXT" } };
+    await runDispatch(io(labeled, [specFile(SPEC, "composer-2")], []));
+    expect(labeled.comments).toHaveLength(1);
+    expect(labeled.comments[0]?.body).toContain("@octocat 需要你决定:");
+
+    const flaky = world();
+    flaky.failCommentPosts = 1;
+    flaky.issues.push(issueFrom(loopState(SPEC, { status: "running", agentId: "bc-1", runId: "run-1", round: 1 })));
+    flaky.cursorRun = { status: 200, body: { status: "CANCELLED" } };
+    const warnings: string[] = [];
+    await runDispatch(io(flaky, [specFile(SPEC, "composer-2")], warnings));
+    expect(flaky.comments).toEqual([]);
+    expect(stateOf(flaky.issues[0]).status).toBe("needs_human");
+    expect(warnings.some((line) => line.includes("评论失败"))).toBe(true);
+    await runDispatch(io(flaky, [specFile(SPEC, "composer-2")], warnings));
+    expect(flaky.comments).toHaveLength(1);
+    expect(flaky.comments[0]?.body).toContain("已取消");
+
+    const labelDown = world();
+    labelDown.failLabelPosts = true;
+    labelDown.issues.push(issueFrom(loopState(SPEC, { status: "running", agentId: "bc-1", runId: "run-1", round: 1 })));
+    labelDown.cursorRun = { status: 200, body: { status: "EXPIRED" } };
+    const labelWarnings: string[] = [];
+    await runDispatch(io(labelDown, [specFile(SPEC, "composer-2")], labelWarnings));
+    expect(labelDown.comments).toHaveLength(1);
+    expect(labelWarnings.some((line) => line.includes("加 needs-human 标签失败"))).toBe(true);
+  });
+
+  it("AC-2: 列表超过 10 页时中止,不创建 Issue 也不派活", async () => {
+    const box = world();
+    box.fullIssuePages = true;
+    const warnings: string[] = [];
+    const result = await runDispatch(io(box, [specFile(SPEC, "composer-2")], warnings));
+    expect(result.exitCode).toBe(0);
+    expect(warnings.some((line) => line.includes("超过 10 页"))).toBe(true);
+    expect(box.issues).toEqual([]);
+    expect(cursorPosts(box)).toHaveLength(0);
+  });
+
+  it("AC-7: 其它仓库的 PR 链接不进入审查", async () => {
+    const box = world();
+    box.issues.push(issueFrom(loopState(SPEC, { status: "running", agentId: "bc-1", runId: "run-1", round: 1 })));
+    box.cursorRun = {
+      status: 200,
+      body: { status: "FINISHED", result: "SENTINEL_MODEL_TEXT", git: { branches: [{ prUrl: "https://github.com/evil/other/pull/12" }] } },
+    };
+    await runDispatch(io(box, [specFile(SPEC, "composer-2")], []));
+    expect(stateOf(box.issues[0]).status).toBe("needs_human");
+    expect(box.comments[0]?.body).toContain("不属于当前仓库");
+    expect(box.issues[0]?.body).not.toContain("evil/other");
+  });
+
+  it("AC-9: Cursor 已创建但 Issue 写回失败时,下一轮不再派活", async () => {
+    const box = world();
+    box.failPatchContaining = '"agentId":"bc-1"';
+    const warnings: string[] = [];
+    await runDispatch(io(box, [specFile(SPEC, "composer-2")], warnings));
+    expect(cursorPosts(box)).toHaveLength(1);
+    expect(warnings.some((line) => line.includes("不会再次派活"))).toBe(true);
+    expect(stateOf(box.issues[0]).agentId).toBeNull();
+    await runDispatch(io(box, [specFile(SPEC, "composer-2")], warnings));
+    expect(cursorPosts(box)).toHaveLength(1);
+    expect(stateOf(box.issues[0]).status).toBe("needs_human");
+    expect(box.comments.some((item) => item.body.includes("没有 Cursor 任务编号"))).toBe(true);
   });
 
   it("AC-3: 正文损坏时不覆盖,并占用名额因此不派下一份", async () => {

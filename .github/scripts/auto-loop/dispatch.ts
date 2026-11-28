@@ -69,7 +69,7 @@ type Gh =
   | { kind: "auth" }
   | { kind: "error"; status: number; body: unknown };
 
-type Listed = { ok: true; items: unknown[] } | { ok: false; auth: boolean };
+type Listed = { ok: true; items: unknown[] } | { ok: false; auth: boolean; truncated: boolean };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -219,16 +219,24 @@ export async function runDispatch(io: DispatchIO): Promise<{ exitCode: number }>
     for (let page = 1; page <= 10; page += 1) {
       const sep = path.includes("?") ? "&" : "?";
       const listed = await github("GET", `${path}${sep}per_page=100&page=${page}`);
-      if (listed.kind === "auth") return { ok: false, auth: true };
-      if (listed.kind !== "ok" || !Array.isArray(listed.body)) return { ok: false, auth: false };
+      if (listed.kind === "auth") return { ok: false, auth: true, truncated: false };
+      if (listed.kind !== "ok" || !Array.isArray(listed.body)) return { ok: false, auth: false, truncated: false };
       items.push(...listed.body);
-      if (listed.body.length < 100) break;
+      if (listed.body.length < 100) return { ok: true, items };
+      if (page === 10) return { ok: false, auth: false, truncated: true };
     }
     return { ok: true, items };
   };
 
+  const listHalt = (list: Listed, what: string): { exitCode: number } | null => {
+    if (list.ok) return null;
+    if (list.auth) return halt("GitHub 令牌失效或权限不足,本次不派活");
+    if (list.truncated) return halt(`${what}超过 10 页,本次不派活,避免漏读`);
+    return halt(`读取${what}失败,本次不派活`);
+  };
+
   const issueList = await listAll(`/repos/${repo}/issues?state=all&labels=auto-loop`);
-  if (!issueList.ok) return halt(issueList.auth ? "GitHub 令牌失效或权限不足,本次不派活" : "读取跟踪 Issue 失败,本次不派活");
+  if (!issueList.ok) return listHalt(issueList, "跟踪 Issue") ?? halt("读取跟踪 Issue 失败,本次不派活");
   const issues: LiveIssue[] = [];
   for (const item of issueList.items) {
     const issue = readIssue(item);
@@ -236,7 +244,7 @@ export async function runDispatch(io: DispatchIO): Promise<{ exitCode: number }>
   }
 
   const pullList = await listAll(`/repos/${repo}/pulls?state=all`);
-  if (!pullList.ok) return halt(pullList.auth ? "GitHub 令牌失效或权限不足,本次不派活" : "读取 PR 列表失败,本次不派活");
+  if (!pullList.ok) return listHalt(pullList, "PR 列表") ?? halt("读取 PR 列表失败,本次不派活");
   const views: PullRequestView[] = [];
   for (const item of pullList.items) {
     const pull = readPull(item);
@@ -244,7 +252,7 @@ export async function runDispatch(io: DispatchIO): Promise<{ exitCode: number }>
     let filesChanged: string[] = [];
     if (pull.merged && pull.body.includes("Spec: ")) {
       const fileList = await listAll(`/repos/${repo}/pulls/${pull.number}/files`);
-      if (!fileList.ok) return halt(fileList.auth ? "GitHub 令牌失效或权限不足,本次不派活" : "读取 PR 文件列表失败,本次不派活");
+      if (!fileList.ok) return listHalt(fileList, "PR 文件列表") ?? halt("读取 PR 文件列表失败,本次不派活");
       const parsed = readFiles(fileList.items);
       if (parsed === null) return halt("PR 文件列表无法解析,本次不派活");
       filesChanged = parsed;
@@ -282,27 +290,42 @@ export async function runDispatch(io: DispatchIO): Promise<{ exitCode: number }>
     return "fail";
   };
 
-  const comment = async (issue: LiveIssue, reason: string): Promise<"auth" | "ok"> => {
-    if (issue.labels.has("needs-human")) return "ok";
+  const hasNotice = async (number: number): Promise<"yes" | "no" | "auth" | "fail"> => {
+    const listed = await listAll(`/repos/${repo}/issues/${number}/comments`);
+    if (!listed.ok) return listed.auth ? "auth" : "fail";
+    const needle = `@${owner} 需要你决定:`;
+    for (const item of listed.items) {
+      if (isRecord(item) && typeof item.body === "string" && item.body.includes(needle)) return "yes";
+    }
+    return "no";
+  };
+
+  const comment = async (issue: LiveIssue, reason: string): Promise<"auth" | "ok" | "fail"> => {
     const labeled = await ensureLabel("needs-human", "B60205", "需要人决定");
     if (labeled === "auth") return "auth";
-    if (labeled !== "ok") return "ok";
-    const added = await github("POST", `/repos/${repo}/issues/${issue.number}/labels`, { labels: ["needs-human"] });
-    if (added.kind === "auth") return "auth";
-    if (added.kind !== "ok") {
-      warn("给跟踪 Issue 加 needs-human 标签失败");
-      return "ok";
+    if (labeled === "ok") {
+      const added = await github("POST", `/repos/${repo}/issues/${issue.number}/labels`, { labels: ["needs-human"] });
+      if (added.kind === "auth") return "auth";
+      if (added.kind === "ok" || (added.kind === "error" && added.status === 422)) issue.labels.add("needs-human");
+      else warn("给跟踪 Issue 加 needs-human 标签失败");
+    } else {
+      warn("needs-human 标签不可用,仍尝试发表评论");
     }
-    issue.labels.add("needs-human");
+    const seen = await hasNotice(issue.number);
+    if (seen === "auth") return "auth";
+    if (seen === "yes") return "ok";
     const noted = await github("POST", `/repos/${repo}/issues/${issue.number}/comments`, {
       body: redactSecrets(needsHumanComment(owner, reason), secrets),
     });
     if (noted.kind === "auth") return "auth";
-    if (noted.kind !== "ok") warn("发表 needs_human 评论失败");
+    if (noted.kind !== "ok") {
+      warn("发表 needs_human 评论失败,下次运行重试");
+      return "fail";
+    }
     return "ok";
   };
 
-  const persist = async (issue: LiveIssue, effect: AdvanceEffect): Promise<"auth" | "ok"> => {
+  const persist = async (issue: LiveIssue, effect: AdvanceEffect): Promise<"auth" | "ok" | "fail"> => {
     if (effect.warning) warn(effect.warning);
     if (effect.changed) {
       const plan = planBodyWrite(issue.body, effect.state);
@@ -313,7 +336,7 @@ export async function runDispatch(io: DispatchIO): Promise<{ exitCode: number }>
       if (written.kind === "auth") return "auth";
       if (written.kind !== "ok") {
         warn("更新跟踪 Issue 失败,本次状态可能没有写回");
-        return "ok";
+        return "fail";
       }
       issue.body = payload.body;
       issue.state = effect.state;
@@ -332,8 +355,13 @@ export async function runDispatch(io: DispatchIO): Promise<{ exitCode: number }>
       continue;
     }
     let effect: AdvanceEffect | null = null;
+    if (issue.state.status === "needs_human") {
+      const reason = issue.state.lastError ?? "跟踪状态需要你决定。建议查看 Issue 后关闭它,或把状态改回 queued。";
+      if ((await comment(issue, reason)) === "auth") return halt("GitHub 令牌失效或权限不足,本次不派活");
+      continue;
+    }
     if (issue.state.status === "waiting_quota") effect = resumeQuotaWait(issue.state, now);
-    else if (issue.state.status === "running") effect = advanceRunning(issue.state, now, await pollCursor(issue.state));
+    else if (issue.state.status === "running") effect = advanceRunning(issue.state, now, await pollCursor(issue.state), repo);
     else if (issue.state.status === "in_review") {
       const review = await pollPull(issue.state);
       if (review === "auth") return halt("GitHub 令牌失效或权限不足,本次不派活");
@@ -387,6 +415,18 @@ export async function runDispatch(io: DispatchIO): Promise<{ exitCode: number }>
   if (!launch.ok) return halt(launch.warning);
   const target = issues.find((issue) => !issue.closed && issue.state?.spec === picked.path && issue.state.status === "queued");
   if (!target?.state) return halt("选中的 spec 没有可更新的排队 Issue,不派活");
+  const queuedSnapshot = target.state;
+  const claim: AdvanceEffect = {
+    state: { ...queuedSnapshot, status: "running", agentId: null, runId: null, updatedAt: now, lastError: "正在创建 Cursor 任务" },
+    changed: true,
+    closeIssue: false,
+    notifyHuman: false,
+    reason: null,
+    warning: null,
+  };
+  const claimed = await persist(target, claim);
+  if (claimed === "auth") return halt("GitHub 令牌失效或权限不足,本次不派活");
+  if (claimed !== "ok") return halt("无法记下进行中状态,本次不调用 Cursor");
 
   const createdAgent = await send(io.fetch, launch.request.url, {
     method: launch.request.method,
@@ -399,8 +439,11 @@ export async function runDispatch(io: DispatchIO): Promise<{ exitCode: number }>
   });
   const result = launchResult(createdAgent);
   if (!result.ok) warn(cursorTechnical(createdAgent.status, createdAgent.body));
-  if ((await persist(target, applyLaunchResult(target.state, now, result))) === "auth") {
-    return halt("GitHub 令牌失效或权限不足,本次不派活");
+  const effect = applyLaunchResult(queuedSnapshot, now, result);
+  const written = await persist(target, effect.changed ? effect : { ...effect, changed: true });
+  if (written === "auth") return halt("GitHub 令牌失效或权限不足,本次不派活");
+  if (written === "fail" && result.ok) {
+    warn(`Cursor 任务已创建(${result.agentId} / ${result.runId}),跟踪 Issue 没有写回。下次运行转为需要你决定,不会再次派活。`);
   }
   return { exitCode: 0 };
 
@@ -494,7 +537,8 @@ function defaultIO(): DispatchIO {
     now: () => new Date().toISOString(),
     readSpecs: () => readSpecFiles(process.cwd()),
     warn: (message) => {
-      console.warn(message);
+      const escaped = message.replace(/%/g, "%25").replace(/\r/g, "%0D").replace(/\n/g, "%0A");
+      console.warn(`::warning::${escaped}`);
     },
   };
 }

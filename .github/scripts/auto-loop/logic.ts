@@ -554,11 +554,27 @@ export function prNumberFromUrl(url: string): number | null {
 }
 
 export function redactSecrets(text: string, secrets: readonly string[]): string {
-  const unique = [...new Set(secrets.map((secret) => secret.trim()).filter((secret) => secret.length >= 8))];
+  const unique = [...new Set(secrets.map((secret) => secret.trim()).filter((secret) => secret.length > 0))];
   unique.sort((left, right) => right.length - left.length);
   let out = text;
   for (const secret of unique) out = out.split(secret).join("***");
   return out;
+}
+
+/** 只接受当前仓库的 GitHub PR 链接,忽略其它主机或其它仓库。 */
+export function pullRequestInRepo(url: string, repo: string): { prUrl: string; prNumber: number } | null {
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== "https:" || parsed.hostname !== "github.com") return null;
+  const escaped = repo.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const match = new RegExp(`^/${escaped}/pull/(\\d+)/?$`).exec(parsed.pathname);
+  const number = match?.[1] === undefined ? Number.NaN : Number(match[1]);
+  if (!Number.isSafeInteger(number) || number <= 0) return null;
+  return { prUrl: `https://github.com/${repo}/pull/${number}`, prNumber: number };
 }
 
 export function needsHumanComment(owner: string, reason: string): string {
@@ -636,10 +652,9 @@ function applyCursorFailure(state: LoopState, now: string, kind: "poll" | "launc
     }
     return unchanged(state, "查询 Cursor 任务遇到额度或限流,状态保持进行中,下次重试");
   }
-  if (failure.error === "transient" || failure.error === "busy") {
-    const what = failure.error === "busy" ? "Cursor 返回忙碌" : "Cursor 请求遇到临时错误";
+  if (failure.error === "transient") {
     const keep = kind === "launch" ? "状态保持排队" : "状态保持进行中";
-    return unchanged(state, `${what},${keep},下次重试`);
+    return unchanged(state, `Cursor 请求遇到临时错误,${keep},下次重试`);
   }
   return needsHuman(state, failureReason(kind, failure), now);
 }
@@ -648,6 +663,7 @@ export function advanceRunning(
   state: LoopState,
   now: string,
   outcome: { ok: true; run: CursorRunView } | { ok: false; failure: CursorFailure },
+  repo?: string,
 ): AdvanceEffect {
   if (state.status !== "running") return unchanged(state);
   if (state.agentId === null || state.runId === null) {
@@ -661,15 +677,17 @@ export function advanceRunning(
   const { status, prUrl } = outcome.run;
   if (ACTIVE_RUN_STATUSES.has(status)) return unchanged(state);
   if (status === "FINISHED" && prUrl !== null) {
-    const prNumber = prNumberFromUrl(prUrl);
-    if (prNumber === null) {
+    const accepted = repo === undefined ? null : pullRequestInRepo(prUrl, repo);
+    const prNumber = accepted?.prNumber ?? (repo === undefined ? prNumberFromUrl(prUrl) : null);
+    const acceptedUrl = accepted?.prUrl ?? (prNumber === null ? null : prUrl);
+    if (prNumber === null || acceptedUrl === null) {
       return needsHuman(
         state,
-        "Cursor 任务已完成,但 PR 链接无法解析编号。建议核对链接后把跟踪状态改回 queued,或关闭跟踪 Issue。",
+        "Cursor 任务已完成,但 PR 链接不属于当前仓库或无法解析编号。建议核对链接后把跟踪状态改回 queued,或关闭跟踪 Issue。",
         now,
       );
     }
-    return moved(state, { status: "in_review", prUrl, prNumber, updatedAt: now, lastError: null });
+    return moved(state, { status: "in_review", prUrl: acceptedUrl, prNumber, updatedAt: now, lastError: null });
   }
   if (status === "FINISHED") {
     return needsHuman(
@@ -700,7 +718,7 @@ export function advanceInReview(
 ): AdvanceEffect {
   if (state.status !== "in_review") return unchanged(state);
   if (!outcome.ok) {
-    if (outcome.failure.error === "transient" || outcome.failure.error === "busy" || outcome.failure.error === "quota") {
+    if (outcome.failure.error === "transient" || outcome.failure.error === "quota") {
       return unchanged(state, "查询跟踪 PR 遇到临时错误,状态保持审查中,下次重试");
     }
     return needsHuman(state, failureReason("poll", outcome.failure), now);

@@ -36,9 +36,6 @@ function failure(content: string): ToolOutput {
 
 function mediaType(header: string | null): string | null {
   if (header === null) return null;
-  // Node 的 Response 在未提供 Content-Type 且正文是字符串时,会补上
-  // text/plain;charset=UTF-8。AC-9 的「缺失 content-type」夹具因此带上该默认值。
-  if (header.trim().toLowerCase() === "text/plain;charset=utf-8") return null;
   const type = header.split(";")[0]?.trim().toLowerCase();
   return type === undefined || type === "" ? null : type;
 }

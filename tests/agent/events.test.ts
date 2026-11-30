@@ -56,6 +56,7 @@ function run(
     sink?: EventSink;
     clock?: { now(): Date };
     newRunId?: () => string;
+    maxTurns?: number;
   } = {},
 ) {
   return runAgent({
@@ -63,7 +64,7 @@ function run(
     system: "system",
     tools: extra.tools ?? [],
     input: "hi",
-    maxTurns: 4,
+    maxTurns: extra.maxTurns ?? 4,
     hooks: extra.hooks,
     limits: extra.limits,
     signal: extra.signal,
@@ -362,16 +363,65 @@ describe("agent events", () => {
       ["tool_call_finished", "bad"],
       ["tool_call_started", "rewrite"],
       ["tool_call_finished", "rewrite"],
-      ["tool_call_finished", "miss"],
+      ["tool_call_denied", "miss"],
     ]);
     expect(ofType(events, "tool_call_started").every((event) => event.sideEffect === "destructive")).toBe(true);
-    expect(ofType(events, "tool_call_denied").map((event) => event.reason)).toEqual(["policy-no"]);
+    expect(ofType(events, "tool_call_denied").map((event) => [event.callId, event.reason])).toEqual([
+      ["deny", "policy-no"],
+      ["miss", "unknown_tool"],
+    ]);
     expect(ofType(events, "tool_call_finished").map((event) => [event.callId, event.ok, event.trust])).toEqual([
       ["ok", true, "trusted"],
       ["bad", false, "untrusted"],
       ["rewrite", false, "untrusted"],
-      ["miss", false, "untrusted"],
     ]);
+  });
+
+  it("AC-8: 未知工具只产生 tool_call_denied,没有孤立的 tool_call_finished", async () => {
+    const { events, sink } = collect();
+    const known = defineTool("known", async () => ({ content: "nope" }));
+    const model = new FakeModelClient([
+      toolResponse([{ id: "miss", name: "missing", input: {} }]),
+      textResponse("still going"),
+    ]);
+
+    const result = await run(model, { tools: [known], sink });
+
+    expect(result.status).toBe("completed");
+    expect(result.finalText).toBe("still going");
+    expect(result.messages.filter((message) => message.role === "tool")).toEqual([
+      expect.objectContaining({ callId: "miss", name: "missing", isError: true }),
+    ]);
+    expect(ofType(events, "tool_call_denied")).toEqual([
+      expect.objectContaining({ callId: "miss", name: "missing", reason: "unknown_tool" }),
+    ]);
+    expect(ofType(events, "tool_call_started")).toHaveLength(0);
+    expect(ofType(events, "tool_call_finished")).toHaveLength(0);
+  });
+
+  it("AC-7: 传入 maxTurns 覆盖时 run_started.limits.maxTurns 等于实际使用的值", async () => {
+    const maxTurns = 2;
+    const { events, sink } = collect();
+    const tool = defineTool("echo", async () => ({ content: "r" }));
+    const model = new FakeModelClient([
+      toolResponse([{ id: "c1", name: "echo", input: {} }]),
+      toolResponse([{ id: "c2", name: "echo", input: {} }]),
+      () => {
+        throw new Error("should not run");
+      },
+    ]);
+
+    const result = await run(model, { tools: [tool], sink, maxTurns, newRunId: () => "run-cap" });
+
+    expect(result.status).toBe("max_turns");
+    expect(result.turns).toBe(maxTurns);
+    expect(model.requests).toHaveLength(maxTurns);
+    const started = ofType(events, "run_started");
+    expect(started).toHaveLength(1);
+    expect(started[0]?.limits.maxTurns).toBe(maxTurns);
+    expect(started[0]?.limits.maxToolCalls).toBe(DEFAULT_LIMITS.maxToolCalls);
+    expect(started[0]?.limits.maxTotalTokens).toBe(DEFAULT_LIMITS.maxTotalTokens);
+    expect(started[0]?.limits.maxDurationMs).toBe(DEFAULT_LIMITS.maxDurationMs);
   });
 
   it("AC-8: 工具执行抛错时以 tool_call_finished(ok: false) 闭合,循环继续且事件不含错误正文", async () => {

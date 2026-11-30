@@ -257,10 +257,14 @@ async function performCall(
   const startedAt = clock.now().getTime();
   const tool = registry.get(call.name);
   if (tool === undefined) {
-    const content = `Unknown tool: ${call.name}`;
-    messages.push(errorToolMessage(call, content));
-    // 未知工具没有 sideEffect,发不出 tool_call_started。失败仍记 finished,避免审计缺口。
-    emitToolFinished(recorder, call, content, "untrusted", false, startedAt, clock);
+    messages.push(errorToolMessage(call, `Unknown tool: ${call.name}`));
+    // 未知工具没有 sideEffect,不发 started / finished,只记 denied。
+    recorder.emit({
+      type: "tool_call_denied",
+      callId: call.id,
+      name: call.name,
+      reason: "unknown_tool",
+    });
     return;
   }
 
@@ -456,7 +460,10 @@ async function runLoop(
   };
 
   try {
-    recorder.emit({ type: "run_started", limits: { ...state.limits } });
+    recorder.emit({
+      type: "run_started",
+      limits: { ...state.limits, maxTurns: state.maxTurns },
+    });
     while (turns < state.maxTurns) {
       const halted = haltReason(state);
       if (halted !== undefined) {

@@ -42,4 +42,43 @@ describe("Limits", () => {
     ).toThrow(LimitsConfigError);
     expect(model.requests).toHaveLength(0);
   });
+
+  it("AC-1: M0-01 的 maxTurns 不是正整数或超过上限时同步抛出 LimitsConfigError", () => {
+    const illegal = [0, -2, 1.5, LIMIT_CAPS.maxTurns + 1, "8" as unknown as number];
+    for (const maxTurns of illegal) {
+      const model = new FakeModelClient([textResponse("不会被调用")]);
+      expect(() =>
+        runAgent({
+          model,
+          system: "system",
+          tools: [],
+          input: "hi",
+          maxTurns,
+        }),
+      ).toThrow(LimitsConfigError);
+      expect(model.requests).toHaveLength(0);
+    }
+
+    const overCap = new FakeModelClient([textResponse("不会被调用")]);
+    expect(() =>
+      runAgent({
+        model: overCap,
+        system: "system",
+        tools: [],
+        input: "hi",
+        maxTurns: 0,
+      }),
+    ).toThrow(/Invalid limits: maxTurns:/);
+    expect(() =>
+      runAgent({
+        model: overCap,
+        system: "system",
+        tools: [],
+        input: "hi",
+        maxTurns: LIMIT_CAPS.maxTurns + 1,
+        limits: { maxTurns: 2 },
+      }),
+    ).toThrow(/Invalid limits: maxTurns:/);
+    expect(overCap.requests).toHaveLength(0);
+  });
 });

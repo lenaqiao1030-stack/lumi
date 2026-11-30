@@ -1,13 +1,15 @@
 import { randomUUID } from "node:crypto";
 import { summarizeToolInput, type AgentEvent } from "./events.js";
 import { describeError, runPostToolUse, runPreToolUse } from "./hooks.js";
-import { resolveRunLimits, type BudgetRunResult, type Limits, type LimitsInput, type RunStatus } from "./limits.js";
+import { resolveRunLimits, type Limits, type LimitsInput } from "./limits.js";
 import type { EventSink } from "./sinks.js";
 import type {
   Hooks,
   Message,
   ModelClient,
   ModelResponse,
+  RunResult,
+  RunStatus,
   ToolCall,
   ToolContext,
   ToolDefinition,
@@ -366,8 +368,8 @@ function endRun(
   messages: Message[],
   turns: number,
   extra?: { finalText?: string; error?: string },
-): BudgetRunResult {
-  const result: BudgetRunResult = { status, messages, turns };
+): RunResult {
+  const result: RunResult = { status, messages, turns };
   if (extra?.finalText !== undefined) {
     result.finalText = extra.finalText;
   }
@@ -392,7 +394,7 @@ function haltReason(state: RunState): StopReason | undefined {
   return undefined;
 }
 
-export function runAgent(opts: RunOptions): Promise<BudgetRunResult> {
+export function runAgent(opts: RunOptions): Promise<RunResult> {
   const resolved = resolveRunLimits(opts.maxTurns, opts.limits);
   const messages: Message[] = [{ role: "user", content: opts.input }];
   const registry = indexTools(opts.tools);
@@ -436,14 +438,14 @@ async function runLoop(
   registry: ReadonlyMap<string, ToolDefinition>,
   state: RunState,
   recorder: EventRecorder,
-): Promise<BudgetRunResult> {
+): Promise<RunResult> {
   let turns = 0;
   let toolCalls = 0;
   const usage = { inputTokens: 0, outputTokens: 0 };
   const run = { runId: state.runId, signal: state.signal };
   let closed = false;
 
-  const close = (result: BudgetRunResult): BudgetRunResult => {
+  const close = (result: RunResult): RunResult => {
     if (closed) {
       return result;
     }

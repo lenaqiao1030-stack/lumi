@@ -3,7 +3,7 @@ export { agentEventSchema } from "./events.js";
 export { LimitsConfigError, parseLimits, DEFAULT_LIMITS, LIMIT_CAPS } from "./limits.js";
 export { createJsonlSink } from "./sinks.js";
 export type { AgentEvent } from "./events.js";
-export type { BudgetRunResult, Limits, LimitsInput, RunStatus } from "./limits.js";
+export type { Limits, LimitsInput, RunStatus } from "./limits.js";
 export type { EventSink } from "./sinks.js";
 export type {
   Hooks,

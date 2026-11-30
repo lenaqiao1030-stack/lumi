@@ -248,7 +248,7 @@ function errorTypeOf(body: string, secret: string): string | undefined {
 
 function httpError(status: number, body: string, secret: string): ModelHttpError {
   const excerpt = redactSecret(body, secret).slice(0, 300);
-  const message = redactSecret(`模型接口返回 ${status}${excerpt}`, secret);
+  const message = redactSecret(`模型接口返回 ${status}: ${excerpt}`, secret);
   return new ModelHttpError(message, status, errorTypeOf(body, secret));
 }
 

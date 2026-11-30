@@ -179,7 +179,8 @@ describe("createOpenAICompatibleClient", () => {
       /^<untrusted_tool_output tool="web_search">\n[\s\S]+\n<\/untrusted_tool_output>$/,
     );
     expect(wrapped).toContain("untrusted-tool-output");
-    expect(wrapped).not.toMatch(/<\/untrusted_tool_output>/i);
+    const inner = wrapped.slice(wrapped.indexOf("\n") + 1, wrapped.lastIndexOf("\n"));
+    expect(inner).not.toMatch(/untrusted_tool_output/i);
     expect(wrapped).not.toContain("UNTRUSTED_TOOL_OUTPUT");
   });
 

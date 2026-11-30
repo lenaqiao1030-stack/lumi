@@ -80,12 +80,12 @@ function errorTypeOf(body: string, secret: string): string | undefined {
 
 function httpError(status: number, body: string, secret: string): SearchHttpError {
   const excerpt = redactSecret(body, secret).slice(0, 300);
-  const message = redactSecret(`模型接口返回 ${status}${excerpt}`, secret);
+  const message = redactSecret(`搜索接口返回 ${status}: ${excerpt}`, secret);
   return new SearchHttpError(message, status, errorTypeOf(body, secret));
 }
 
 function networkError(error: unknown, secret: string): SearchHttpError {
-  return new SearchHttpError(redactSecret(`模型接口网络错误:${thrownMessage(error)}`, secret), 0);
+  return new SearchHttpError(redactSecret(`搜索接口网络错误:${thrownMessage(error)}`, secret), 0);
 }
 
 function rethrowTransport(error: unknown, signal: AbortSignal, secret: string): never {

@@ -374,6 +374,104 @@ describe("agent events", () => {
     ]);
   });
 
+  it("AC-8: 工具执行抛错时以 tool_call_finished(ok: false) 闭合,循环继续且事件不含错误正文", async () => {
+    const { events, sink } = collect();
+    const tool = defineTool("explode", async () => {
+      throw new Error("tool-exploded-body");
+    });
+    const model = new FakeModelClient([
+      toolResponse([{ id: "c1", name: "explode", input: {} }]),
+      textResponse("recovered"),
+    ]);
+
+    const result = await run(model, { tools: [tool], sink, newRunId: () => "run-throw" });
+
+    expect(result.status).toBe("completed");
+    expect(result.finalText).toBe("recovered");
+    expect(result.messages.filter((message) => message.role === "tool")).toEqual([
+      expect.objectContaining({ callId: "c1", isError: true, content: "tool-exploded-body" }),
+    ]);
+    const finished = ofType(events, "tool_call_finished");
+    expect(finished.map((event) => [event.callId, event.ok, event.trust, event.outputBytes])).toEqual([
+      ["c1", false, "untrusted", Buffer.byteLength("tool-exploded-body")],
+    ]);
+    expect(JSON.stringify(events)).not.toContain("tool-exploded-body");
+    expect(ofType(events, "tool_call_started").map((event) => event.callId)).toEqual(["c1"]);
+  });
+
+  it("AC-8: preToolUse 抛错时以 tool_call_denied 闭合且不执行工具", async () => {
+    let executed = false;
+    const { events, sink } = collect();
+    const tool = defineTool("lookup", async () => {
+      executed = true;
+      return { content: "ran" };
+    });
+    const model = new FakeModelClient([
+      toolResponse([{ id: "c1", name: "lookup", input: {} }]),
+      textResponse("continued"),
+    ]);
+
+    const result = await run(model, {
+      tools: [tool],
+      sink,
+      hooks: {
+        preToolUse: async () => {
+          throw new Error("preToolUse blew up");
+        },
+      },
+    });
+
+    expect(executed).toBe(false);
+    expect(result.status).toBe("completed");
+    expect(result.finalText).toBe("continued");
+    expect(ofType(events, "tool_call_denied")).toEqual([
+      expect.objectContaining({ callId: "c1", name: "lookup", reason: "preToolUse blew up" }),
+    ]);
+    expect(ofType(events, "tool_call_finished")).toHaveLength(0);
+  });
+
+  it("AC-7: tool_call_started 之后的未捕获异常仍补发 finished,并以 error 返回已有 messages", async () => {
+    const events: AgentEvent[] = [];
+    let thrown = false;
+    const sink: EventSink = {
+      emit(event) {
+        events.push(event);
+        if (event.type === "tool_call_started" && !thrown) {
+          thrown = true;
+          throw new Error("after-started");
+        }
+      },
+    };
+    let executed = false;
+    const tool = defineTool("echo", async () => {
+      executed = true;
+      return { content: "ran" };
+    });
+    const model = new FakeModelClient([
+      toolResponse([{ id: "c1", name: "echo", input: {} }]),
+      textResponse("should-not-run"),
+    ]);
+
+    const result = await run(model, { tools: [tool], sink, newRunId: () => "run-escape" });
+
+    expect(executed).toBe(false);
+    expect(result.status).toBe("error");
+    expect(result.error).toContain("after-started");
+    expect(result.messages.map((message) => message.role)).toEqual(["user", "assistant"]);
+    expect(model.requests).toHaveLength(1);
+    const finished = ofType(events, "tool_call_finished");
+    expect(finished.map((event) => [event.callId, event.ok])).toEqual([["c1", false]]);
+    expect(JSON.stringify(events)).not.toContain("after-started");
+    expectSequence(events, "error", "run-escape", [
+      "run_started",
+      "turn_started",
+      "assistant_message",
+      "tool_call_started",
+      "tool_call_finished",
+      "run_finished",
+    ]);
+  });
+
   it("AC-9: inputSummary 截断到 200 字符并脱敏,事件不含工具返回正文", async () => {
     const secret = "s3cret-value";
     const bodies = ["正文-你好-ONE", "正文-你好-TWO"];

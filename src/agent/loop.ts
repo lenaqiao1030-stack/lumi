@@ -264,55 +264,84 @@ async function performCall(
     return;
   }
 
-  recorder.emit({
-    type: "tool_call_started",
-    callId: call.id,
-    name: call.name,
-    sideEffect: tool.sideEffect,
-    inputSummary: summarizeToolInput(call.input),
-  });
+  let opened = false;
+  let terminal = false;
+  const finish = (content: string, trust: Trust, ok: boolean): void => {
+    if (terminal) {
+      return;
+    }
+    terminal = true;
+    emitToolFinished(recorder, call, content, trust, ok, startedAt, clock);
+  };
+  const deny = (reason: string): void => {
+    if (terminal) {
+      return;
+    }
+    terminal = true;
+    recorder.emit({
+      type: "tool_call_denied",
+      callId: call.id,
+      name: call.name,
+      reason,
+    });
+  };
 
-  const parsed = parseInput(tool, call.input);
-  if (!parsed.ok) {
-    messages.push(errorToolMessage(call, parsed.message));
-    emitToolFinished(recorder, call, parsed.message, "untrusted", false, startedAt, clock);
-    return;
-  }
-
-  const controller = new AbortController();
-  const unlink = linkAbort(run.signal, controller);
-  const ctx: ToolContext = { runId: run.runId, signal: controller.signal };
   try {
-    const decision = await runPreToolUse(hooks, call, tool, ctx);
-    if (decision.decision === "deny") {
-      messages.push(errorToolMessage(call, decision.reason));
-      recorder.emit({
-        type: "tool_call_denied",
-        callId: call.id,
-        name: call.name,
-        reason: decision.reason,
-      });
+    opened = true;
+    recorder.emit({
+      type: "tool_call_started",
+      callId: call.id,
+      name: call.name,
+      sideEffect: tool.sideEffect,
+      inputSummary: summarizeToolInput(call.input),
+    });
+
+    const parsed = parseInput(tool, call.input);
+    if (!parsed.ok) {
+      messages.push(errorToolMessage(call, parsed.message));
+      finish(parsed.message, "untrusted", false);
       return;
     }
 
-    let input = parsed.data;
-    if (decision.input !== undefined) {
-      const rewritten = parseInput(tool, decision.input);
-      if (!rewritten.ok) {
-        messages.push(errorToolMessage(call, rewritten.message));
-        emitToolFinished(recorder, call, rewritten.message, "untrusted", false, startedAt, clock);
+    const controller = new AbortController();
+    const unlink = linkAbort(run.signal, controller);
+    const ctx: ToolContext = { runId: run.runId, signal: controller.signal };
+    try {
+      const decision = await runPreToolUse(hooks, call, tool, ctx);
+      if (decision.decision === "deny") {
+        messages.push(errorToolMessage(call, decision.reason));
+        deny(decision.reason);
         return;
       }
-      input = rewritten.data;
-    }
 
-    const output = await executeWithTimeout(tool, input, ctx, controller);
-    await runPostToolUse(hooks, call, output, ctx);
-    const message = toToolMessage(call, output);
-    messages.push(message);
-    emitToolFinished(recorder, call, message.content, message.trust, !message.isError, startedAt, clock);
-  } finally {
-    unlink();
+      let input = parsed.data;
+      if (decision.input !== undefined) {
+        const rewritten = parseInput(tool, decision.input);
+        if (!rewritten.ok) {
+          messages.push(errorToolMessage(call, rewritten.message));
+          finish(rewritten.message, "untrusted", false);
+          return;
+        }
+        input = rewritten.data;
+      }
+
+      const output = await executeWithTimeout(tool, input, ctx, controller);
+      await runPostToolUse(hooks, call, output, ctx);
+      const message = toToolMessage(call, output);
+      messages.push(message);
+      finish(message.content, message.trust, !message.isError);
+    } finally {
+      unlink();
+    }
+  } catch (error) {
+    if (opened && !terminal) {
+      try {
+        finish(describeError(error), "untrusted", false);
+      } catch {
+        // 收尾事件本身失败时保留原始异常,交给运行级降级。
+      }
+    }
+    throw error;
   }
 }
 
@@ -492,7 +521,6 @@ async function runLoop(
 
     return close(endRun("max_turns", messages, turns));
   } catch (error) {
-    close(endRun("error", messages, turns, { error: describeError(error) }));
-    throw error;
+    return close(endRun("error", messages, turns, { error: describeError(error) }));
   }
 }

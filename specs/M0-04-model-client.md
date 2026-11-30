@@ -25,7 +25,6 @@ M0-01 定义了端口 `ModelClient`,M0-02 定义了端口 `SearchProvider`,目�
 - `Message` 到 OpenAI 格式的转换;`untrusted` 的工具结果在发给模型前用固定标签包裹
 - 工具定义到 OpenAI `tools` 的转换(zod 4 自带的 `z.toJSONSchema`)
 - 可选的思考强度 `reasoning_effort`
-- 更新 `.env.example`
 
 不做(明确写出):
 
@@ -33,6 +32,7 @@ M0-01 定义了端口 `ModelClient`,M0-02 定义了端口 `SearchProvider`,目�
 - 在事件、日志或终端里输出思考内容
 - `/tools/search_pro`、`/tools/fetch`(`web_fetch` 继续用 M0-02 的实现)
 - 读取环境变量、命令行入口(M0-05)
+- 修改 `.env.example`(AGENTS.md 禁止写入 `.env*`;环境变量说明由 M0-05 的 `--help` 提供)
 - 任何真实网络调用的测试
 
 ## 3. 接口与数据结构
@@ -90,7 +90,11 @@ class ModelResponseError extends Error {}
 - 每个工具调用:`id`、`function.name`、`function.arguments`。`arguments` 能 `JSON.parse` 就用解析结果作为 `input`,不能就把原字符串作为 `input`(交给 loop 的 schema 校验报错给模型,不在这里抛)
 - `usage.prompt_tokens`、`usage.completion_tokens` 映射为 `inputTokens`、`outputTokens`;缺少 `usage` 抛 `ModelResponseError`(否则 token 预算会被静默绕过)
 
-HTTP 非 2xx 抛 `ModelHttpError`:`status`;`errorType` 取自响应体 `error.type`(有才填);`message` 为「模型接口返回 <status>」加上响应体前 300 个字符。`fetchImpl` 抛出的网络错误与 abort 原样向上抛。任何错误信息里出现 `apiKey` 原文时替换为 `***`。
+HTTP 非 2xx 抛 `ModelHttpError`:`status`;`errorType` 取自响应体 `error.type`(有才填);`message` 为「模型接口返回 <status>」加上响应体前 300 个字符。
+
+`fetchImpl` 抛出的错误:传入的 `signal` 已 abort 时,原样重新抛出(保持 loop 能识别为取消或超时);其他情况一律包装为 `ModelHttpError`,`status` 为 0,`message` 为「模型接口网络错误:」加原错误信息,不保留原错误对象。
+
+脱敏优先于保留原信息:本适配器抛出的任何错误,`message` 里出现 `apiKey` 原文时都替换为 `***`。
 
 ### 3.3 Kimi 搜索适配器 `src/tools/kimi-search.ts`
 
@@ -110,24 +114,7 @@ class SearchHttpError extends Error { status: number; errorType?: string }
 - 请求:`POST {baseUrl}/tools/search`,同样的两个请求头,传入 `signal`。请求体 `{ text_query: query, limit: maxResults, timeout_seconds: 10, include_content: false }`
 - 响应用 zod 解析:`search_results` 为数组,元素的 `title`、`url`、`snippet`、`date`、`site_name` 均为可缺省字符串(缺省按空字符串处理),其余字段忽略
 - 映射为 `SearchHit`:`title`、`url`、`snippet` 直接取;`date` 非空时作为 `publishedAt`;`site_name` 非空时作为 `source`。`url` 为空的条目丢弃
-- 响应不符合 schema、HTTP 非 2xx 抛 `SearchHttpError`(规则同 3.2 的 `ModelHttpError`,含密钥替换)。`web_search` 工具已有的捕获逻辑会把它转成「搜索失败」,本 spec 不改 `web-search.ts`
-
-### 3.4 `.env.example`
-
-替换为下面的内容(只有变量名与非敏感默认值):
-
-```
-# 只放变量名与非敏感默认值。真实值只在运行时通过环境变量提供,绝不写入文件、绝不提交。
-# 模型:开放平台或 Kimi Code 会员接口都可以,只改这三项
-LUMI_LLM_BASE_URL=https://api.moonshot.ai/v1
-LUMI_LLM_MODEL=
-LUMI_LLM_API_KEY=
-# 可选:low / high / max
-LUMI_LLM_REASONING_EFFORT=
-# 搜索:只有 Kimi 开放平台提供
-LUMI_SEARCH_BASE_URL=https://api.moonshot.ai/v1
-LUMI_SEARCH_API_KEY=
-```
+- 响应不符合 schema、HTTP 非 2xx 抛 `SearchHttpError`;`fetchImpl` 抛出的错误按 3.2 同样的规则处理(abort 原样抛出,其他包装为 `status` 为 0 的 `SearchHttpError`);规则与密钥替换都同 3.2 的 `ModelHttpError`。`web_search` 工具已有的捕获逻辑会把它转成「搜索失败」,本 spec 不改 `web-search.ts`
 
 ## 4. 验收标准
 
@@ -137,13 +124,13 @@ LUMI_SEARCH_API_KEY=
 - AC-4:工具定义转换为 `tools`,`parameters` 是合法 JSON Schema,带默认值的字段按输入形态生成(`maxResults` 不是必填);无工具时不带 `tools`;非 zod schema 抛 `ModelConfigError`
 - AC-5:响应解析:文本、null 内容、多个工具调用、`arguments` 为合法与非法 JSON 两种情况、`reasoning_content` 映射为 `reasoning`(空字符串时不设)、`usage` 映射都正确
 - AC-6:缺少 `usage`、`choices` 为空、结构不符时抛 `ModelResponseError`
-- AC-7:HTTP 401、429、500 抛 `ModelHttpError`,`status` 与 `errorType` 正确,信息截断到 300 字符;网络错误与 abort 原样抛出
+- AC-7:HTTP 401、429、500 抛 `ModelHttpError`,`status` 与 `errorType` 正确,信息截断到 300 字符;`signal` 已 abort 时原样抛出 `fetchImpl` 的错误;其他网络错误包装为 `status` 为 0 的 `ModelHttpError`
 - AC-8:配置校验:`http://` 地址、空密钥、空模型名、非法 `reasoningEffort` 都抛 `ModelConfigError`
-- AC-9:任何错误信息(包括响应体里回显了密钥的情况)都不含 `apiKey` 原文
+- AC-9:任何错误信息都不含 `apiKey` 原文,至少覆盖两种情况:响应体回显密钥;假 `fetchImpl` 抛出的网络错误信息里含密钥
 - AC-10:loop 把 `ModelResponse.reasoning` 保留进 assistant 消息,下一次 `complete` 收到的 messages 里能看到它;没有 `reasoning` 时消息结构与改动前完全一致(M0-01 到 M0-03 的已有测试不改即通过);任何事件里都不含思考内容
 - AC-11:搜索请求的 URL、请求头、请求体按 3.3;`maxResults` 映射为 `limit`
 - AC-12:搜索响应映射按 3.3:空字符串字段的处理、`url` 为空的条目被丢弃、`search_results` 为空数组时返回空数组
-- AC-13:搜索 HTTP 非 2xx、响应结构不符抛 `SearchHttpError`,且不含密钥;接入 `createWebSearchTool` 后,工具返回「搜索失败」且 `isError` 为真
+- AC-13:搜索 HTTP 非 2xx、响应结构不符、网络错误(含信息里带密钥的情况)抛 `SearchHttpError`,且不含密钥;abort 原样抛出;接入 `createWebSearchTool` 后,工具返回「搜索失败」且 `isError` 为真
 - AC-14:用 `runAgent`、本 spec 的模型客户端与搜索适配器(都接假 `fetch`)跑通一次完整循环:模型带思考内容调 `web_search` → 拿到结果 → 给出最终回答,`status` 为 `completed`;第二次模型请求体里既有被标签包裹的搜索结果,也有第一次的 `reasoning_content`
 
 ## 5. 测试要求
@@ -160,11 +147,10 @@ LUMI_SEARCH_API_KEY=
 - `src/tools/kimi-search.ts`、`src/tools/index.ts`(只加导出)
 - `src/agent/types.ts`、`src/agent/loop.ts`(只限 3.1 的 `reasoning` 字段与透传)
 - `tests/model/**`、`tests/tools/kimi-search.test.ts`、`tests/agent/loop-reasoning.test.ts`
-- `.env.example`
 
 允许新增的依赖:无(`fetch` 用注入的实现;JSON Schema 用 zod 4 自带的 `z.toJSONSchema`)。
 
-明确禁止修改:`.github/`、`.cursor/`、`AGENTS.md`、`src/agent/` 下除上面两个文件之外的文件、`src/tools/` 下除上面两个文件之外的文件、已有测试。
+明确禁止修改:`.github/`、`.cursor/`、`AGENTS.md`、任何 `.env*`、`src/agent/` 下除上面两个文件之外的文件、`src/tools/` 下除上面两个文件之外的文件、已有测试。
 
 ## 7. 非功能要求
 

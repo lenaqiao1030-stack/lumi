@@ -5,3 +5,5 @@ export { createWebFetchTool } from "./web-fetch.js";
 export type { FetchDeps } from "./web-fetch.js";
 export { createWebSearchTool } from "./web-search.js";
 export type { WebSearchInput } from "./web-search.js";
+export { SearchHttpError, createKimiSearchProvider } from "./kimi-search.js";
+export type { KimiSearchConfig } from "./kimi-search.js";

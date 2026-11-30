@@ -37,7 +37,7 @@ export type ToolCall = { id: string; name: string; input: unknown };
 
 export type Message =
   | { role: "user"; content: string }
-  | { role: "assistant"; content: string; toolCalls: ToolCall[] }
+  | { role: "assistant"; content: string; toolCalls: ToolCall[]; reasoning?: string }
   | {
       role: "tool";
       callId: string;
@@ -51,6 +51,7 @@ export interface ModelResponse {
   text: string;
   toolCalls: ToolCall[];
   usage: { inputTokens: number; outputTokens: number };
+  reasoning?: string;
 }
 
 export interface ModelClient {

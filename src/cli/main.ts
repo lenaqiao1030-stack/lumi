@@ -32,6 +32,7 @@ const code = await runCli(process.argv.slice(2), {
     return records.map((record) => record.address);
   },
   signal: controller.signal,
+  now: () => new Date(),
 });
 
 process.exitCode = code;

@@ -50,6 +50,7 @@ interface RunOptions {
   sink?: EventSink;
   clock?: Clock;
   newRunId?: () => string;
+  wrapUp?: { instruction: string };
 }
 
 type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never;
@@ -372,7 +373,7 @@ function endRun(
   status: RunStatus,
   messages: Message[],
   turns: number,
-  extra?: { finalText?: string; error?: string },
+  extra?: { finalText?: string; error?: string; wrappedUp?: true },
 ): RunResult {
   const result: RunResult = { status, messages, turns };
   if (extra?.finalText !== undefined) {
@@ -381,7 +382,30 @@ function endRun(
   if (extra?.error !== undefined) {
     result.error = extra.error;
   }
+  if (extra?.wrappedUp === true) {
+    result.wrappedUp = true;
+  }
   return result;
+}
+
+const UNEXECUTED_TOOL_CONTENT = "未执行:已达到工具调用上限";
+
+type LimitReason = "max_turns" | "max_tool_calls";
+
+function unexecutedCalls(messages: readonly Message[]): ToolCall[] {
+  let assistant: Extract<Message, { role: "assistant" }> | undefined;
+  const answered = new Set<string>();
+  for (const message of messages) {
+    if (message.role === "assistant") {
+      assistant = message;
+    } else if (message.role === "tool") {
+      answered.add(message.callId);
+    }
+  }
+  if (assistant === undefined) {
+    return [];
+  }
+  return assistant.toolCalls.filter((call) => !answered.has(call.id));
 }
 
 function haltReason(state: RunState): StopReason | undefined {
@@ -466,6 +490,69 @@ async function runLoop(
     return result;
   };
 
+  // 收尾不放宽预算:已经取消、超时,或累计 token 超过上限时,保持原来的结束状态,也不改消息。
+  const wrapUpBlocked = (): boolean => {
+    if (state.stop.reason !== undefined || state.signal.aborted) {
+      return true;
+    }
+    if (state.clock.now().getTime() - state.startedAt >= state.limits.maxDurationMs) {
+      return true;
+    }
+    return usage.inputTokens + usage.outputTokens > state.limits.maxTotalTokens;
+  };
+
+  const stopAtLimit = async (reason: LimitReason): Promise<RunResult> => {
+    const instruction = opts.wrapUp?.instruction;
+    if (instruction === undefined || wrapUpBlocked()) {
+      return close(endRun(reason, messages, turns));
+    }
+
+    for (const call of unexecutedCalls(messages)) {
+      messages.push({
+        role: "tool",
+        callId: call.id,
+        name: call.name,
+        content: UNEXECUTED_TOOL_CONTENT,
+        trust: "trusted",
+        isError: true,
+      });
+    }
+    messages.push({ role: "user", content: instruction });
+    recorder.emit({ type: "wrap_up_started", reason });
+
+    let response: ModelResponse;
+    try {
+      const pending = opts.model.complete({
+        system: opts.system,
+        messages,
+        tools: [],
+        signal: state.signal,
+      });
+      response = await withSignal(state.signal, pending);
+    } catch {
+      return close(endRun(reason, messages, turns));
+    }
+
+    usage.inputTokens += response.usage.inputTokens;
+    usage.outputTokens += response.usage.outputTokens;
+    messages.push(assistantMessage(response));
+    recorder.emit({
+      type: "assistant_message",
+      textLength: response.text.length,
+      toolCallCount: response.toolCalls.length,
+      usage: {
+        inputTokens: response.usage.inputTokens,
+        outputTokens: response.usage.outputTokens,
+      },
+    });
+    if (response.text.length > 0) {
+      return close(
+        endRun(reason, messages, turns, { finalText: response.text, wrappedUp: true }),
+      );
+    }
+    return close(endRun(reason, messages, turns));
+  };
+
   try {
     recorder.emit({
       type: "run_started",
@@ -522,7 +609,7 @@ async function runLoop(
           return close(endRun(haltedBefore, messages, turns));
         }
         if (toolCalls >= state.limits.maxToolCalls) {
-          return close(endRun("max_tool_calls", messages, turns));
+          return stopAtLimit("max_tool_calls");
         }
         toolCalls += 1;
         await performCall(call, registry, opts.hooks, run, messages, recorder, state.clock);
@@ -533,7 +620,7 @@ async function runLoop(
       }
     }
 
-    return close(endRun("max_turns", messages, turns));
+    return stopAtLimit("max_turns");
   } catch (error) {
     return close(endRun("error", messages, turns, { error: describeError(error) }));
   }

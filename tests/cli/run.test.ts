@@ -65,6 +65,7 @@ async function run(argv: string[], options: HarnessOptions = {}) {
     fetchImpl,
     resolveHost: async () => ["1.1.1.1"],
     signal: options.signal ?? new AbortController().signal,
+    now: () => new Date(2026, 10, 30, 12, 0, 0),
   };
   if (!options.realAdapters) {
     deps.model = options.model ?? new FakeModelClient([textResponse("回答 https://example.com")]);
@@ -293,7 +294,9 @@ describe("runCli", () => {
     const result = await run(["问题"], { model });
     expect(result.code).toBe(0);
     const request = model.requests[0];
-    expect(request?.system).toBe(SYSTEM_PROMPT);
+    expect(request?.system).toBe(
+      `${SYSTEM_PROMPT}\n今天是 2026-11-30(星期一)。搜索时以这个日期为准,不要用你训练数据里的日期。`,
+    );
     expect(request?.system).toContain("你是 Lumi 的研究助理");
     expect(request?.system).toContain("用 web_search 找资料,用 web_fetch 读原文");
     expect(request?.system).toContain("用中文回答,每个结论后附来源链接");

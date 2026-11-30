@@ -76,6 +76,11 @@ export const agentEventSchema = z.discriminatedUnion("type", [
   }),
   z.object({
     ...eventBase,
+    type: z.literal("wrap_up_started"),
+    reason: z.enum(["max_turns", "max_tool_calls"]),
+  }),
+  z.object({
+    ...eventBase,
     type: z.literal("run_finished"),
     status: runStatusSchema,
     turns: z.number().int().nonnegative(),

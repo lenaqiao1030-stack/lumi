@@ -87,4 +87,5 @@ export interface RunResult {
   finalText?: string;
   turns: number;
   error?: string;
+  wrappedUp?: true;
 }

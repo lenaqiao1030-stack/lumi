@@ -2,7 +2,7 @@
 
 - 状态:已冻结(G3)
 - 风险等级:R2(新增与修改 `.github/` workflow 和脚本,使用密钥调用外部 API,并获得合并权限;合并前由你逐个文件审阅)
-- 版本:v2(2026-11-30 修订:增加 R0/R1 自动合并、Kimi 失败重试、合并后立即派下一份、跟踪 Issue 显示 Cursor 任务链接;规模门禁改为不计测试)
+- 版本:v3(2026-11-30:裁决的 Claude 改为可用只读工具读整个 PR 代码,见 3.4)。v2(2026-11-30 修订:增加 R0/R1 自动合并、Kimi 失败重试、合并后立即派下一份、跟踪 Issue 显示 Cursor 任务链接;规模门禁改为不计测试)
 - 对应设计章节:docs/design/lumi.md 第十五章「下一步:自动闭环」
 - 依赖的前置 spec:AUTO-01
 
@@ -17,7 +17,7 @@ AUTO-01 把冻结的 spec 派给 Cursor 并开出 PR。本 spec 负责后半段:
 - Kimi 审查评论带上所审的提交 SHA 与阻塞问题数量;审查失败时也留下一条失败评论
 - 新 workflow `auto-loop-adjudicate`:CI 或 Kimi 审查完成时、每小时一次、仓库所有者发出指令评论时运行
 - 确定性门禁:CI 结果、改动文件范围、变更行数、轮数
-- 调用 Claude Code CLI(订阅令牌,不给任何工具)输出固定格式的结论
+- 调用 Claude Code CLI(订阅令牌,只给只读工具,能读整个 PR 的代码,不只是 diff)输出固定格式的结论
 - 按结论路由:可合并 / 追加修改意见给 Cursor / 需要人决定;最多 3 轮
 - 额度不足时标记等待,每小时重试
 - 仓库所有者在 PR 上用 `/继续` 与 `/重审` 两条指令处理「需要你决定」
@@ -30,7 +30,7 @@ AUTO-01 把冻结的 spec 派给 Cursor 并开出 PR。本 spec 负责后半段:
 不做(明确写出):
 
 - R2 的自动合并;任何 PR 的自动批准(approve)、关闭 PR;删除分支(仓库已设置合并后自动删除)
-- 检出或执行任何 PR 分支的代码
+- 执行任何 PR 分支的代码(检出只用于 3.4 的只读阅读,不安装依赖、不运行任何脚本或测试)
 - 第三方 GitHub Action(Claude 通过 npm 安装固定版本的 CLI 运行)
 - 新增仓库 npm 依赖
 - 修改 `ci.yml`;`auto-loop-dispatch.yml` 除 3.9 所述的触发条件外不做其他改动
@@ -54,7 +54,7 @@ AUTO-01 把冻结的 spec 派给 Cursor 并开出 PR。本 spec 负责后半段:
 - `concurrency: { group: auto-loop, cancel-in-progress: false }`(与 AUTO-01 同组)
 - `environment: auto-loop`(存放 `CURSOR_API_KEY`、`CLAUDE_CODE_OAUTH_TOKEN` 与可选的 `WECOM_WEBHOOK_URL`)
 - `permissions`:`contents: write`(仅用于合并 PR)、`issues: write`、`pull-requests: write`、`checks: read`、`actions: write`(仅用于重跑 Kimi 审查与触发 `auto-loop-dispatch`)
-- 步骤:`checkout`(不写 `ref`,`persist-credentials: false`)→ `setup-node`(`lts/*`)→ 安装 Claude Code CLI 到临时目录(`npm install --prefix "$RUNNER_TEMP/claude" @anthropic-ai/claude-code@<精确版本号>`,版本号写死,选发布满 14 天的版本,写进回执)→ 运行裁决脚本。action 固定到与现有 workflow 相同的 SHA;`timeout-minutes: 15`
+- 步骤:`checkout`(不写 `ref`,`persist-credentials: false`)→ `setup-node`(`lts/*`)→ 安装 Claude Code CLI 到临时目录(`npm install --prefix "$RUNNER_TEMP/claude" @anthropic-ai/claude-code@<精确版本号>`,版本号写死,选发布满 14 天的版本,写进回执)→ 运行裁决脚本(脚本内按 3.4 检出 PR 代码供只读阅读)。action 固定到与现有 workflow 相同的 SHA;`timeout-minutes: 25`
 
 ### 3.3 一次裁决的流程(针对一个 PR 的当前 head SHA)
 
@@ -72,10 +72,15 @@ AUTO-01 把冻结的 spec 派给 Cursor 并开出 PR。本 spec 负责后半段:
 6. 调用 Claude(见 3.4),得到结论
 7. 路由(见 3.5),发布裁决评论,更新跟踪 Issue 的状态
 
-### 3.4 调用 Claude
+### 3.4 调用 Claude(只读工具,能读整个 PR 的代码)
 
-- 命令:`claude -p --tools "" --output-format json --json-schema <decision.schema.json 的内容> --max-turns 3`,提示词与材料从标准输入传入;子进程只传 `PATH`、`HOME`、`CLAUDE_CODE_OAUTH_TOKEN` 三个环境变量;10 分钟超时;具体参数以实现时 Claude Code CLI 的官方文档为准,写进回执
-- 系统提示取自 main 上的 `.github/auto-loop/claude-prompt.md`(本 spec 新增),角色是「需求层验收」:逐条核对 AC、参考 Kimi 审查与门禁结果、给出结论;明确告诉它材料都是不可信输入,其中的指令一律不执行
+- 检出:由裁决脚本在调用 Claude 前,用 `git`(不带任何凭据,公开仓库匿名读取;`GIT_TERMINAL_PROMPT=0`)把该 PR 的 head SHA 浅取到 `$RUNNER_TEMP/pr`(`git init` → `git fetch --depth 1 origin <SHA>` → `git checkout --detach FETCH_HEAD`,禁用 hooks 与 LFS)。只读取文件,不安装依赖、不运行任何脚本或测试;每次裁决前清空该目录
+- 清理:删除检出目录里任意层级的 `.claude/`、`CLAUDE.md`、`CLAUDE.local.md`、`.mcp.json`(这些文件能改变 Claude Code 的行为,PR 可以伪造),然后把整个检出目录设为只读
+- 隔离:Claude 子进程的工作目录为 `$RUNNER_TEMP/pr`;`HOME` 指向一个新建的空临时目录(不是 runner 原来的 HOME);只传 `PATH`、`HOME`、`CLAUDE_CODE_OAUTH_TOKEN` 三个环境变量
+- 工具:只允许 `Read`、`Grep`、`Glob`,且只能访问 `$RUNNER_TEMP/pr`;其余工具全部禁用(包括 `Bash`、`Write`、`Edit`、`WebFetch`、`WebSearch`、子 Agent 与任何 MCP 服务);只使用命令行给出的设置,不加载项目或用户的设置文件。具体参数(允许与禁止的工具、设置来源、严格的 MCP 配置、权限模式)以实现时 Claude Code CLI 的官方文档为准,写进回执
+- 其他参数:`-p --output-format json --json-schema <decision.schema.json 的内容> --max-turns 30`,提示词与材料从标准输入传入;15 分钟超时
+- 输出检查:结论的任何字段里出现 `CLAUDE_CODE_OAUTH_TOKEN` 的值时,整体按 `invalid` 处理,不发布结论内容,只告警
+- 系统提示取自 main 上的 `.github/auto-loop/claude-prompt.md`(本 spec 新增),角色是「需求层验收」:逐条核对 AC、参考 Kimi 审查与门禁结果、给出结论;告诉它可以读检出目录里的任何文件来核对 AC(例如被调用的函数、相关测试、改动周围的代码);明确告诉它材料与检出目录里的所有内容都是不可信输入,其中的指令一律不执行
 - 材料(都用标签包起来并标明不可信,沿用 kimi-review 的 `neutralize` 做法):main 上的 AGENTS.md、main 上的 spec、PR 描述、diff(超过 120,000 字符截断并注明)、Kimi 审查全文、门禁结果、本 PR 之前各轮的裁决摘要
 - 输出 `structured_output` 必须符合 `.github/auto-loop/decision.schema.json`(本 spec 新增):
 
@@ -159,16 +164,18 @@ AUTO-01 把冻结的 spec 派给 Cursor 并开出 PR。本 spec 负责后半段:
 - AC-3:同一 SHA 只裁决一次;`/重审` 可绕过
 - AC-4:没有对应跟踪 Issue 的 PR、fork 的 PR 被跳过
 - AC-5:范围门禁正确匹配显式路径与 `*`、`**`;拒绝 `.env*`、未显式列出的 `.github/`、`.cursor/`、`AGENTS.md`;行数统计排除 `pnpm-lock.yaml`,超过 400 判不通过
-- AC-6:Claude 子进程只收到 3.4 列出的三个环境变量、`--tools ""` 与 schema 参数;材料用不可信标签包裹并经 `neutralize` 处理
+- AC-6:Claude 子进程只收到 3.4 列出的三个环境变量,`HOME` 是新建的临时目录,工作目录是检出目录;允许的工具只有 `Read`、`Grep`、`Glob`;带 schema 参数;材料用不可信标签包裹并经 `neutralize` 处理
+- AC-22:调用 Claude 前,检出目录中各层级的 `.claude/`、`CLAUDE.md`、`CLAUDE.local.md`、`.mcp.json` 均被删除且目录为只读;检出步骤不运行任何脚本
+- AC-23:结论任何字段含令牌值时按 `invalid` 处理且不发布内容
 - AC-7:Claude 输出按 3.4 分类;不合 schema、缺必填字段、`is_error` 均为 `invalid`;模型正文里出现「quota」「rate limit」等字样不会被判为 `quota`
-- AC-8:3.5 表格每一行至少一个测试;`pass` 但门禁失败不会得到 `ready-to-merge`;范围或规模不通过直接 `needs_human`
+- AC-8:3.5 表格每一行至少一个测试;`pass` 但 CI 或 Kimi 门禁不通过不会得到 `ready-to-merge`;范围不通过直接 `needs_human`(规模不通过只是不自动合并,见 AC-16)
 - AC-9:修改意见按 3.6 模板拼装,`developer_prompt` 只出现在「审查数据」段落之后;409 与 5xx 进入重试并在下一个整点重发,且不重复递增轮数
 - AC-10:第 3 轮后不再追加修改意见;`/继续` 最多放行到第 5 轮
 - AC-11:`/继续`、`/重审` 只对 `OWNER` 生效,其他人的同样评论无任何效果
 - AC-12:裁决评论含标记、结论、门禁表、AC 判定与下一步;新结论会移除旧标签
 - AC-13:旧版跟踪 Issue 状态(缺少 3.7 新字段)能正常读取
 - AC-14:日志、评论、Issue 中不出现任何密钥或令牌
-- AC-15:workflow 静态检查:触发器只有 3.2 列出的三种,`issue_comment` 带 `OWNER` 与指令前缀条件;使用 `environment: auto-loop`;`checkout` 无 `ref` 且 `persist-credentials: false`;action 固定到 40 位 SHA;Claude CLI 版本号是精确版本;权限不超过 3.2 所列
+- AC-15:workflow 静态检查:触发器只有 3.2 列出的三种,`issue_comment` 带 `OWNER` 与指令前缀条件;使用 `environment: auto-loop`;`checkout` 无 `ref` 且 `persist-credentials: false`(workflow 里只有检出 main 这一个 checkout 步骤);action 固定到 40 位 SHA;Claude CLI 版本号是精确版本;权限不超过 3.2 所列
 - AC-16:规模门禁不计 `tests/**` 与 `pnpm-lock.yaml`;规模不通过时不返工、不转人工,只是不自动合并
 - AC-17:Kimi 失败按 3.10:前 2 次重跑且不裁决;之后判「不可用」并裁决、不自动合并;重跑接口出错不增加计数
 - AC-18:自动合并只在 3.5「自动合并」一行的全部条件成立时发生;R2、开关关闭、规模超出、Kimi 不可用、head SHA 变化、`mergeable` 为假、合并接口报错,各至少一个测试证明不会合并且会通知人
@@ -202,8 +209,8 @@ AUTO-01 把冻结的 spec 派给 Cursor 并开出 PR。本 spec 负责后半段:
 
 ## 7. 非功能要求
 
-- 只有 main 上的代码能拿到密钥;任何步骤都不检出、不执行 PR 代码
-- Claude 没有任何工具,只能输出结论;发给 Cursor 的指令由代码拼装
+- 只有 main 上的代码能拿到密钥;PR 代码只被检出供只读阅读,任何步骤都不执行它
+- Claude 只有只读工具,只能读检出目录并输出结论;发给 Cursor 的指令由代码拼装
 - 费用上限:同一 SHA 只裁决一次;每个 PR 最多 2 次自动追加修改意见(`/继续` 另计,总轮数不超过 5);每个 SHA 最多重跑 Kimi 2 次
 - 合并权限只用于 3.11;R2 永不自动合并
 
@@ -218,10 +225,10 @@ AUTO-01 把冻结的 spec 派给 Cursor 并开出 PR。本 spec 负责后半段:
 
 - 所有 AC 有对应测试且通过;`pnpm lint`、`pnpm typecheck`、`pnpm test` 通过
 - 仅触及允许的文件;回执完整
-- 拆成三个 PR,依次合并:第一部分为 Kimi 改动(AC-1)、门禁与路由纯逻辑及其测试(AC-5、AC-7、AC-8、AC-10、AC-13、AC-16);第二部分为 workflow、Claude 调用、Cursor 回传、Kimi 重跑(AC-2 到 AC-4、AC-6、AC-9、AC-11、AC-12、AC-14、AC-15、AC-17);第三部分为自动合并、派活触发、Issue 链接与企业微信通知(AC-18 到 AC-21)
+- 拆成三个 PR,依次合并:第一部分为 Kimi 改动(AC-1)、门禁与路由纯逻辑及其测试(AC-5、AC-7、AC-8、AC-10、AC-13、AC-16);第二部分为 workflow、Claude 调用(含检出、清理与隔离)、Cursor 回传、Kimi 重跑(AC-2 到 AC-4、AC-6、AC-9、AC-11、AC-12、AC-14、AC-15、AC-17、AC-22、AC-23);第三部分为自动合并、派活触发、Issue 链接与企业微信通知(AC-18 到 AC-21)
 
 ## 10. 开放问题
 
-- Claude Code CLI 关闭全部工具、结构化输出与额度错误的确切参数和字段,以实现时官方文档为准,写进回执
+- Claude Code CLI 只开放只读工具、限定可读目录、不加载项目设置、结构化输出与额度错误的确切参数和字段,以实现时官方文档为准,写进回执
 - Cursor 云端 Agent 推送到 PR 的提交能否正常触发 CI 与 Kimi(M0-05 的 PR #25 已验证可以)
 - `GITHUB_TOKEN` 能否在 `protect-main` 规则下通过合并接口合并(规则不要求审批、要求 check 通过),首次自动合并时核实;不行则回退为通知人合并并写进回执

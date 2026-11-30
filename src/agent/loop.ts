@@ -352,7 +352,7 @@ async function performCall(
 }
 
 function assistantMessage(response: ModelResponse): Extract<Message, { role: "assistant" }> {
-  return {
+  const message: Extract<Message, { role: "assistant" }> = {
     role: "assistant",
     content: response.text,
     toolCalls: response.toolCalls.map((call) => ({
@@ -361,6 +361,11 @@ function assistantMessage(response: ModelResponse): Extract<Message, { role: "as
       input: call.input,
     })),
   };
+  // 只有非空思考内容进入消息。事件不读取 reasoning,因此不会出现在事件、摘要或日志里。
+  if (typeof response.reasoning === "string" && response.reasoning.length > 0) {
+    message.reasoning = response.reasoning;
+  }
+  return message;
 }
 
 function endRun(

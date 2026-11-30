@@ -53,8 +53,8 @@ wrappedUp?: true;                   // 只有收尾轮成功拿到回答时才�
 4. 追加一条 user 消息,内容为 `wrapUp.instruction`
 5. 发 `wrap_up_started` 事件,然后调用一次模型:`tools` 为空数组,`signal` 与 system 不变。不发 `turn_started`,`turns` 不增加;照常发 `assistant_message` 并累加 usage
 6. 结果:
-   - 模型返回非空文本:`status` 保持原来的 `max_turns` 或 `max_tool_calls`,`finalText` 为该文本,`wrappedUp: true`
-   - 模型仍返回工具调用、返回空文本、抛异常或被取消:`status` 保持原值,不设 `finalText` 与 `wrappedUp`,不向上抛
+   - 模型返回非空文本(即使同时带了工具调用,也只采用文本,工具调用忽略、不执行、不回填):`status` 保持原来的 `max_turns` 或 `max_tool_calls`,`finalText` 为该文本,`wrappedUp: true`
+   - 模型只返回工具调用而文本为空、返回空文本、抛异常或被取消:`status` 保持原值,不设 `finalText` 与 `wrappedUp`,不向上抛
 7. `run_finished` 仍是最后一个事件且只有一个,其中的 usage 包含收尾轮
 
 ### 3.2 命令行
@@ -67,11 +67,11 @@ wrappedUp?: true;                   // 只有收尾轮成功拿到回答时才�
 
 ## 4. 验收标准
 
-- AC-1:不传 `wrapUp` 时,所有状态下的行为、消息与事件序列与改动前一致(M0-01 到 M0-05 的已有测试不改即通过)
+- AC-1:不传 `wrapUp` 时,所有状态下的行为、消息与事件序列与改动前一致(M0-01 到 M0-05 的已有测试不改即通过;唯一例外是第 6 节允许的、只为给 `CliDeps` 补上 `now` 而改的 `tests/cli/run.test.ts`)
 - AC-2:传了 `wrapUp` 且撞到 `max_tool_calls`:超限未执行的调用各补一条 3.1 第 3 步的 tool 消息,顺序正确;收尾请求的 `tools` 为空、最后一条消息是 instruction;返回 `status: "max_tool_calls"`、`finalText`、`wrappedUp: true`
 - AC-3:撞到 `max_turns` 时同样收尾,`turns` 等于 `maxTurns`(不因收尾轮增加)
 - AC-4:超时、外部取消、`budget_exhausted`、`error` 时不收尾:不发 `wrap_up_started`,不多调模型
-- AC-5:收尾轮返回工具调用、空文本、抛异常时:`status` 保持原值,无 `finalText` 与 `wrappedUp`,不抛异常;收尾轮进行中被取消时同样处理
+- AC-5:收尾轮同时返回非空文本和工具调用时,采用文本、不执行工具;只返回工具调用(文本为空)、空文本、抛异常时:`status` 保持原值,无 `finalText` 与 `wrappedUp`,不抛异常;收尾轮进行中被取消时同样处理
 - AC-6:事件序列:`wrap_up_started`(带正确 reason)在收尾的 `assistant_message` 之前;`run_finished` 仍是最后且唯一,usage 含收尾轮;补齐的 tool 消息不产生 `tool_call_*` 事件
 - AC-7:命令行系统提示包含注入时钟对应的日期与中文星期(测试覆盖跨时区边界不在本 spec 内,只需用注入的固定时间断言);日期以外的系统提示内容与 M0-05 一致
 - AC-8:命令行传入 3.2 的 instruction;收尾时 stderr 依次出现收尾进度行与「以下是根据已有材料的回答」原因行,回答写到 stdout,退出码仍按 M0-05 规则

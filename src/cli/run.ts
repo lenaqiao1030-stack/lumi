@@ -47,6 +47,9 @@ const WEEKDAY_LABELS = ["日", "一", "二", "三", "四", "五", "六"] as cons
 const WRAP_UP_INSTRUCTION =
   "已达到本次运行的工具调用或轮数上限,不能再调用工具。请只根据上面已经取得的材料,用中文给出你能给出的最好回答,每个结论后附来源链接,并在开头用一句话说明资料可能不完整。";
 
+// 命令行这一层的总时长。引擎 DEFAULT_LIMITS.maxDurationMs 仍是 120_000。
+export const CLI_LIMITS = { ...DEFAULT_LIMITS, maxDurationMs: 300_000 };
+
 function weekdayLabel(date: Date): string {
   const label = WEEKDAY_LABELS[date.getDay()];
   if (label === undefined) {
@@ -270,7 +273,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       ],
       input: parsed.question,
       maxTurns: DEFAULT_LIMITS.maxTurns,
-      limits: { ...DEFAULT_LIMITS },
+      limits: CLI_LIMITS,
       signal: deps.signal,
       sink: createRunSink(deps, secrets, runIdBox),
     });

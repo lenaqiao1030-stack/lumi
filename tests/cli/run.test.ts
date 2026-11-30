@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { DEFAULT_LIMITS, type ModelClient } from "../../src/agent/index.js";
-import { runCli, SYSTEM_PROMPT, type CliDeps } from "../../src/cli/run.js";
+import type { ModelClient } from "../../src/agent/index.js";
+import { CLI_LIMITS, runCli, SYSTEM_PROMPT, type CliDeps } from "../../src/cli/run.js";
 import type { SearchProvider } from "../../src/tools/index.js";
 import { FakeModelClient, textResponse, toolResponse } from "../helpers/fake-model.js";
 
@@ -310,9 +310,9 @@ describe("runCli", () => {
       maxTurns: 8,
       maxToolCalls: 16,
       maxTotalTokens: 50_000,
-      maxDurationMs: 120_000,
+      maxDurationMs: 300_000,
     });
-    expect(started.limits).toEqual(DEFAULT_LIMITS);
+    expect(started.limits).toEqual(CLI_LIMITS);
   });
 
   it("AC-4: 进度只写到 stderr,覆盖搜索、读网页、工具失败和结束", async () => {

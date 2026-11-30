@@ -6,10 +6,18 @@ import { readFileSync } from 'node:fs';
 import { normalize } from 'node:path';
 import process from 'node:process';
 
+import {
+  isKimiReviewComment,
+  kimiFailureOutcome,
+  kimiMarker,
+  normalizeSha,
+  parseKimiBlockers,
+} from './auto-loop/kimi.ts';
+
 // 显式取用全局能力,使脚本在没有声明 Node 全局变量的 ESLint 配置下也能通过 no-undef
 const { fetch, AbortSignal, TextDecoder } = globalThis;
 
-const MARKER = '<!-- kimi-review -->';
+let headSha = '';
 const MAX_DIFF_CHARS = 120_000;
 const MAX_TEXT_CHARS = 30_000;
 const MAX_COMMENT_CHARS = 60_000;
@@ -110,7 +118,7 @@ async function findOwnComment() {
     const res = await github(`/issues/${PR_NUMBER}/comments?per_page=100&page=${page}`);
     const comments = await res.json();
     const found = comments.find(
-      (c) => c.user?.login === 'github-actions[bot]' && typeof c.body === 'string' && c.body.includes(MARKER),
+      (c) => c.user?.login === 'github-actions[bot]' && typeof c.body === 'string' && isKimiReviewComment(c.body),
     );
     if (found) return found;
     if (comments.length < 100) return undefined;
@@ -180,6 +188,9 @@ async function main() {
   if (!GITHUB_TOKEN || !PR_NUMBER || !REPO) return warn('缺少 GITHUB_TOKEN、PR_NUMBER 或 REPO,跳过 Kimi 审查');
 
   const pr = await (await github(`/pulls/${PR_NUMBER}`)).json();
+  const sha = normalizeSha(typeof pr?.head?.sha === 'string' ? pr.head.sha : '');
+  if (sha === null) throw new Error('PR head SHA 无效');
+  headSha = sha;
   const diffRaw = await (await github(`/pulls/${PR_NUMBER}`, {}, 'application/vnd.github.v3.diff')).text();
   const filtered = dropExcluded(diffRaw);
   const diff = truncate(filtered.text, MAX_DIFF_CHARS);
@@ -255,12 +266,25 @@ async function main() {
     filtered.dropped.length ? `已排除:${filtered.dropped.join('、')}` : null,
     problems.length ? `材料不完整:${problems.join(';')}` : null,
   ].filter(Boolean);
-  const header = `${MARKER}\n> 自动审查,仅供参考。${notes.join(';')}。\n\n`;
+  const blockers = parseKimiBlockers(review);
+  const header = `${kimiMarker(headSha, 'ok', blockers)}\n> 自动审查,仅供参考。${notes.join(';')}。\n\n`;
   await publish(header + review);
   info('Kimi 审查评论已发布');
 }
 
-// 失败不阻塞:任何错误只告警,不让 CI 变红
+function reviewSecrets() {
+  return [KIMI_API_KEY, GITHUB_TOKEN].filter((item) => typeof item === 'string' && item !== '');
+}
+
+// 失败不阻塞:留下一条失败评论,不把 CI 置红,也不把密钥写进评论或告警
 main().catch((err) => {
-  warn(`Kimi 审查失败:${err instanceof Error ? err.message : String(err)}`);
+  const reason = err instanceof Error ? err.message : String(err);
+  const secrets = reviewSecrets();
+  const outcome = kimiFailureOutcome(headSha === '' ? null : headSha, reason, secrets);
+  warn(`Kimi 审查失败:${outcome.publicReason}`);
+  if (!outcome.comment) return;
+  publish(outcome.comment).catch((publishErr) => {
+    const publishReason = publishErr instanceof Error ? publishErr.message : String(publishErr);
+    warn(`Kimi 审查失败评论没有发出:${kimiFailureOutcome(null, publishReason, secrets).publicReason}`);
+  });
 });

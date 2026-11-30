@@ -12,6 +12,20 @@ export type SpecInfo = {
 
 export type LoopStatus = "queued" | "running" | "waiting_quota" | "in_review" | "needs_human" | "done";
 
+/** 追加修改意见时 Cursor 返回 409,待下一个整点重发的内容。 */
+export type PendingFollowup = {
+  sha: string;
+  text: string;
+};
+
+export type NotifyEvent = "needs_human" | "ready_to_merge" | "auto_merged";
+
+/** 最近一次企业微信通知,用来避免同一事件重复发送。 */
+export type LastNotified = {
+  event: NotifyEvent;
+  sha: string;
+};
+
 export type LoopState = {
   version: 1;
   spec: string;
@@ -24,6 +38,11 @@ export type LoopState = {
   launchedAt: string | null;
   updatedAt: string;
   lastError: string | null;
+  // AUTO-02 可选字段。旧状态没有这些键时不补上,读取方自己套默认值,这样已有的往返断言保持不变。
+  pendingFollowup?: PendingFollowup | null;
+  lastVerdictSha?: string | null;
+  kimiRetries?: Record<string, number>;
+  lastNotified?: LastNotified | null;
 };
 
 export type DecodeResult = { ok: true; state: LoopState; humanText: string } | { ok: false; error: string };
@@ -277,6 +296,69 @@ function isStatus(value: unknown): value is LoopStatus {
   return typeof value === "string" && (LOOP_STATUSES as readonly string[]).includes(value);
 }
 
+const NOTIFY_EVENTS: readonly NotifyEvent[] = ["needs_human", "ready_to_merge", "auto_merged"];
+
+function readPendingFollowup(value: unknown): { ok: true; value: PendingFollowup | null } | { ok: false } {
+  if (value === null) return { ok: true, value: null };
+  if (!isRecord(value)) return { ok: false };
+  if (typeof value.sha !== "string" || value.sha === "") return { ok: false };
+  if (typeof value.text !== "string") return { ok: false };
+  return { ok: true, value: { sha: value.sha, text: value.text } };
+}
+
+function readLastVerdictSha(value: unknown): { ok: true; value: string | null } | { ok: false } {
+  if (value === null) return { ok: true, value: null };
+  if (typeof value !== "string" || value === "") return { ok: false };
+  return { ok: true, value };
+}
+
+function readKimiRetries(value: unknown): { ok: true; value: Record<string, number> } | { ok: false } {
+  if (value === null) return { ok: true, value: {} };
+  if (!isRecord(value)) return { ok: false };
+  const out: Record<string, number> = {};
+  for (const key of Object.keys(value)) {
+    if (key === "" || key === "__proto__" || key === "constructor" || key === "prototype") return { ok: false };
+    const count = value[key];
+    if (typeof count !== "number" || !Number.isSafeInteger(count) || count < 0) return { ok: false };
+    out[key] = count;
+  }
+  return { ok: true, value: out };
+}
+
+function readLastNotified(value: unknown): { ok: true; value: LastNotified | null } | { ok: false } {
+  if (value === null) return { ok: true, value: null };
+  if (!isRecord(value)) return { ok: false };
+  if (typeof value.event !== "string" || !(NOTIFY_EVENTS as readonly string[]).includes(value.event)) return { ok: false };
+  if (typeof value.sha !== "string" || value.sha === "") return { ok: false };
+  const event = value.event as NotifyEvent;
+  return { ok: true, value: { event, sha: value.sha } };
+}
+
+/** 缺少的 AUTO-02 字段保持不出现;出现但类型不对则整段状态无效。 */
+function readAdjudicateExtras(value: Record<string, unknown>, state: LoopState): string | null {
+  if ("pendingFollowup" in value) {
+    const parsed = readPendingFollowup(value.pendingFollowup);
+    if (!parsed.ok) return "跟踪状态字段无效:pendingFollowup";
+    state.pendingFollowup = parsed.value;
+  }
+  if ("lastVerdictSha" in value) {
+    const parsed = readLastVerdictSha(value.lastVerdictSha);
+    if (!parsed.ok) return "跟踪状态字段无效:lastVerdictSha";
+    state.lastVerdictSha = parsed.value;
+  }
+  if ("kimiRetries" in value) {
+    const parsed = readKimiRetries(value.kimiRetries);
+    if (!parsed.ok) return "跟踪状态字段无效:kimiRetries";
+    state.kimiRetries = parsed.value;
+  }
+  if ("lastNotified" in value) {
+    const parsed = readLastNotified(value.lastNotified);
+    if (!parsed.ok) return "跟踪状态字段无效:lastNotified";
+    state.lastNotified = parsed.value;
+  }
+  return null;
+}
+
 function readState(value: unknown): DecodeResult {
   if (!isRecord(value)) return { ok: false, error: "跟踪状态字段无效:root" };
   if (value.version !== 1) return { ok: false, error: "跟踪状态字段无效:version" };
@@ -296,23 +378,22 @@ function readState(value: unknown): DecodeResult {
     return { ok: false, error: "跟踪状态字段无效:updatedAt" };
   }
   if (!isNullableString(value.lastError)) return { ok: false, error: "跟踪状态字段无效:lastError" };
-  return {
-    ok: true,
-    humanText: "",
-    state: {
-      version: 1,
-      spec: value.spec,
-      status: value.status,
-      agentId: value.agentId,
-      runId: value.runId,
-      prUrl: value.prUrl,
-      prNumber: value.prNumber,
-      round: value.round,
-      launchedAt: value.launchedAt,
-      updatedAt: value.updatedAt,
-      lastError: value.lastError,
-    },
+  const state: LoopState = {
+    version: 1,
+    spec: value.spec,
+    status: value.status,
+    agentId: value.agentId,
+    runId: value.runId,
+    prUrl: value.prUrl,
+    prNumber: value.prNumber,
+    round: value.round,
+    launchedAt: value.launchedAt,
+    updatedAt: value.updatedAt,
+    lastError: value.lastError,
   };
+  const extraError = readAdjudicateExtras(value, state);
+  if (extraError !== null) return { ok: false, error: extraError };
+  return { ok: true, humanText: "", state };
 }
 
 export function decodeState(body: string): DecodeResult {

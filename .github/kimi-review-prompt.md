@@ -46,3 +46,5 @@
 RESULT: PASS
 RESULT: CHANGES
 RESULT: UNKNOWN
+
+回复的最后一行只能是 `KIMI_BLOCKERS: <阻塞问题的数量>`(没有阻塞问题就写 0)。这一行只能出现一次,必须是全文最后一行,不要附加其他文字。

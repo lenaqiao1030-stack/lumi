@@ -9,7 +9,15 @@ const STATUS_REASONS = {
   error: "运行出错,以下是已有结果",
 } as const satisfies Record<Exclude<RunStatus, "completed">, string>;
 
-export function statusReason(status: RunStatus): string | undefined {
+const WRAPPED_REASONS = {
+  max_turns: "达到最大轮数,以下是根据已有材料的回答",
+  max_tool_calls: "达到工具调用上限,以下是根据已有材料的回答",
+} as const satisfies Record<"max_turns" | "max_tool_calls", string>;
+
+export function statusReason(status: RunStatus, wrappedUp = false): string | undefined {
+  if (wrappedUp && (status === "max_turns" || status === "max_tool_calls")) {
+    return WRAPPED_REASONS[status];
+  }
   if (status === "completed") return undefined;
   return STATUS_REASONS[status];
 }
@@ -31,6 +39,8 @@ export function formatEventLine(event: AgentEvent): string | undefined {
       const seconds = (event.durationMs / 1000).toFixed(1);
       return `结束:${event.status},${event.turns} 轮,${event.toolCalls} 次工具,token 输入 ${event.usage.inputTokens} / 输出 ${event.usage.outputTokens},用时 ${seconds} 秒`;
     }
+    case "wrap_up_started":
+      return "收尾:不再调用工具,用已有材料作答";
     case "run_started":
     case "assistant_message":
     case "waiting_confirm":

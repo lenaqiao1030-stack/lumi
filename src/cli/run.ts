@@ -42,6 +42,30 @@ export const SYSTEM_PROMPT = [
   "资料不足时直接说明。",
 ].join("\n");
 
+const WEEKDAY_LABELS = ["日", "一", "二", "三", "四", "五", "六"] as const;
+
+const WRAP_UP_INSTRUCTION =
+  "已达到本次运行的工具调用或轮数上限,不能再调用工具。请只根据上面已经取得的材料,用中文给出你能给出的最好回答,每个结论后附来源链接,并在开头用一句话说明资料可能不完整。";
+
+function weekdayLabel(date: Date): string {
+  const label = WEEKDAY_LABELS[date.getDay()];
+  if (label === undefined) {
+    return "日";
+  }
+  return label;
+}
+
+function todayLine(now: Date): string {
+  const year = String(now.getFullYear());
+  const month = String(now.getMonth() + 1).padStart(2, "0");
+  const day = String(now.getDate()).padStart(2, "0");
+  return `今天是 ${year}-${month}-${day}(星期${weekdayLabel(now)})。搜索时以这个日期为准,不要用你训练数据里的日期。`;
+}
+
+function systemPrompt(now: Date): string {
+  return `${SYSTEM_PROMPT}\n${todayLine(now)}`;
+}
+
 const USAGE = [
   '用法: pnpm lumi "<问题>"',
   "  问题去掉首尾空白后为 1 到 500 字。Lumi 搜索并阅读公开网页,用中文回答。",
@@ -66,6 +90,7 @@ export interface CliDeps {
   fetchImpl: typeof fetch;
   resolveHost: (host: string) => Promise<string[]>;
   signal: AbortSignal;
+  now: () => Date;
   model?: ModelClient;
   searchProvider?: SearchProvider;
 }
@@ -233,7 +258,8 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
   try {
     result = await runAgent({
       model,
-      system: SYSTEM_PROMPT,
+      system: systemPrompt(deps.now()),
+      wrapUp: { instruction: WRAP_UP_INSTRUCTION },
       tools: [
         createWebSearchTool(search),
         createWebFetchTool({
@@ -256,7 +282,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
 
   const answer = result.finalText ?? "";
   deps.stdout(answer.length > 0 ? `${redact(answer, secrets)}\n` : "");
-  const reason = statusReason(result.status);
+  const reason = statusReason(result.status, result.wrappedUp === true);
   if (reason !== undefined) writeLine(deps.stderr, reason, secrets);
   writeLine(deps.stderr, `trace:runs/${runIdBox.id}.jsonl`, secrets);
   return exitCodeOf(result.status);

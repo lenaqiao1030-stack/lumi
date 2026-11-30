@@ -1,6 +1,8 @@
 import { randomUUID } from "node:crypto";
+import { summarizeToolInput, type AgentEvent } from "./events.js";
 import { describeError, runPostToolUse, runPreToolUse } from "./hooks.js";
 import { resolveRunLimits, type BudgetRunResult, type Limits, type LimitsInput, type RunStatus } from "./limits.js";
+import type { EventSink } from "./sinks.js";
 import type {
   Hooks,
   Message,
@@ -43,8 +45,16 @@ interface RunOptions {
   maxTurns: number;
   limits?: LimitsInput;
   signal?: AbortSignal;
+  sink?: EventSink;
   clock?: Clock;
   newRunId?: () => string;
+}
+
+type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never;
+type Emitted = DistributiveOmit<AgentEvent, "runId" | "seq" | "ts">;
+
+interface EventRecorder {
+  emit(event: Emitted): void;
 }
 
 function validationMessage(error: { issues: ReadonlyArray<{ message: string }> }): string {
@@ -171,6 +181,43 @@ function errorOutput(error: unknown): ToolOutput {
   };
 }
 
+function byteLength(content: string): number {
+  return Buffer.byteLength(content, "utf8");
+}
+
+function createRecorder(runId: string, clock: Clock, sink: EventSink | undefined): EventRecorder {
+  let seq = 0;
+  return {
+    emit(event) {
+      if (sink === undefined) {
+        return;
+      }
+      seq += 1;
+      sink.emit({ runId, seq, ts: clock.now().toISOString(), ...event } as AgentEvent);
+    },
+  };
+}
+
+function emitToolFinished(
+  recorder: EventRecorder,
+  call: ToolCall,
+  content: string,
+  trust: Trust,
+  ok: boolean,
+  startedAt: number,
+  clock: Clock,
+): void {
+  recorder.emit({
+    type: "tool_call_finished",
+    callId: call.id,
+    name: call.name,
+    ok,
+    durationMs: clock.now().getTime() - startedAt,
+    trust,
+    outputBytes: byteLength(content),
+  });
+}
+
 async function executeWithTimeout(
   tool: ToolDefinition,
   input: unknown,
@@ -204,16 +251,31 @@ async function performCall(
   hooks: Hooks | undefined,
   run: { runId: string; signal: AbortSignal },
   messages: Message[],
+  recorder: EventRecorder,
+  clock: Clock,
 ): Promise<void> {
+  const startedAt = clock.now().getTime();
   const tool = registry.get(call.name);
   if (tool === undefined) {
-    messages.push(errorToolMessage(call, `Unknown tool: ${call.name}`));
+    const content = `Unknown tool: ${call.name}`;
+    messages.push(errorToolMessage(call, content));
+    // 未知工具没有 sideEffect,发不出 tool_call_started。失败仍记 finished,避免审计缺口。
+    emitToolFinished(recorder, call, content, "untrusted", false, startedAt, clock);
     return;
   }
+
+  recorder.emit({
+    type: "tool_call_started",
+    callId: call.id,
+    name: call.name,
+    sideEffect: tool.sideEffect,
+    inputSummary: summarizeToolInput(call.input),
+  });
 
   const parsed = parseInput(tool, call.input);
   if (!parsed.ok) {
     messages.push(errorToolMessage(call, parsed.message));
+    emitToolFinished(recorder, call, parsed.message, "untrusted", false, startedAt, clock);
     return;
   }
 
@@ -224,6 +286,12 @@ async function performCall(
     const decision = await runPreToolUse(hooks, call, tool, ctx);
     if (decision.decision === "deny") {
       messages.push(errorToolMessage(call, decision.reason));
+      recorder.emit({
+        type: "tool_call_denied",
+        callId: call.id,
+        name: call.name,
+        reason: decision.reason,
+      });
       return;
     }
 
@@ -232,6 +300,7 @@ async function performCall(
       const rewritten = parseInput(tool, decision.input);
       if (!rewritten.ok) {
         messages.push(errorToolMessage(call, rewritten.message));
+        emitToolFinished(recorder, call, rewritten.message, "untrusted", false, startedAt, clock);
         return;
       }
       input = rewritten.data;
@@ -239,7 +308,9 @@ async function performCall(
 
     const output = await executeWithTimeout(tool, input, ctx, controller);
     await runPostToolUse(hooks, call, output, ctx);
-    messages.push(toToolMessage(call, output));
+    const message = toToolMessage(call, output);
+    messages.push(message);
+    emitToolFinished(recorder, call, message.content, message.trust, !message.isError, startedAt, clock);
   } finally {
     unlink();
   }
@@ -311,6 +382,7 @@ export function runAgent(opts: RunOptions): Promise<BudgetRunResult> {
       runController.abort(cause);
     },
   };
+  const recorder = createRecorder(state.runId, clock, opts.sink);
   // 不 unref:只挂在 AbortSignal 上、没有其他句柄时,unref 会让进程在超时触发前退出。
   const timer = setTimeout(() => {
     state.abort("timeout", new Error("run exceeded maxDurationMs"));
@@ -319,7 +391,7 @@ export function runAgent(opts: RunOptions): Promise<BudgetRunResult> {
     state.abort("aborted", cause);
   });
 
-  return runLoop(opts, messages, registry, state).finally(() => {
+  return runLoop(opts, messages, registry, state, recorder).finally(() => {
     clearTimeout(timer);
     unlinkExternal();
   });
@@ -330,63 +402,97 @@ async function runLoop(
   messages: Message[],
   registry: ReadonlyMap<string, ToolDefinition>,
   state: RunState,
+  recorder: EventRecorder,
 ): Promise<BudgetRunResult> {
   let turns = 0;
   let toolCalls = 0;
   const usage = { inputTokens: 0, outputTokens: 0 };
   const run = { runId: state.runId, signal: state.signal };
+  let closed = false;
 
-  while (turns < state.maxTurns) {
-    const halted = haltReason(state);
-    if (halted !== undefined) {
-      return endRun(halted, messages, turns);
+  const close = (result: BudgetRunResult): BudgetRunResult => {
+    if (closed) {
+      return result;
     }
-    // 单次模型调用自身可能超出预算,这是已知限制。只在下一次调用前检查,且按「超过」处理:累计大于上限才停。
-    if (usage.inputTokens + usage.outputTokens > state.limits.maxTotalTokens) {
-      return endRun("budget_exhausted", messages, turns);
-    }
+    closed = true;
+    recorder.emit({
+      type: "run_finished",
+      status: result.status,
+      turns: result.turns,
+      toolCalls,
+      usage: { inputTokens: usage.inputTokens, outputTokens: usage.outputTokens },
+      durationMs: state.clock.now().getTime() - state.startedAt,
+    });
+    return result;
+  };
 
-    turns += 1;
-    let response: ModelResponse;
-    try {
-      const pending = opts.model.complete({
-        system: opts.system,
-        messages,
-        tools: opts.tools,
-        signal: state.signal,
+  try {
+    recorder.emit({ type: "run_started", limits: { ...state.limits } });
+    while (turns < state.maxTurns) {
+      const halted = haltReason(state);
+      if (halted !== undefined) {
+        return close(endRun(halted, messages, turns));
+      }
+      // 单次模型调用自身可能超出预算,这是已知限制。只在下一次调用前检查,且按「超过」处理:累计大于上限才停。
+      if (usage.inputTokens + usage.outputTokens > state.limits.maxTotalTokens) {
+        return close(endRun("budget_exhausted", messages, turns));
+      }
+
+      turns += 1;
+      recorder.emit({ type: "turn_started", turn: turns });
+      let response: ModelResponse;
+      try {
+        const pending = opts.model.complete({
+          system: opts.system,
+          messages,
+          tools: opts.tools,
+          signal: state.signal,
+        });
+        response = await withSignal(state.signal, pending);
+      } catch (error) {
+        const haltedAfter = haltReason(state);
+        if (haltedAfter !== undefined) {
+          return close(endRun(haltedAfter, messages, turns));
+        }
+        return close(endRun("error", messages, turns, { error: describeError(error) }));
+      }
+
+      usage.inputTokens += response.usage.inputTokens;
+      usage.outputTokens += response.usage.outputTokens;
+      messages.push(assistantMessage(response));
+      recorder.emit({
+        type: "assistant_message",
+        textLength: response.text.length,
+        toolCallCount: response.toolCalls.length,
+        usage: {
+          inputTokens: response.usage.inputTokens,
+          outputTokens: response.usage.outputTokens,
+        },
       });
-      response = await withSignal(state.signal, pending);
-    } catch (error) {
-      const haltedAfter = haltReason(state);
-      if (haltedAfter !== undefined) {
-        return endRun(haltedAfter, messages, turns);
+      if (response.toolCalls.length === 0) {
+        return close(endRun("completed", messages, turns, { finalText: response.text }));
       }
-      return endRun("error", messages, turns, { error: describeError(error) });
+
+      for (const call of response.toolCalls) {
+        const haltedBefore = haltReason(state);
+        if (haltedBefore !== undefined) {
+          return close(endRun(haltedBefore, messages, turns));
+        }
+        if (toolCalls >= state.limits.maxToolCalls) {
+          return close(endRun("max_tool_calls", messages, turns));
+        }
+        toolCalls += 1;
+        await performCall(call, registry, opts.hooks, run, messages, recorder, state.clock);
+        const haltedAfter = haltReason(state);
+        if (haltedAfter !== undefined) {
+          return close(endRun(haltedAfter, messages, turns));
+        }
+      }
     }
 
-    usage.inputTokens += response.usage.inputTokens;
-    usage.outputTokens += response.usage.outputTokens;
-    messages.push(assistantMessage(response));
-    if (response.toolCalls.length === 0) {
-      return endRun("completed", messages, turns, { finalText: response.text });
-    }
-
-    for (const call of response.toolCalls) {
-      const haltedBefore = haltReason(state);
-      if (haltedBefore !== undefined) {
-        return endRun(haltedBefore, messages, turns);
-      }
-      if (toolCalls >= state.limits.maxToolCalls) {
-        return endRun("max_tool_calls", messages, turns);
-      }
-      toolCalls += 1;
-      await performCall(call, registry, opts.hooks, run, messages);
-      const haltedAfter = haltReason(state);
-      if (haltedAfter !== undefined) {
-        return endRun(haltedAfter, messages, turns);
-      }
-    }
+    return close(endRun("max_turns", messages, turns));
+  } catch (error) {
+    close(endRun("error", messages, turns, { error: describeError(error) }));
+    throw error;
   }
-
-  return endRun("max_turns", messages, turns);
 }

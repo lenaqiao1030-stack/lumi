@@ -799,6 +799,64 @@ describe("AUTO-02 裁决流程", () => {
     expect(prComments(box).some((body) => body.includes("超出 spec 允许的文件范围"))).toBe(true);
   });
 
+  it("AC-17: status=ok 但有阻塞时直接裁决,不重跑 Kimi", async () => {
+    const blocked = world();
+    blocked.comments = [{ number: PR, user: BOT, body: kimi(SHA1, "ok", "2") }];
+    blocked.claude.push(pass());
+    blocked.cursor.push({ status: 201, body: {} });
+    await run(blocked, { type: "workflow_run", headSha: SHA1 }, { risk: "R1", merge: true });
+    expect(blocked.recorded.some((item) => item.url.includes("/rerun"))).toBe(false);
+    expect(stateOf(blocked).kimiRetries?.[SHA1]).toBeUndefined();
+    expect(blocked.processes.filter((item) => item.command === "claude")).toHaveLength(1);
+    const text = cursorTexts(blocked)[0] ?? "";
+    expect(text).toContain("- Kimi:评论 status=ok,阻塞问题数量为 2,需要为 0");
+    expect(text.indexOf(REVIEW_DATA_SENTENCE)).toBeLessThan(text.indexOf("- Kimi:"));
+
+    const unknown = world();
+    unknown.comments = [{ number: PR, user: BOT, body: kimi(SHA1, "ok", "unknown") }];
+    unknown.claude.push(fix());
+    unknown.cursor.push({ status: 201, body: {} });
+    await run(unknown, { type: "workflow_run", headSha: SHA1 }, { risk: "R1", merge: true });
+    expect(unknown.recorded.some((item) => item.url.includes("/rerun"))).toBe(false);
+    expect(cursorTexts(unknown)[0]).toContain("阻塞数量为 unknown,需要为 0");
+  });
+
+  it("AC-12: 额度或 409 的重试结论也会先移除旧标签,再加 auto-loop-retry", async () => {
+    const expected = ["DELETE ready-to-merge", "DELETE auto-fixing", "DELETE needs-human", "POST auto-loop-retry"];
+    const limited = world();
+    pullOf(limited).labels.add("ready-to-merge");
+    pullOf(limited).labels.add("auto-fixing");
+    pullOf(limited).labels.add("needs-human");
+    limited.claude.push(quota());
+    await run(limited, { type: "workflow_run", headSha: SHA1 }, { risk: "R1", merge: true });
+    expect(labelOps(limited, PR)).toEqual(expected);
+    expect([...pullOf(limited).labels]).toEqual(["auto-loop-retry"]);
+
+    const busy = world();
+    pullOf(busy).labels.add("ready-to-merge");
+    busy.claude.push(fix());
+    busy.cursor.push({ status: 409, body: { code: "agent_busy" } });
+    await run(busy, { type: "workflow_run", headSha: SHA1 }, { risk: "R1", merge: true });
+    expect(labelOps(busy, PR)).toEqual(expected);
+    expect(pullOf(busy).labels.has("ready-to-merge")).toBe(false);
+    expect(pullOf(busy).labels.has("auto-loop-retry")).toBe(true);
+  });
+
+  it("AC-3: /重审 后遇到额度不足时,下一个整点仍会再次调用 Claude", async () => {
+    const box = world();
+    box.claude.push(pass(), quota(), pass("整点恢复后通过"));
+    await run(box, { type: "workflow_run", headSha: SHA1 }, { risk: "R1", merge: true });
+    expect(stateOf(box).lastVerdictSha).toBe(SHA1);
+    await run(box, { type: "issue_comment", prNumber: PR, body: "/重审", authorAssociation: "OWNER" }, { risk: "R1", merge: true });
+    expect(stateOf(box).lastVerdictSha).toBeNull();
+    expect(pullOf(box).labels.has("auto-loop-retry")).toBe(true);
+    expect(box.processes.filter((item) => item.command === "claude")).toHaveLength(2);
+    await run(box, { type: "schedule" }, { risk: "R1", merge: true });
+    expect(box.processes.filter((item) => item.command === "claude")).toHaveLength(3);
+    expect(pullOf(box).labels.has("auto-loop-retry")).toBe(false);
+    expect(pullOf(box).labels.has("ready-to-merge")).toBe(true);
+  });
+
   it("R2 全部通过时只通知人合并,跟踪状态保持 in_review", async () => {
     const box = world();
     box.claude.push(pass());

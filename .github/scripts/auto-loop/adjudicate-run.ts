@@ -363,13 +363,15 @@ export async function runAdjudicate(io: AdjudicateIO): Promise<{ exitCode: numbe
       if (io.event.type !== "schedule") return "ok";
       return resend(pull, issue, specPath, pending.text);
     }
-    if (!recheck && (hasFinalVerdict(notes, pull.sha) || (state.lastVerdictSha === pull.sha && pending === null))) {
-      return "ok";
-    }
+    const latest = latestVerdictStatus(notes, pull.sha);
+    if (!recheck && latest !== null && latest !== "retry") return "ok";
+    if (!recheck && latest === null && state.lastVerdictSha === pull.sha && pending === null) return "ok";
 
     const kimi = kimiForSha(notes, pull.sha);
-    const kimiOk = kimi !== null && kimi.status === "ok" && kimi.blockers === 0;
-    if (!kimiOk) {
+    if (kimi !== null && kimi.status === "ok") {
+      return judge(pull, issue, specPath, notes, kimiFact(kimi, false));
+    }
+    if (kimi === null || kimi.status === "failed") {
       const runs = await loadKimiRuns(pull.sha);
       if (runs === "auth") return "auth";
       if (runs === "fail") return quietRetry(pull, "读取 Kimi Review 运行失败,已标记重试");
@@ -460,16 +462,18 @@ export async function runAdjudicate(io: AdjudicateIO): Promise<{ exitCode: numbe
     const classified = leaked ? { kind: "invalid" as const } : classifyClaudeRun(ran, oauth);
     const specInfo = parseSpec(specPath, specText);
     const judgedRound = state.round;
-    let routed = downgradeUnreleasedAutoMerge(
-      routeVerdict({
-        gates: gateSnapshot(review.facts),
-        claude: classified,
-        risk: specInfo.risk,
-        autoMergeEnabled: autoMergeEnabled(io.env.AUTO_MERGE_ENABLED),
-        round: judgedRound,
-        cursorQuota: false,
-        mergeFailure: null,
-      }),
+    let routed = clearLabelsOnRetry(
+      downgradeUnreleasedAutoMerge(
+        routeVerdict({
+          gates: gateSnapshot(review.facts),
+          claude: classified,
+          risk: specInfo.risk,
+          autoMergeEnabled: autoMergeEnabled(io.env.AUTO_MERGE_ENABLED),
+          round: judgedRound,
+          cursorQuota: false,
+          mergeFailure: null,
+        }),
+      ),
     );
     const ac = classified.kind === "decision" ? classified.decision.acResults : [];
     const developerPrompt = classified.kind === "decision" ? classified.decision.developerPrompt : null;
@@ -627,7 +631,7 @@ export async function runAdjudicate(io: AdjudicateIO): Promise<{ exitCode: numbe
       status: routed.issueStatus ?? state.status,
       round: patch.round ?? state.round,
       pendingFollowup: pending,
-      lastVerdictSha: routed.action === "retry" ? state.lastVerdictSha : pull.sha,
+      lastVerdictSha: routed.action === "retry" ? null : pull.sha,
       lastError: routed.action === "needs_human" || routed.action === "retry" ? routed.reason : null,
       updatedAt: io.now(),
     });
@@ -827,6 +831,11 @@ export async function runAdjudicate(io: AdjudicateIO): Promise<{ exitCode: numbe
   }
 }
 
+function clearLabelsOnRetry(result: RouteResult): RouteResult {
+  if (result.action !== "retry") return result;
+  return { ...result, removeLabels: ["ready-to-merge", "auto-fixing", "needs-human"] };
+}
+
 function needsHumanRoute(reason: string): RouteResult {
   return {
     action: "needs_human",
@@ -844,7 +853,7 @@ function retryRoute(reason: string): RouteResult {
     action: "retry",
     issueStatus: null,
     addLabels: ["auto-loop-retry"],
-    removeLabels: [],
+    removeLabels: ["ready-to-merge", "auto-fixing", "needs-human"],
     reason,
     nextRound: null,
     r2ReviewNote: false,
@@ -861,12 +870,14 @@ function kimiFact(parsed: KimiParsed | null, unavailable: boolean): KimiFact {
   return { kind: "fail", status: parsed?.status ?? null, blockers: parsed?.blockers ?? null };
 }
 
-function hasFinalVerdict(notes: readonly Note[], sha: string): boolean {
-  return notes.some((note) => {
-    if (note.user !== BOT) return false;
+function latestVerdictStatus(notes: readonly Note[], sha: string): string | null {
+  let status: string | null = null;
+  for (const note of notes) {
+    if (note.user !== BOT) continue;
     const match = VERDICT_MARK.exec(note.body);
-    return match?.[1] === sha && match[3] !== "retry";
-  });
+    if (match?.[1] === sha && match[3] !== undefined) status = match[3];
+  }
+  return status;
 }
 
 function kimiForSha(notes: readonly Note[], sha: string): KimiParsed | null {

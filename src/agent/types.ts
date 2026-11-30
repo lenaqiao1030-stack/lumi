@@ -71,7 +71,14 @@ export interface Hooks {
   postToolUse?(call: ToolCall, output: ToolOutput, ctx: ToolContext): Promise<void>;
 }
 
-export type RunStatus = "completed" | "max_turns" | "error";
+export type RunStatus =
+  | "completed"
+  | "max_turns"
+  | "max_tool_calls"
+  | "budget_exhausted"
+  | "timeout"
+  | "aborted"
+  | "error";
 
 export interface RunResult {
   status: RunStatus;

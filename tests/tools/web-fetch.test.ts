@@ -410,11 +410,19 @@ it.each([
   { label: "缺失 content-type", contentType: undefined },
 ])("AC-9: 拒绝 $label", async ({ contentType }) => {
   const { tool } = createHarness({
-    onFetch: () => responseFor({
-      status: 200,
-      contentType,
-      body: "DISALLOWED_PAYLOAD",
-    }),
+    onFetch: () => {
+      if (contentType === undefined) {
+        // 字符串正文会让 Node 补上 text/plain;charset=UTF-8。字节正文才真正没有 Content-Type。
+        return new Response(new TextEncoder().encode("DISALLOWED_PAYLOAD"), {
+          status: 200,
+        });
+      }
+      return responseFor({
+        status: 200,
+        contentType,
+        body: "DISALLOWED_PAYLOAD",
+      });
+    },
   });
 
   const result = await tool.execute(
@@ -465,6 +473,26 @@ it.each([
   expect(result.isError).not.toBe(true);
   expect(result.trust).toBe("untrusted");
   expect(result.content).toContain(visible);
+});
+
+it("AC-9: 服务器显式返回 text/plain;charset=UTF-8 时放行", async () => {
+  const { tool } = createHarness({
+    onFetch: () =>
+      responseFor({
+        status: 200,
+        contentType: "text/plain;charset=UTF-8",
+        body: "PLAIN_UTF8_TOKEN",
+      }),
+  });
+
+  const result = await tool.execute(
+    { url: "https://example.com/doc" },
+    context(),
+  );
+
+  expect(result.isError).not.toBe(true);
+  expect(result.trust).toBe("untrusted");
+  expect(result.content).toContain("PLAIN_UTF8_TOKEN");
 });
 
 it("AC-10: HTML 去除 script、style 与标签并保留 title", async () => {

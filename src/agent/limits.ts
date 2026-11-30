@@ -1,5 +1,6 @@
 import { z, type ZodError } from "zod";
-import type { RunResult } from "./types.js";
+
+export type { RunStatus } from "./types.js";
 
 // 保守默认值。M0-05 接入真实模型后按 trace 调整。
 // 时长默认 120s,高于 M0-01 单工具超时夹具的 60s,避免未传 limits 时整次运行先被时长打断。
@@ -18,8 +19,12 @@ export const LIMIT_CAPS = {
   maxDurationMs: 1_800_000,
 } as const;
 
+function boundedPositiveInt(cap: number) {
+  return z.number().int().positive().max(cap);
+}
+
 function positiveInt(cap: number, fallback: number) {
-  return z.number().int().positive().max(cap).default(fallback);
+  return boundedPositiveInt(cap).default(fallback);
 }
 
 export const limitsSchema = z.object({
@@ -32,19 +37,7 @@ export const limitsSchema = z.object({
 export type Limits = z.output<typeof limitsSchema>;
 export type LimitsInput = z.input<typeof limitsSchema>;
 
-// 完整终止状态。types.ts 的 RunStatus 仍是 M0-01 的三值子集(该文件不在本 spec 允许修改范围内)。
-export type RunStatus =
-  | "completed"
-  | "max_turns"
-  | "max_tool_calls"
-  | "budget_exhausted"
-  | "timeout"
-  | "aborted"
-  | "error";
-
-export interface BudgetRunResult extends Omit<RunResult, "status"> {
-  status: RunStatus;
-}
+const turnCapSchema = boundedPositiveInt(LIMIT_CAPS.maxTurns);
 
 export class LimitsConfigError extends Error {
   constructor(message: string) {
@@ -71,12 +64,22 @@ export function parseLimits(input: LimitsInput = {}): Limits {
   return parsed.data;
 }
 
+// M0-01 的 maxTurns 与 Limits.maxTurns 同一套约束:正整数,且不超过上限。
+function parseTurnCap(maxTurns: number): number {
+  const parsed = z.object({ maxTurns: turnCapSchema }).safeParse({ maxTurns });
+  if (!parsed.success) {
+    throw new LimitsConfigError(`Invalid limits: ${formatIssues(parsed.error)}`);
+  }
+  return parsed.data.maxTurns;
+}
+
 // limits.maxTurns 显式传入时覆盖 M0-01 的 maxTurns;否则保留调用方原来的轮数上限。
 export function resolveRunLimits(
   maxTurns: number,
   input: LimitsInput | undefined,
 ): { limits: Limits; maxTurns: number } {
+  const turnCap = parseTurnCap(maxTurns);
   const limits = parseLimits(input ?? {});
-  const turnCap = input?.maxTurns !== undefined ? limits.maxTurns : maxTurns;
-  return { limits, maxTurns: turnCap };
+  const effective = input?.maxTurns !== undefined ? limits.maxTurns : turnCap;
+  return { limits, maxTurns: effective };
 }

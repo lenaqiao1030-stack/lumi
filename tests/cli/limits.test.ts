@@ -40,7 +40,7 @@ describe("CLI duration limit", () => {
     expect(CLI_LIMITS).toEqual({
       maxTurns: DEFAULT_LIMITS.maxTurns,
       maxToolCalls: DEFAULT_LIMITS.maxToolCalls,
-      maxTotalTokens: DEFAULT_LIMITS.maxTotalTokens,
+      maxTotalTokens: 200_000,
       maxDurationMs: 300_000,
     });
 
@@ -57,7 +57,7 @@ describe("CLI duration limit", () => {
     expect(started.limits.maxDurationMs).toBe(300_000);
     expect(started.limits.maxTurns).toBe(DEFAULT_LIMITS.maxTurns);
     expect(started.limits.maxToolCalls).toBe(DEFAULT_LIMITS.maxToolCalls);
-    expect(started.limits.maxTotalTokens).toBe(DEFAULT_LIMITS.maxTotalTokens);
+    expect(started.limits.maxTotalTokens).toBe(200_000);
     expect(started.limits).toEqual(CLI_LIMITS);
   });
 

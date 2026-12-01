@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -66,6 +66,9 @@ type World = {
   seen: SeenClaude[];
   plant: boolean;
   plantReport: { dangerousGone: boolean; keepReadOnly: boolean; dirReadOnly: boolean } | null;
+  plantLinks: boolean;
+  linkOutside: string | null;
+  linkReport: { linksGone: boolean; keepReadOnly: boolean; dirReadOnly: boolean; outsideIntact: boolean } | null;
 };
 
 function specText(risk: "R1" | "R2"): string {
@@ -123,6 +126,9 @@ function world(): World {
     seen: [],
     plant: false,
     plantReport: null,
+    plantLinks: false,
+    linkOutside: null,
+    linkReport: null,
   };
   box.issues.set(ISSUE, {
     number: ISSUE,
@@ -285,6 +291,7 @@ async function run(box: World, event: AdjudicateEvent, options: { risk: "R1" | "
 function runProc(box: World, request: ProcessRequest): Promise<ProcessResult> {
   box.processes.push(request);
   if (request.command === "git" && request.args.includes("checkout") && box.plant) plantDanger(request.cwd);
+  if (request.command === "git" && request.args.includes("checkout") && box.plantLinks) box.linkOutside = plantLinks(request.cwd);
   if (request.command === "claude") {
     box.seen.push({
       envKeys: Object.keys(request.env).sort(),
@@ -308,10 +315,39 @@ function runProc(box: World, request: ProcessRequest): Promise<ProcessResult> {
         dirReadOnly: (statSync(request.cwd).mode & 0o222) === 0,
       };
     }
+    if (box.plantLinks && box.linkOutside !== null) {
+      const kept = join(request.cwd, "src", "keep.ts");
+      box.linkReport = {
+        linksGone: !containsSymlink(request.cwd),
+        keepReadOnly: existsSync(kept) && (statSync(kept).mode & 0o222) === 0,
+        dirReadOnly: (statSync(request.cwd).mode & 0o222) === 0,
+        outsideIntact: readFileSync(join(box.linkOutside, "secret-dir", "kept"), "utf8") === "outside\n",
+      };
+    }
     return Promise.resolve(box.claude.shift() ?? { exitCode: 1, stdout: "missing", stderr: "", timedOut: false });
   }
   if (request.command === "git") return Promise.resolve({ exitCode: 0, stdout: "", stderr: "", timedOut: false });
   return Promise.resolve({ exitCode: 1, stdout: "", stderr: `unexpected ${request.command}`, timedOut: false });
+}
+
+function plantLinks(cwd: string): string {
+  const outside = mkdtempSync(join(tmpdir(), "link-target-"));
+  mkdirSync(join(outside, "secret-dir"));
+  writeFileSync(join(outside, "secret-dir", "kept"), "outside\n");
+  mkdirSync(join(cwd, "src", "nested"), { recursive: true });
+  writeFileSync(join(cwd, "src", "keep.ts"), "export const keep = 1;\n");
+  symlinkSync("/proc/self/environ", join(cwd, "environ-link"));
+  symlinkSync(join(outside, "secret-dir"), join(cwd, "src", "nested", "dir-link"));
+  symlinkSync(join(outside, "secret-dir", "kept"), join(cwd, "src", "file-link"));
+  return outside;
+}
+
+function containsSymlink(dir: string): boolean {
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    if (entry.isSymbolicLink()) return true;
+    if (entry.isDirectory() && containsSymlink(join(dir, entry.name))) return true;
+  }
+  return false;
 }
 
 function plantDanger(cwd: string): void {
@@ -728,6 +764,21 @@ describe("AUTO-02 裁决流程", () => {
     expect(fetchArgs).toContain("origin");
     expect(fetchArgs).toContain(SHA1);
     expect(box.processes.find((item) => item.args.includes("checkout"))?.args).toContain("FETCH_HEAD");
+  });
+
+  it("AC-22: 调用 Claude 前,检出目录里任意层级的符号链接都被删除,普通文件保留且只读", async () => {
+    const box = world();
+    box.plantLinks = true;
+    box.claude.push(pass());
+    try {
+      await run(box, { type: "workflow_run", headSha: SHA1 }, { risk: "R1", merge: true });
+      expect(box.linkReport).toEqual({ linksGone: true, keepReadOnly: true, dirReadOnly: true, outsideIntact: true });
+      const git = box.processes.filter((item) => item.command === "git");
+      expect(git.length).toBeGreaterThan(0);
+      expect(git.every((item) => item.args.includes("core.symlinks=false"))).toBe(true);
+    } finally {
+      if (box.linkOutside !== null) rmSync(box.linkOutside, { recursive: true, force: true });
+    }
   });
 
   it("AC-23: 子进程输出含令牌时不发布模型原文,只按无法解析处理", async () => {

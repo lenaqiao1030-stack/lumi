@@ -1,11 +1,11 @@
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { describe, expect, it } from "vitest";
 
 import { classifyClaudeRun, claudeArgs, claudeChildEnv, CLAUDE_CODE_VERSION } from "../../.github/scripts/auto-loop/claude-cli.ts";
-import { scrubCheckout } from "../../.github/scripts/auto-loop/checkout.ts";
+import { gitCheckoutSteps, scrubCheckout } from "../../.github/scripts/auto-loop/checkout.ts";
 import { planKimiFailure } from "../../.github/scripts/auto-loop/kimi-plan.ts";
 import { buildCursorPrompt, type SpecInfo } from "../../.github/scripts/auto-loop/logic.ts";
 import {
@@ -178,6 +178,47 @@ describe("AUTO-02 返工文字、评论与 Claude 参数", () => {
       const kept = join(root, "src", "keep.ts");
       if (existsSync(kept)) chmodSync(kept, 0o644);
       rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("AC-22: gitCheckoutSteps 的每一步都带 core.symlinks=false", () => {
+    const steps = gitCheckoutSteps("https://github.com/octocat/lumi.git", "a".repeat(40), "/tmp/git-template");
+    expect(steps).toHaveLength(4);
+    for (const step of steps) {
+      const at = step.indexOf("core.symlinks=false");
+      expect(step[at - 1]).toBe("-c");
+    }
+  });
+
+  it("AC-22: 任意层级的符号链接都会被删除,指向目录的也删除,普通文件保留且只读", () => {
+    const root = mkdtempSync(join(tmpdir(), "scrub-link-"));
+    const outside = mkdtempSync(join(tmpdir(), "link-target-"));
+    mkdirSync(join(outside, "secret-dir"));
+    writeFileSync(join(outside, "secret-dir", "kept"), "outside\n");
+    mkdirSync(join(root, "src", "nested"), { recursive: true });
+    writeFileSync(join(root, "src", "keep.ts"), "export const keep = 1;\n");
+    symlinkSync("/proc/self/environ", join(root, "environ-link"));
+    symlinkSync(join(outside, "secret-dir"), join(root, "src", "nested", "dir-link"));
+    symlinkSync(join(outside, "secret-dir", "kept"), join(root, "src", "file-link"));
+    try {
+      scrubCheckout(root);
+      expect(existsSync(join(root, "environ-link"))).toBe(false);
+      expect(existsSync(join(root, "src", "nested", "dir-link"))).toBe(false);
+      expect(existsSync(join(root, "src", "file-link"))).toBe(false);
+      expect(lstatSync(join(root, "src", "keep.ts")).isSymbolicLink()).toBe(false);
+      expect(readFileSync(join(root, "src", "keep.ts"), "utf8")).toContain("keep");
+      expect(statSync(join(root, "src", "keep.ts")).mode & 0o222).toBe(0);
+      expect(statSync(root).mode & 0o222).toBe(0);
+      expect(readFileSync(join(outside, "secret-dir", "kept"), "utf8")).toBe("outside\n");
+    } finally {
+      chmodSync(root, 0o755);
+      for (const dir of [join(root, "src"), join(root, "src", "nested")]) {
+        if (existsSync(dir)) chmodSync(dir, 0o755);
+      }
+      const kept = join(root, "src", "keep.ts");
+      if (existsSync(kept)) chmodSync(kept, 0o644);
+      rmSync(root, { recursive: true, force: true });
+      rmSync(outside, { recursive: true, force: true });
     }
   });
 

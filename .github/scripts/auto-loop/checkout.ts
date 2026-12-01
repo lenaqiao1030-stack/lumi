@@ -1,7 +1,7 @@
 // 把 PR head 浅取到临时目录,删掉会改变 Claude 行为的文件,再把目录设为只读。
 // git 不带凭据。测试注入进程运行器,这里不调用真实 git。
 
-import { chmodSync, existsSync, mkdirSync, readdirSync, rmSync, statSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readdirSync, rmSync, statSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
 
 import type { ProcessRunner } from "./process.ts";
@@ -11,6 +11,8 @@ export const GIT_TIMEOUT_MS = 120_000;
 const GIT_CONFIG = [
   "-c",
   "core.hooksPath=/dev/null",
+  "-c",
+  "core.symlinks=false",
   "-c",
   "filter.lfs.required=false",
   "-c",
@@ -85,7 +87,7 @@ function removeDangerous(dir: string): void {
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
     const full = join(dir, entry.name);
     if (entry.isSymbolicLink()) {
-      if (entry.name === ".claude" || DANGEROUS_FILES.has(entry.name)) rmSync(full, { force: true });
+      unlinkSync(full);
       continue;
     }
     if (entry.isDirectory()) {

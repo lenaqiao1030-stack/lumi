@@ -1087,8 +1087,13 @@ function matchTracked(issues: readonly Tracked[], specPath: string, pull: Pull):
   if (candidates.length > 1) return null;
   // 派活每小时才把 running 改成 in_review。CI 完成时 Issue 往往还是 running,这里接住唯一候选。
   const running = openForSpec.filter((issue) => issue.state?.status === "running");
-  if (running.length !== 1 || !pull.sameRepo || !pull.headRef.startsWith("cursor/")) return null;
+  if (running.length !== 1 || !pull.sameRepo || !runningHeadMatches(pull.headRef)) return null;
   return running[0] ?? null;
+}
+
+/** 派活任务的 head。R1 在 cursor/ 上开 PR;R2 第二步的起点是 test-first/,head 两种都认。 */
+export function runningHeadMatches(headRef: string): boolean {
+  return headRef.startsWith("cursor/") || headRef.startsWith("test-first/");
 }
 
 function readTracked(value: unknown): Tracked | null {

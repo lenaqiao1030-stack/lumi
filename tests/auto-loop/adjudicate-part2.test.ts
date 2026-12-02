@@ -73,6 +73,36 @@ describe("AUTO-02 返工文字、评论与 Claude 参数", () => {
     expect(found).toEqual([]);
   });
 
+  it("AC-6: decision.schema.json 顶层没有 oneOf、allOf、anyOf、if、then、else", () => {
+    const schema = JSON.parse(readFileSync(".github/auto-loop/decision.schema.json", "utf8")) as unknown;
+    expect(schema !== null && typeof schema === "object" && !Array.isArray(schema)).toBe(true);
+    const top = schema as Record<string, unknown>;
+    const banned = ["oneOf", "allOf", "anyOf", "if", "then", "else"];
+    expect(banned.filter((key) => Object.prototype.hasOwnProperty.call(top, key))).toEqual([]);
+    expect(top).toEqual({
+      type: "object",
+      required: ["status", "reason", "ac_results"],
+      properties: {
+        status: { enum: ["pass", "fix", "human"] },
+        reason: { type: "string", minLength: 1, maxLength: 1000 },
+        developer_prompt: { type: "string", maxLength: 4000 },
+        human_question: { type: "string", maxLength: 1000 },
+        ac_results: {
+          type: "array",
+          items: {
+            type: "object",
+            required: ["id", "verdict", "evidence"],
+            properties: {
+              id: { type: "string", minLength: 1 },
+              verdict: { enum: ["met", "unmet", "unknown"] },
+              evidence: { type: "string" },
+            },
+          },
+        },
+      },
+    });
+  });
+
   it("AC-9: 修改意见沿用派活模板第 2 到 8 条,developer_prompt 只出现在审查数据句之后", () => {
     const dispatched = buildCursorPrompt(specInfo());
     const prompt = buildFollowupPrompt({

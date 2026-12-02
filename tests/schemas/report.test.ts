@@ -59,11 +59,11 @@ describe("report schema", () => {
         },
       },
       {
-        path: "cards[0].next",
-        max: 60,
+        path: "cards[0].suggestedTasks[0].label",
+        max: 20,
         apply: (report, text) => {
           const card = report.cards[0];
-          if (card) card.next = text;
+          if (card) card.suggestedTasks = [{ kind: "track", label: text }];
         },
       },
       {

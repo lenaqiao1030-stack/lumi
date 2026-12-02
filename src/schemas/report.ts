@@ -34,6 +34,11 @@ export const sourceSchema = z.strictObject({
 
 const confidenceSchema = z.enum(["single_source", "multi_source"]);
 
+const suggestedTaskSchema = z.strictObject({
+  kind: z.enum(["remind", "digest", "track", "research", "todo"]),
+  label: z.string(),
+});
+
 const cardFields = {
   id: idSchema,
   tier: z.enum(["lead", "brief"]),
@@ -42,7 +47,7 @@ const cardFields = {
   attribution: z.enum(["confirmed", "reported", "unverified"]),
   boundary: z.string().optional(),
   forYou: z.string().optional(),
-  next: z.string().optional(),
+  suggestedTasks: z.array(suggestedTaskSchema).max(2).optional(),
 };
 
 export const cardSchema = z.strictObject({
@@ -66,7 +71,14 @@ const statsSchema = z.strictObject({
   durationMs: nonNegativeInt,
 });
 
+export const userIdSchema = z
+  .string()
+  .min(1)
+  .max(64)
+  .regex(/^[A-Za-z0-9_-]+$/);
+
 const metaSchema = z.strictObject({
+  userId: userIdSchema,
   personalized: z.boolean(),
   degradations: z.array(z.string()),
   stats: statsSchema,

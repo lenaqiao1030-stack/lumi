@@ -10,6 +10,7 @@ const VAR_NAMES = [
   "LUMI_LLM_REASONING_EFFORT",
   "LUMI_SEARCH_API_KEY",
   "LUMI_SEARCH_BASE_URL",
+  "LUMI_USER_ID",
 ];
 
 describe("pnpm lumi", () => {

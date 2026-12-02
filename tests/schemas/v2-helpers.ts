@@ -5,6 +5,13 @@ export interface DraftSource {
   publisher?: string;
 }
 
+export type SuggestedTaskKind = "remind" | "digest" | "track" | "research" | "todo";
+
+export interface SuggestedTask {
+  kind: SuggestedTaskKind;
+  label: string;
+}
+
 export interface DraftCardV2 {
   id: string;
   tier: "lead" | "brief";
@@ -13,9 +20,11 @@ export interface DraftCardV2 {
   attribution: "confirmed" | "reported" | "unverified";
   boundary?: string;
   forYou?: string;
-  next?: string;
+  suggestedTasks?: SuggestedTask[];
   confidence?: "single_source" | "multi_source";
 }
+
+export const DEFAULT_USER_ID = "me";
 
 export interface DraftReportV2 {
   version: 2;
@@ -27,6 +36,7 @@ export interface DraftReportV2 {
   cards: DraftCardV2[];
   sources: DraftSource[];
   meta: {
+    userId: string;
     personalized: boolean;
     degradations: string[];
     stats: {
@@ -104,7 +114,7 @@ export function baseReportV2(): DraftReportV2 {
     summary: "今天没有别的大事",
     cards: [leadCard()],
     sources: [{ id: "s1", url: SAME_HOST_A, title: "甲报道", publisher: "甲" }],
-    meta: { personalized: true, degradations: [], stats: stats() },
+    meta: { userId: DEFAULT_USER_ID, personalized: true, degradations: [], stats: stats() },
   };
 }
 
@@ -135,7 +145,12 @@ export function fullReportV2(): DraftReportV2 {
       { id: "s4", url: APEX, title: "丁报道" },
       { id: "s5", url: OTHER, title: "戊报道" },
     ],
-    meta: { personalized: true, degradations: [], stats: stats({ searches: 2, fetches: 3, candidates: 8 }) },
+    meta: {
+      userId: DEFAULT_USER_ID,
+      personalized: true,
+      degradations: [],
+      stats: stats({ searches: 2, fetches: 3, candidates: 8 }),
+    },
   };
 }
 

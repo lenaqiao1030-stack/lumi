@@ -1,4 +1,6 @@
 /** 与 M1-02 spec 3.1 一致,测试阶段尚未有实现文件时的本地类型。 */
+export const DEFAULT_USER_ID = "me";
+
 export interface Material {
   url: string;
   title: string;
@@ -36,7 +38,7 @@ function v2Card(input: {
   attribution?: "confirmed" | "reported" | "unverified";
   boundary?: string;
   forYou?: string;
-  next?: string;
+  suggestedTasks?: Array<{ kind: string; label: string }>;
   sourceIds?: readonly string[];
 }): Record<string, unknown> {
   const refs = input.sourceIds ?? ["s1"];
@@ -50,7 +52,7 @@ function v2Card(input: {
   };
   if (input.boundary !== undefined) card.boundary = input.boundary;
   if (input.forYou !== undefined) card.forYou = input.forYou;
-  if (input.next !== undefined) card.next = input.next;
+  if (input.suggestedTasks !== undefined) card.suggestedTasks = input.suggestedTasks;
   return card;
 }
 

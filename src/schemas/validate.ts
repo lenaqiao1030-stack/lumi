@@ -7,7 +7,7 @@ const CHAR_LIMIT = {
   title: 30,
   boundary: 60,
   forYou: 80,
-  next: 60,
+  label: 20,
   summary: 60,
 } as const;
 
@@ -255,8 +255,25 @@ function semanticErrors(report: ReportInput, ctx: ValidateContext): string[] {
     if (card.forYou !== undefined) {
       checkCount(`cards[${cardIndex}].forYou`, card.forYou, CHAR_LIMIT.forYou, errors);
     }
-    if (card.next !== undefined) {
-      checkCount(`cards[${cardIndex}].next`, card.next, CHAR_LIMIT.next, errors);
+    if (card.suggestedTasks !== undefined) {
+      const seenKind = new Map<string, number>();
+      card.suggestedTasks.forEach((task, taskIndex) => {
+        checkCount(
+          `cards[${cardIndex}].suggestedTasks[${taskIndex}].label`,
+          task.label,
+          CHAR_LIMIT.label,
+          errors,
+          1,
+        );
+        const previous = seenKind.get(task.kind);
+        if (previous === undefined) {
+          seenKind.set(task.kind, taskIndex);
+          return;
+        }
+        errors.push(
+          `cards[${cardIndex}].suggestedTasks[${taskIndex}].kind 与 suggestedTasks[${previous}].kind 重复,都是 ${task.kind}`,
+        );
+      });
     }
   });
   errors.push(...openingErrors(report.cards));
@@ -287,7 +304,7 @@ function withConfidence(report: ReportInput): Report {
       };
       if (card.boundary !== undefined) next.boundary = card.boundary;
       if (card.forYou !== undefined) next.forYou = card.forYou;
-      if (card.next !== undefined) next.next = card.next;
+      if (card.suggestedTasks !== undefined) next.suggestedTasks = card.suggestedTasks;
       return next;
     }),
     sources: report.sources,

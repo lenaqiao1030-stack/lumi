@@ -4,6 +4,7 @@ export {
   cardSchema,
   reportSchema,
   sourceSchema,
+  userIdSchema,
   type Card,
   type Report,
   type Source,

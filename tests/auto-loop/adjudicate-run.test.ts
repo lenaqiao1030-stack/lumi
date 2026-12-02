@@ -7,7 +7,13 @@ import { describe, expect, it, vi } from "vitest";
 import { CLAUDE_TIMEOUT_MS } from "../../.github/scripts/auto-loop/claude-cli.ts";
 import { decodeState, renderIssueBody, type LoopState } from "../../.github/scripts/auto-loop/logic.ts";
 import { REVIEW_DATA_SENTENCE } from "../../.github/scripts/auto-loop/prompt.ts";
-import { runAdjudicate, type AdjudicateEvent, type AdjudicateIO } from "../../.github/scripts/auto-loop/adjudicate-run.ts";
+import {
+  MERGEABLE_READ_LIMIT,
+  MERGEABLE_WAIT_MS,
+  runAdjudicate,
+  type AdjudicateEvent,
+  type AdjudicateIO,
+} from "../../.github/scripts/auto-loop/adjudicate-run.ts";
 import type { ProcessRequest, ProcessResult } from "../../.github/scripts/auto-loop/process.ts";
 
 const REPO = "octocat/lumi";
@@ -70,6 +76,10 @@ type World = {
   linkOutside: string | null;
   linkReport: { linksGone: boolean; keepReadOnly: boolean; dirReadOnly: boolean; outsideIntact: boolean } | null;
   mergeable: boolean | null;
+  /** 非空时,每次 JSON 读取 PR 取下一个值,包括显式 null。 */
+  mergeableSequence: (boolean | null)[] | null;
+  pullJsonReads: number;
+  sleeps: number[];
   reloadSha: string | null;
   reloadClosed: boolean;
   mergeStatus: number;
@@ -138,6 +148,9 @@ function world(): World {
     linkOutside: null,
     linkReport: null,
     mergeable: null,
+    mergeableSequence: null,
+    pullJsonReads: 0,
+    sleeps: [],
     reloadSha: null,
     reloadClosed: false,
     mergeStatus: 200,
@@ -293,6 +306,10 @@ async function run(box: World, event: AdjudicateEvent, options: { risk: "R1" | "
     warn: (message) => {
       box.warnings.push(message);
     },
+    sleep: (ms) => {
+      box.sleeps.push(ms);
+      return Promise.resolve();
+    },
     runnerTemp: temp,
     repoRoot: process.cwd(),
     event,
@@ -442,6 +459,7 @@ function fakeFetch(box: World): typeof fetch {
     if (pullPath && method === "GET") {
       const accept = new Headers(init?.headers).get("accept") ?? "";
       if (accept.includes("diff")) return text(200, pullOf(box).diff);
+      box.pullJsonReads += 1;
       return json(200, pullView(box));
     }
     const mergePath = /^\/repos\/[^/]+\/[^/]+\/pulls\/(\d+)\/merge$/.exec(path);
@@ -512,6 +530,10 @@ function pullView(box: World): unknown {
   const payload = pullJson(pullOf(box));
   if (box.reloadSha !== null) payload.head.sha = box.reloadSha;
   if (box.reloadClosed) payload.state = "closed";
+  if (box.mergeableSequence !== null) {
+    const next = box.mergeableSequence.shift();
+    return { ...payload, mergeable: next === undefined ? null : next };
+  }
   if (box.mergeable === null) return payload;
   return { ...payload, mergeable: box.mergeable };
 }
@@ -1172,6 +1194,31 @@ describe("AUTO-02 裁决流程", () => {
     once.claude.push(pass());
     await run(once, { type: "workflow_run", headSha: SHA2 }, { risk: "R2", merge: true });
     expect(wecomBodies(once)).toHaveLength(2);
+  });
+
+  it("AC-18: 第一次读到 mergeable 为 null、第二次为 true 时会合并", async () => {
+    const box = readyToMergeWorld();
+    box.mergeableSequence = [null, true];
+    await run(box, { type: "workflow_run", headSha: SHA1 }, { risk: "R1", merge: true });
+    expect(MERGEABLE_WAIT_MS).toBe(3_000);
+    expect(box.pullJsonReads).toBe(2);
+    expect(box.sleeps).toEqual([MERGEABLE_WAIT_MS]);
+    expect(mergeCalls(box)).toHaveLength(1);
+    expect(JSON.parse(mergeCalls(box)[0]?.body ?? "")).toEqual({ merge_method: "squash", sha: SHA1 });
+  });
+
+  it("AC-18: mergeable 一直为 null 时不合并,评论写明仍在计算,最多读取 4 次", async () => {
+    const box = readyToMergeWorld();
+    box.mergeableSequence = [null, null, null, null, null];
+    await run(box, { type: "workflow_run", headSha: SHA1 }, { risk: "R1", merge: true });
+    expect(MERGEABLE_READ_LIMIT).toBe(4);
+    expect(box.pullJsonReads).toBe(4);
+    expect(box.sleeps).toEqual([3_000, 3_000, 3_000]);
+    expect(mergeCalls(box)).toHaveLength(0);
+    expect(dispatchCalls(box)).toHaveLength(0);
+    expect(humanMergeComment(box)).toContain("GitHub 仍在计算是否可合并");
+    expect(humanMergeComment(box)).not.toContain("mergeable 为假");
+    expect(pullOf(box).labels.has("ready-to-merge")).toBe(true);
   });
 });
 

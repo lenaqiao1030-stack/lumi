@@ -47,6 +47,10 @@ import {
 } from "./prompt.ts";
 
 export const REQUEST_TIMEOUT_MS = 30_000;
+/** GitHub 仍在计算 mergeable 时,两次读取之间的等待。 */
+export const MERGEABLE_WAIT_MS = 3_000;
+/** 第一次读取,加上最多 3 次重读。 */
+export const MERGEABLE_READ_LIMIT = 4;
 
 const KIMI_MARK = /<!-- kimi-review sha=([0-9a-f]{40}) status=(ok|failed) blockers=(\d+|unknown) -->/;
 const VERDICT_MARK = /<!-- claude-verdict sha=([0-9a-f]{40}) round=(\d+) status=([a-z_]+) -->/;
@@ -99,6 +103,8 @@ export type AdjudicateIO = {
   runnerTemp: string;
   repoRoot: string;
   event: AdjudicateEvent;
+  /** 缺省为真实等待。测试注入后不应卡住。 */
+  sleep?: (ms: number) => Promise<void>;
 };
 
 type Pull = {
@@ -108,7 +114,8 @@ type Pull = {
   open: boolean;
   sha: string;
   sameRepo: boolean;
-  mergeable: boolean;
+  /** null 表示 GitHub 还在计算。字段缺失按 false。 */
+  mergeable: boolean | null;
   labels: Set<string>;
 };
 
@@ -167,6 +174,7 @@ export async function runAdjudicate(io: AdjudicateIO): Promise<{ exitCode: numbe
   const cursorKey = io.env.CURSOR_API_KEY?.trim() ?? "";
   const token = io.env.GITHUB_TOKEN?.trim() ?? "";
   const oauth = io.env.CLAUDE_CODE_OAUTH_TOKEN?.trim() ?? "";
+  const sleep = io.sleep ?? wait;
   const webhook = io.env.WECOM_WEBHOOK_URL?.trim() ?? "";
   const repo = io.env.REPO?.trim() ?? "";
   const owner = io.env.REPO_OWNER?.trim() ?? "";
@@ -485,6 +493,7 @@ export async function runAdjudicate(io: AdjudicateIO): Promise<{ exitCode: numbe
       const attempt = await attemptMerge(pull);
       if (attempt === "auth") return "auth";
       if (attempt.merged) merged = true;
+      else if (attempt.calculating) routed = stillCalculating();
       else {
         routed = clearLabelsOnRetry(
           routeVerdict({
@@ -719,20 +728,27 @@ export async function runAdjudicate(io: AdjudicateIO): Promise<{ exitCode: numbe
     return "ok";
   }
 
-  async function attemptMerge(
-    pull: Pull,
-  ): Promise<"auth" | { merged: true } | { merged: false; hold: MergeHold | null; status: number | null; reload: number | null }> {
-    const loaded = await github("GET", `/repos/${repo}/pulls/${pull.number}`);
-    if (loaded.kind === "auth") return "auth";
-    if (loaded.kind !== "ok") {
-      const status = loaded.kind === "missing" ? 404 : loaded.status;
-      return { merged: false, hold: null, status: null, reload: status };
+  async function attemptMerge(pull: Pull): Promise<"auth" | { merged: true } | MergeRefusal> {
+    for (let read = 1; read <= MERGEABLE_READ_LIMIT; read += 1) {
+      const loaded = await github("GET", `/repos/${repo}/pulls/${pull.number}`);
+      if (loaded.kind === "auth") return "auth";
+      if (loaded.kind !== "ok") {
+        const status = loaded.kind === "missing" ? 404 : loaded.status;
+        return refuse(null, null, status);
+      }
+      const fresh = readPull(loaded.body, repo);
+      if (fresh === null) return refuse(null, null, loaded.status);
+      if (!fresh.open) return refuse("closed", null, null);
+      if (fresh.sha !== pull.sha) return refuse("head_sha", null, null);
+      if (fresh.mergeable === true) return putMerge(pull);
+      if (fresh.mergeable === false) return refuse("not_mergeable", null, null);
+      if (read === MERGEABLE_READ_LIMIT) return { ...refuse(null, null, null), calculating: true };
+      await sleep(MERGEABLE_WAIT_MS);
     }
-    const fresh = readPull(loaded.body, repo);
-    if (fresh === null) return { merged: false, hold: null, status: null, reload: loaded.status };
-    if (!fresh.open) return { merged: false, hold: "closed", status: null, reload: null };
-    if (fresh.sha !== pull.sha) return { merged: false, hold: "head_sha", status: null, reload: null };
-    if (!fresh.mergeable) return { merged: false, hold: "not_mergeable", status: null, reload: null };
+    return { ...refuse(null, null, null), calculating: true };
+  }
+
+  async function putMerge(pull: Pull): Promise<"auth" | { merged: true } | MergeRefusal> {
     const merged = await github("PUT", `/repos/${repo}/pulls/${pull.number}/merge`, {
       merge_method: "squash",
       sha: pull.sha,
@@ -740,11 +756,9 @@ export async function runAdjudicate(io: AdjudicateIO): Promise<{ exitCode: numbe
     if (merged.kind === "auth") return "auth";
     if (merged.kind !== "ok") {
       const status = merged.kind === "missing" ? 404 : merged.status;
-      return { merged: false, hold: null, status, reload: null };
+      return refuse(null, status, null);
     }
-    if (isRecord(merged.body) && merged.body.merged === false) {
-      return { merged: false, hold: null, status: merged.status, reload: null };
-    }
+    if (isRecord(merged.body) && merged.body.merged === false) return refuse(null, merged.status, null);
     return { merged: true };
   }
 
@@ -916,6 +930,36 @@ export async function runAdjudicate(io: AdjudicateIO): Promise<{ exitCode: numbe
   }
 }
 
+type MergeRefusal = {
+  merged: false;
+  hold: MergeHold | null;
+  status: number | null;
+  reload: number | null;
+  calculating: boolean;
+};
+
+function refuse(hold: MergeHold | null, status: number | null, reload: number | null): MergeRefusal {
+  return { merged: false, hold, status, reload, calculating: false };
+}
+
+function stillCalculating(): RouteResult {
+  return {
+    action: "ready_to_merge",
+    issueStatus: "in_review",
+    addLabels: ["ready-to-merge"],
+    removeLabels: ["ready-to-merge", "auto-fixing", "needs-human"],
+    reason: "可以合并。没有自动合并:GitHub 仍在计算是否可合并",
+    nextRound: null,
+    r2ReviewNote: false,
+  };
+}
+
+function wait(ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    setTimeout(resolve, ms);
+  });
+}
+
 function verdictEvent(action: RouteResult["action"], merged: boolean): NotifyEvent | null {
   if (action === "needs_human") return "needs_human";
   if (action === "ready_to_merge") return "ready_to_merge";
@@ -1050,7 +1094,7 @@ function readPull(value: unknown, repo: string): Pull | null {
     open: value.state === "open",
     sha,
     sameRepo,
-    mergeable: value.mergeable === true,
+    mergeable: value.mergeable === null ? null : value.mergeable === true,
     labels: readLabels(value.labels),
   };
 }

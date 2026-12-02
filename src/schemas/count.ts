@@ -20,14 +20,19 @@ function separatorJoinsToken(chars: readonly string[], start: number): boolean {
   return next !== undefined && isAsciiAlnum(next);
 }
 
-export function countChars(text: string): number {
+function walk(text: string, limit: number | undefined): { count: number; end: number } {
   const chars = [...text];
   let count = 0;
-  for (let index = 0; index < chars.length; index += 1) {
+  let index = 0;
+  while (index < chars.length && (limit === undefined || count < limit)) {
     const char = chars[index];
-    if (char === undefined || isWhitespace(char)) continue;
+    if (char === undefined || isWhitespace(char)) {
+      index += 1;
+      continue;
+    }
     if (!isAsciiAlnum(char)) {
       count += 1;
+      index += 1;
       continue;
     }
     let end = index + 1;
@@ -44,7 +49,17 @@ export function countChars(text: string): number {
       break;
     }
     count += 1;
-    index = end - 1;
+    index = end;
   }
-  return count;
+  return { count, end: index };
+}
+
+export function countChars(text: string): number {
+  return walk(text, undefined).count;
+}
+
+/** 取恰好覆盖前 units 个 countChars 单位的原文前缀;不足则取全文。 */
+export function leadingByCount(text: string, units: number): string {
+  if (units <= 0) return "";
+  return [...text].slice(0, walk(text, units).end).join("");
 }

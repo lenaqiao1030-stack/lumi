@@ -85,7 +85,7 @@ describe("writeReport", () => {
     }
     const userRetry = [...(retry?.messages ?? [])].reverse().find((message) => message.role === "user");
     expect(userRetry?.content).toContain("上一次输出有以下问题");
-    expect(userRetry?.content).toContain("cards[0].title 有 21 字,上限 20");
+    expect(userRetry?.content).toContain("cards[0].title 有 31 字,上限 30");
   });
 
   it("AC-4: 带 json 代码块或说明文字时能解析 JSON", async () => {
@@ -332,5 +332,23 @@ describe("writeReport", () => {
       .filter((message) => message.role === "user")
       .at(-1);
     expect(retryUser?.content).toContain("不是本次搜到或读到的网址");
+  });
+
+  it("AC-7: 系统提示词含 STYLE_EXAMPLES 与只学写法说明", async () => {
+    const materials = prepareMaterials(sampleMaterials());
+    const model = new ScriptedModelClient([modelText(validWriterJson())]);
+    await writeReport({
+      model,
+      materials,
+      date: REPORT_DATE,
+      signal: freshSignal(),
+      baseStats,
+    });
+    const request = model.requests[0];
+    expect(request?.system).toContain("以下是语气与取舍的范文");
+    expect(request?.system).toContain("只学写法");
+    expect(request?.system).toContain("Anthropic 上市首日");
+    expect(request?.system).toContain("月之暗面新动态");
+    expect(request?.system).toContain("Kimi Hosted Agents");
   });
 });

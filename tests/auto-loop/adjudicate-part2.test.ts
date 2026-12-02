@@ -252,7 +252,7 @@ describe("AUTO-02 返工文字、评论与 Claude 参数", () => {
     expect(clean.kind).toBe("decision");
   });
 
-  it("AC-15: 裁决 workflow 只在 CI 或 Kimi 完成、整点与所有者指令时运行,权限不超过 spec 且 contents 只读", () => {
+  it("AC-15: 裁决 workflow 只在 CI 或 Kimi 完成、整点与所有者指令时运行,权限不超过 spec 且 contents 可写", () => {
     const yaml = readFileSync(".github/workflows/auto-loop-adjudicate.yml", "utf8");
     const ci = readFileSync(".github/workflows/ci.yml", "utf8");
     const triggers = yaml.slice(yaml.indexOf("on:"), yaml.indexOf("permissions:"));
@@ -267,13 +267,13 @@ describe("AUTO-02 返工文字、评论与 Claude 参数", () => {
 
     const permissions = yaml.slice(yaml.indexOf("permissions:"), yaml.indexOf("concurrency:"));
     expect([...permissions.matchAll(/^ {2}([a-z-]+):\s*(\S+)/gm)].map((match) => [match[1], match[2]])).toEqual([
-      ["contents", "read"],
+      ["contents", "write"],
       ["issues", "write"],
       ["pull-requests", "write"],
       ["checks", "read"],
       ["actions", "write"],
     ]);
-    expect(permissions).not.toContain("contents: write");
+    expect(permissions).toContain("contents: write");
 
     expect(yaml).toContain("group: auto-loop");
     expect(yaml).toContain("cancel-in-progress: false");

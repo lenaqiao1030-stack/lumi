@@ -6,8 +6,6 @@ name: Auto Loop Dispatch
 on:
   push:
     branches: [main]
-    paths:
-      - "specs/**"
   schedule:
     - cron: "17 * * * *"
   workflow_dispatch:
@@ -42,4 +40,5 @@ jobs:
           REPO: ${{ github.repository }}
           REPO_OWNER: ${{ github.repository_owner }}
           CURSOR_MODEL: ${{ vars.CURSOR_MODEL }}
+          WECOM_WEBHOOK_URL: ${{ secrets.WECOM_WEBHOOK_URL }}
         run: node .github/scripts/auto-loop/dispatch.ts

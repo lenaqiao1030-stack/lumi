@@ -68,6 +68,9 @@ export type RouteResult = {
   r2ReviewNote: boolean;
 };
 
+/** 3.5 的自动合并条件已成立,但合并前复核没有通过。 */
+export type MergeHold = "head_sha" | "not_mergeable" | "closed";
+
 export type RouteInput = {
   gates: GateSnapshot;
   claude: ClaudeClassification;
@@ -78,6 +81,10 @@ export type RouteInput = {
   cursorQuota: boolean;
   /** 自动合并条件已成立但合并接口失败。null 表示还没尝试合并。 */
   mergeFailure: { statusCode: number } | null;
+  /** 合并前重新读取 PR 后发现不能合。缺省表示还没复核。 */
+  mergeHold?: MergeHold | null;
+  /** 重新读取 PR 失败时的 HTTP 状态码。缺省表示读取成功。 */
+  reloadStatus?: number | null;
 };
 
 export function readAdjudicateState(state: LoopState): {
@@ -420,6 +427,10 @@ function autoMergeBlockers(input: RouteInput): string[] {
   if (input.risk === "R2") reasons.push("这是 R2,合并前请把 Files changed 从头看一遍");
   else if (input.risk !== "R0" && input.risk !== "R1") reasons.push("风险等级不是 R0 或 R1");
   if (!input.autoMergeEnabled) reasons.push("AUTO_MERGE_ENABLED 未打开");
+  if (input.mergeHold === "head_sha") reasons.push("head SHA 已变化");
+  if (input.mergeHold === "not_mergeable") reasons.push("mergeable 为假");
+  if (input.mergeHold === "closed") reasons.push("PR 已关闭");
+  if (input.reloadStatus != null) reasons.push(`重新读取 PR 失败,状态码 ${input.reloadStatus}`);
   if (input.mergeFailure !== null) reasons.push(`自动合并失败,合并接口返回 ${input.mergeFailure.statusCode}`);
   return reasons;
 }

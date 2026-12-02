@@ -2,7 +2,7 @@ name: Auto Loop Adjudicate
 
 # 裁决 workflow 只存在于 main。checkout 不写 ref,只检出 main,不持久化凭据。
 # PR 代码由脚本用 git 浅取到临时目录,只读,不安装依赖、不运行脚本。
-# 本部分不自动合并,contents 只读。密钥在 Environment「auto-loop」。
+# 自动合并使用 contents 写权限,只在 3.11 的条件全部成立时调用合并接口。密钥在 Environment「auto-loop」。
 # 每个 action 都固定到 commit SHA(行尾注释是版本号),与 ci.yml 相同。
 on:
   workflow_run:
@@ -14,7 +14,7 @@ on:
     types: [created]
 
 permissions:
-  contents: read
+  contents: write
   issues: write
   pull-requests: write
   checks: read
@@ -60,6 +60,7 @@ jobs:
           REPO: ${{ github.repository }}
           REPO_OWNER: ${{ github.repository_owner }}
           AUTO_MERGE_ENABLED: ${{ vars.AUTO_MERGE_ENABLED }}
+          WECOM_WEBHOOK_URL: ${{ secrets.WECOM_WEBHOOK_URL }}
           EVENT_NAME: ${{ github.event_name }}
           HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
           COMMENT_BODY: ${{ github.event.comment.body }}

@@ -1,6 +1,6 @@
 // AUTO-02 裁决 I/O。入口:node .github/scripts/auto-loop/adjudicate-run.ts
 // 模块求值时不访问网络。GitHub、Cursor 只走注入的 fetch;git 与 Claude 只走注入的进程运行器。
-// 本部分不调用合并接口。路由结果为自动合并时,改为通知人合并。
+// 自动合并只在 3.11 的复核通过后调用。其余情况改为通知人合并。
 
 import { mkdirSync, mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -16,6 +16,7 @@ import {
   sizeGate,
   type AcResult,
   type FileDiffStat,
+  type MergeHold,
   type RouteResult,
 } from "./adjudicate.ts";
 import { checkoutPull } from "./checkout.ts";
@@ -29,13 +30,14 @@ import {
   planBodyWrite,
   redactSecrets,
   type LoopState,
+  type NotifyEvent,
 } from "./logic.ts";
 import { runProcess as defaultRunProcess, type ProcessResult, type ProcessRunner } from "./process.ts";
+import { deliverWecom, notificationReason, wecomContent } from "./notify.ts";
 import {
   buildClaudeMaterials,
   buildFollowupPrompt,
   buildVerdictComment,
-  downgradeUnreleasedAutoMerge,
   failedGateLines,
   gateProse,
   gateSnapshot,
@@ -76,6 +78,7 @@ export type AdjudicateEnv = {
   REPO?: string | undefined;
   REPO_OWNER?: string | undefined;
   AUTO_MERGE_ENABLED?: string | undefined;
+  WECOM_WEBHOOK_URL?: string | undefined;
   PATH?: string | undefined;
   CLAUDE_BIN?: string | undefined;
   EVENT_NAME?: string | undefined;
@@ -105,6 +108,7 @@ type Pull = {
   open: boolean;
   sha: string;
   sameRepo: boolean;
+  mergeable: boolean;
   labels: Set<string>;
 };
 
@@ -163,9 +167,10 @@ export async function runAdjudicate(io: AdjudicateIO): Promise<{ exitCode: numbe
   const cursorKey = io.env.CURSOR_API_KEY?.trim() ?? "";
   const token = io.env.GITHUB_TOKEN?.trim() ?? "";
   const oauth = io.env.CLAUDE_CODE_OAUTH_TOKEN?.trim() ?? "";
+  const webhook = io.env.WECOM_WEBHOOK_URL?.trim() ?? "";
   const repo = io.env.REPO?.trim() ?? "";
   const owner = io.env.REPO_OWNER?.trim() ?? "";
-  const secrets = [cursorKey, token, oauth];
+  const secrets = [cursorKey, token, oauth, webhook];
   const warn = (message: string): void => {
     io.warn(redactSecrets(message, secrets));
   };
@@ -183,7 +188,7 @@ export async function runAdjudicate(io: AdjudicateIO): Promise<{ exitCode: numbe
   const knownLabels = new Set<string>();
 
   const github = async (
-    method: "GET" | "POST" | "PATCH" | "DELETE",
+    method: "GET" | "POST" | "PATCH" | "DELETE" | "PUT",
     path: string,
     body?: unknown,
     accept = "application/vnd.github+json",
@@ -465,19 +470,32 @@ export async function runAdjudicate(io: AdjudicateIO): Promise<{ exitCode: numbe
     const classified = leaked ? { kind: "invalid" as const } : classifyClaudeRun(ran, oauth);
     const specInfo = parseSpec(specPath, specText);
     const judgedRound = state.round;
-    let routed = clearLabelsOnRetry(
-      downgradeUnreleasedAutoMerge(
-        routeVerdict({
-          gates: gateSnapshot(review.facts),
-          claude: classified,
-          risk: specInfo.risk,
-          autoMergeEnabled: autoMergeEnabled(io.env.AUTO_MERGE_ENABLED),
-          round: judgedRound,
-          cursorQuota: false,
-          mergeFailure: null,
-        }),
-      ),
-    );
+    const routeInput = {
+      gates: gateSnapshot(review.facts),
+      claude: classified,
+      risk: specInfo.risk,
+      autoMergeEnabled: autoMergeEnabled(io.env.AUTO_MERGE_ENABLED),
+      round: judgedRound,
+      cursorQuota: false,
+      mergeFailure: null,
+    };
+    let routed = clearLabelsOnRetry(routeVerdict(routeInput));
+    let merged = false;
+    if (routed.action === "auto_merge") {
+      const attempt = await attemptMerge(pull);
+      if (attempt === "auth") return "auth";
+      if (attempt.merged) merged = true;
+      else {
+        routed = clearLabelsOnRetry(
+          routeVerdict({
+            ...routeInput,
+            mergeFailure: attempt.status === null ? null : { statusCode: attempt.status },
+            mergeHold: attempt.hold,
+            reloadStatus: attempt.reload,
+          }),
+        );
+      }
+    }
     const ac = classified.kind === "decision" ? classified.decision.acResults : [];
     const developerPrompt = classified.kind === "decision" ? classified.decision.developerPrompt : null;
     if (routed.action === "followup") {
@@ -495,7 +513,7 @@ export async function runAdjudicate(io: AdjudicateIO): Promise<{ exitCode: numbe
         return finish(pull, issue, routed, review.facts, ac, judgedRound, { round: routed.nextRound ?? judgedRound });
       }
     }
-    return finish(pull, issue, routed, review.facts, ac, judgedRound);
+    return finish(pull, issue, routed, review.facts, ac, judgedRound, { merged });
   }
 
   async function continueOwner(pull: Pull, issue: Tracked, specPath: string, note: string): Promise<"auth" | "ok"> {
@@ -547,6 +565,7 @@ export async function runAdjudicate(io: AdjudicateIO): Promise<{ exitCode: numbe
       status: "in_review",
       round,
       pendingFollowup: null,
+      lastNotified: null,
       lastError: null,
       updatedAt: io.now(),
     });
@@ -624,7 +643,7 @@ export async function runAdjudicate(io: AdjudicateIO): Promise<{ exitCode: numbe
     facts: GateFacts,
     ac: readonly AcResult[],
     judgedRound: number,
-    patch: { round?: number; pendingFollowup?: { sha: string; text: string } | null } = {},
+    patch: { round?: number; pendingFollowup?: { sha: string; text: string } | null; merged?: boolean } = {},
   ): Promise<"auth" | "ok"> {
     const state = issue.state;
     if (state === null) return "ok";
@@ -663,7 +682,70 @@ export async function runAdjudicate(io: AdjudicateIO): Promise<{ exitCode: numbe
       kimiUnavailableNote: unavailable,
     });
     const noted = await commentOn(pull.number, body);
-    return noted === "auth" ? "auth" : "ok";
+    if (noted === "auth") return "auth";
+    if (patch.merged === true) {
+      const dispatched = await github("POST", `/repos/${repo}/actions/workflows/auto-loop-dispatch.yml/dispatches`, {
+        ref: "main",
+      });
+      if (dispatched.kind === "auth") return "auth";
+      if (dispatched.kind !== "ok") {
+        const status = dispatched.kind === "missing" ? 404 : dispatched.status;
+        warn(`已自动合并,但触发 auto-loop-dispatch 失败,状态码 ${status}`);
+      }
+    }
+    const event = verdictEvent(routed.action, patch.merged === true);
+    if (event !== null) {
+      const told = await deliverWecom({
+        fetch: io.fetch,
+        webhook,
+        last: next.lastNotified,
+        event,
+        sha: pull.sha,
+        content: wecomContent({
+          event,
+          spec: next.spec,
+          prTitle: pull.title,
+          link: `https://github.com/${repo}/pull/${pull.number}`,
+          linkKind: "pr",
+          reason: notificationReason(routed.action, reason),
+        }),
+      });
+      if (told.kind === "warn") warn(told.detail);
+      if (told.kind === "sent") {
+        const saved = scrub({ ...next, lastNotified: told.last, updatedAt: io.now() });
+        if ((await persist(issue, saved)) === "auth") return "auth";
+      }
+    }
+    return "ok";
+  }
+
+  async function attemptMerge(
+    pull: Pull,
+  ): Promise<"auth" | { merged: true } | { merged: false; hold: MergeHold | null; status: number | null; reload: number | null }> {
+    const loaded = await github("GET", `/repos/${repo}/pulls/${pull.number}`);
+    if (loaded.kind === "auth") return "auth";
+    if (loaded.kind !== "ok") {
+      const status = loaded.kind === "missing" ? 404 : loaded.status;
+      return { merged: false, hold: null, status: null, reload: status };
+    }
+    const fresh = readPull(loaded.body, repo);
+    if (fresh === null) return { merged: false, hold: null, status: null, reload: loaded.status };
+    if (!fresh.open) return { merged: false, hold: "closed", status: null, reload: null };
+    if (fresh.sha !== pull.sha) return { merged: false, hold: "head_sha", status: null, reload: null };
+    if (!fresh.mergeable) return { merged: false, hold: "not_mergeable", status: null, reload: null };
+    const merged = await github("PUT", `/repos/${repo}/pulls/${pull.number}/merge`, {
+      merge_method: "squash",
+      sha: pull.sha,
+    });
+    if (merged.kind === "auth") return "auth";
+    if (merged.kind !== "ok") {
+      const status = merged.kind === "missing" ? 404 : merged.status;
+      return { merged: false, hold: null, status, reload: null };
+    }
+    if (isRecord(merged.body) && merged.body.merged === false) {
+      return { merged: false, hold: null, status: merged.status, reload: null };
+    }
+    return { merged: true };
   }
 
   async function markHuman(pull: Pull, issue: Tracked, reason: string): Promise<"auth" | "ok"> {
@@ -834,6 +916,13 @@ export async function runAdjudicate(io: AdjudicateIO): Promise<{ exitCode: numbe
   }
 }
 
+function verdictEvent(action: RouteResult["action"], merged: boolean): NotifyEvent | null {
+  if (action === "needs_human") return "needs_human";
+  if (action === "ready_to_merge") return "ready_to_merge";
+  if (action === "auto_merge" && merged) return "auto_merged";
+  return null;
+}
+
 function clearLabelsOnRetry(result: RouteResult): RouteResult {
   if (result.action !== "retry") return result;
   return { ...result, removeLabels: ["ready-to-merge", "auto-fixing", "needs-human"] };
@@ -961,6 +1050,7 @@ function readPull(value: unknown, repo: string): Pull | null {
     open: value.state === "open",
     sha,
     sameRepo,
+    mergeable: value.mergeable === true,
     labels: readLabels(value.labels),
   };
 }
@@ -1043,6 +1133,7 @@ if (isDirectRun()) {
     REPO: process.env.REPO,
     REPO_OWNER: process.env.REPO_OWNER,
     AUTO_MERGE_ENABLED: process.env.AUTO_MERGE_ENABLED,
+    WECOM_WEBHOOK_URL: process.env.WECOM_WEBHOOK_URL,
     PATH: process.env.PATH,
     CLAUDE_BIN: process.env.CLAUDE_BIN,
     EVENT_NAME: process.env.EVENT_NAME,
@@ -1053,7 +1144,7 @@ if (isDirectRun()) {
     RUNNER_TEMP: process.env.RUNNER_TEMP,
   };
   const event = eventFromEnv(env);
-  const secrets = [env.CURSOR_API_KEY ?? "", env.GITHUB_TOKEN ?? "", env.CLAUDE_CODE_OAUTH_TOKEN ?? ""];
+  const secrets = [env.CURSOR_API_KEY ?? "", env.GITHUB_TOKEN ?? "", env.CLAUDE_CODE_OAUTH_TOKEN ?? "", env.WECOM_WEBHOOK_URL ?? ""];
   if (event === null) {
     console.warn("::warning::无法识别触发事件,本次不裁决");
   } else {

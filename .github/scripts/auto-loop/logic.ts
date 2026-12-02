@@ -267,12 +267,16 @@ function initialState(spec: SpecInfo, now: string): LoopState {
 }
 
 function renderHumanText(state: LoopState): string {
-  return [
+  const lines = [
     `spec：${state.spec}`,
     `状态：${STATUS_TEXT[state.status]}`,
     `PR：${state.prUrl ?? "无"}`,
-    `最近错误：${state.lastError ?? "无"}`,
-  ].join("\n");
+  ];
+  if (state.agentId !== null && state.agentId !== "" && !/[\r\n]/.test(state.agentId)) {
+    lines.push(`Cursor 任务:https://cursor.com/agents/${state.agentId}`);
+  }
+  lines.push(`最近错误：${state.lastError ?? "无"}`);
+  return lines.join("\n");
 }
 
 export function encodeState(humanText: string, state: LoopState): string {

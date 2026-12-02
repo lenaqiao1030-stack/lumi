@@ -372,6 +372,9 @@ export async function runAdjudicate(io: AdjudicateIO): Promise<{ exitCode: numbe
       return judge(pull, issue, specPath, notes, kimiFact(kimi, false));
     }
     if (kimi === null || kimi.status === "failed") {
+      const check = await loadCheck(pull.sha);
+      if (check === "auth") return "auth";
+      if (check === "fail" || check === null || check.status !== "completed") return "ok";
       const runs = await loadKimiRuns(pull.sha);
       if (runs === "auth") return "auth";
       if (runs === "fail") return quietRetry(pull, "读取 Kimi Review 运行失败,已标记重试");

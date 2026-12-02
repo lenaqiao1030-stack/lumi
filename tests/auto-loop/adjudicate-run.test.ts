@@ -522,6 +522,43 @@ describe("AUTO-02 裁决流程", () => {
     expect(writes(waiting)).toHaveLength(0);
   });
 
+  it("AC-2: CI 未完成时,Kimi 失败或运行已结束但无评论,也不改任何状态", async () => {
+    const situations: Array<(box: World) => void> = [
+      (box) => {
+        box.comments = [{ number: PR, user: BOT, body: kimi(SHA1, "failed", "1") }];
+        box.runs.push({ id: 4, headSha: SHA1, status: "completed", createdAt: NOW });
+      },
+      (box) => {
+        box.comments = [];
+        box.runs.push({ id: 4, headSha: SHA1, status: "completed", createdAt: NOW });
+      },
+    ];
+    const events: AdjudicateEvent[] = [
+      { type: "workflow_run", headSha: SHA1 },
+      { type: "schedule" },
+    ];
+    for (const prepare of situations) {
+      for (const event of events) {
+        const box = world();
+        box.checks[0]!.status = "in_progress";
+        pullOf(box).labels.add("auto-loop-retry");
+        prepare(box);
+        const beforeBody = box.issues.get(ISSUE)?.body;
+        const beforeLabels = [...pullOf(box).labels].sort();
+        const beforeComments = box.comments.length;
+        await run(box, event, { risk: "R1", merge: true });
+        expect(box.processes.filter((item) => item.command === "claude")).toHaveLength(0);
+        expect(box.recorded.some((item) => item.url.includes("/rerun"))).toBe(false);
+        expect(writes(box)).toHaveLength(0);
+        expect(box.comments).toHaveLength(beforeComments);
+        expect(box.issues.get(ISSUE)?.body).toBe(beforeBody);
+        expect([...pullOf(box).labels].sort()).toEqual(beforeLabels);
+        expect(stateOf(box).round).toBe(1);
+        expect(stateOf(box).status).toBe("in_review");
+      }
+    }
+  });
+
   it("AC-2: 该 SHA 的 Kimi 运行已结束却没有评论时,按失败进入重跑,而不是一直等", async () => {
     const box = world();
     box.comments = [];

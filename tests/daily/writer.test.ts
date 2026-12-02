@@ -247,6 +247,7 @@ describe("writeReport", () => {
         date: REPORT_DATE,
         signal: freshSignal(),
         baseStats,
+        userId: DEFAULT_USER_ID,
       })
     ).report.meta.degradations;
     expect(degraded.some((item) => item.includes("模型调用失败"))).toBe(true);

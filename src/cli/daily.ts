@@ -95,7 +95,7 @@ function appendCard(lines: string[], report: Report): void {
       lines.push(`⚠ ${card.boundary}`);
     }
     if (card.forYou !== undefined) lines.push(`💡 ${card.forYou}`);
-    if (card.next !== undefined) lines.push(`→ ${card.next}`);
+    for (const task of card.suggestedTasks ?? []) lines.push(`→ ${task.label}`);
     for (const id of sourceIdsInBody(card.body)) {
       const source = report.sources.find((item) => item.id === id);
       if (source !== undefined) lines.push(`[${id}] ${sourceName(source)} ${source.url}`);
@@ -150,6 +150,7 @@ export async function runDaily(input: {
   search: SearchProvider;
   limits: Limits;
   secrets: readonly string[];
+  userId: string;
 }): Promise<number> {
   const { deps } = input;
   if (deps.writeFile === undefined) {
@@ -180,6 +181,7 @@ export async function runDaily(input: {
     date,
     ...(profile === undefined ? {} : { profile }),
     signal: deps.signal,
+    userId: input.userId,
     baseStats: {
       searches: research.searches,
       fetches: research.fetches,

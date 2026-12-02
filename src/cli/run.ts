@@ -21,6 +21,7 @@ import {
   type SearchProvider,
 } from "../tools/index.js";
 import { z } from "zod";
+import { userIdSchema } from "../schemas/index.js";
 import { runDaily } from "./daily.js";
 import { formatEventLine, statusReason } from "./output.js";
 import { formatTodayLine } from "./research.js";
@@ -178,6 +179,7 @@ const USAGE = [
     `可选。最长运行时间,默认 ${CLI_LIMITS.maxDurationMs / 1000} 秒。`,
   ),
   envLimitLine("LUMI_PROFILE_FILE", "可选。个人说明文件路径,默认 profile.md。"),
+  envLimitLine("LUMI_USER_ID", "可选。日报所属用户,默认 me。只允许字母、数字、- 和 _。"),
 ].join("\n");
 
 export interface CliDeps {
@@ -230,6 +232,18 @@ function configIssue(name: string): string {
     return `${name} 必须是 https://`;
   }
   return name;
+}
+
+function readUserId(
+  env: Record<string, string | undefined>,
+): { ok: true; userId: string } | { ok: false; message: string } {
+  const raw = env.LUMI_USER_ID;
+  const trimmed = raw === undefined ? "" : raw.trim();
+  if (trimmed.length === 0) return { ok: true, userId: "me" };
+  if (!userIdSchema.safeParse(trimmed).success) {
+    return { ok: false, message: "配置错误: LUMI_USER_ID 格式错误" };
+  }
+  return { ok: true, userId: trimmed };
 }
 
 function readConfig(
@@ -363,12 +377,18 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
   }
 
   if (parsed.kind === "daily") {
+    const resolvedUser = readUserId(deps.env);
+    if (!resolvedUser.ok) {
+      deps.stderr(`${resolvedUser.message}\n`);
+      return 2;
+    }
     return runDaily({
       deps,
       model,
       search,
       limits: resolvedLimits.limits,
       secrets,
+      userId: resolvedUser.userId,
     });
   }
 

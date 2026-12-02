@@ -1,7 +1,7 @@
 // AUTO-02 裁决纯逻辑:范围与规模门禁、Claude 输出分类、路由、轮数与旧状态默认值。
 // 不读环境变量,不访问网络。调用 Claude、回传 Cursor 和合并留在后续部分。
 
-import type { LastNotified, LoopState, PendingFollowup } from "./logic.ts";
+import { CURSOR_QUOTA_REASON, type LastNotified, type LoopState, type PendingFollowup } from "./logic.ts";
 
 export const SIZE_LIMIT = 400;
 /** 当前轮数小于 3 才自动追加修改意见,因此最多自动追加 2 次。 */
@@ -170,7 +170,7 @@ export function classifyClaudeOutput(run: ClaudeRun): ClaudeClassification {
 }
 
 export function routeVerdict(input: RouteInput): RouteResult {
-  if (input.claude.kind === "quota") return retry("Claude 额度或限流,等待下一个整点重试");
+  if (input.claude.kind === "quota") return retry("Claude 额度或限流,等待之后的裁决运行重试");
   if (input.claude.kind === "invalid") return needsHuman("Claude 输出无法解析");
   if (input.claude.kind === "decision" && input.claude.decision.status === "human") {
     return needsHuman(input.claude.decision.humanQuestion ?? "");
@@ -184,7 +184,7 @@ export function routeVerdict(input: RouteInput): RouteResult {
   }
   if (!Number.isSafeInteger(input.round) || input.round < 0) return needsHuman("轮数无效");
   if (input.round < AUTO_FOLLOWUP_BEFORE_ROUND) {
-    if (input.cursorQuota) return retry("Cursor 额度或限流,等待下一个整点重试");
+    if (input.cursorQuota) return retry(CURSOR_QUOTA_REASON);
     return followup(input.round + 1);
   }
   const items = unmetItems(input);

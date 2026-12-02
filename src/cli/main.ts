@@ -1,5 +1,6 @@
 import { lookup } from "node:dns/promises";
-import { appendFileSync, mkdirSync } from "node:fs";
+import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname } from "node:path";
 import { runCli } from "./run.js";
 
 const controller = new AbortController();
@@ -15,6 +16,24 @@ function writeTrace(runId: string, line: string): void {
     traced.add(runId);
   }
   appendFileSync(`runs/${runId}.jsonl`, line);
+}
+
+function isEnoent(error: unknown): boolean {
+  return typeof error === "object" && error !== null && "code" in error && error.code === "ENOENT";
+}
+
+function readFile(path: string): string | null {
+  try {
+    return readFileSync(path, "utf8");
+  } catch (error) {
+    if (isEnoent(error)) return null;
+    throw error;
+  }
+}
+
+function writeFile(path: string, content: string): void {
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, content);
 }
 
 const code = await runCli(process.argv.slice(2), {
@@ -33,6 +52,8 @@ const code = await runCli(process.argv.slice(2), {
   },
   signal: controller.signal,
   now: () => new Date(),
+  readFile,
+  writeFile,
 });
 
 process.exitCode = code;

@@ -23,6 +23,37 @@ export const baseStats = {
   durationMs: 999,
 } as const;
 
+function bodyWithSources(chars: number, sourceIds: readonly string[] = ["s1"]): string {
+  const refs = sourceIds.map((id) => `[${id}]`).join("");
+  return "字".repeat(chars) + refs;
+}
+
+function v2Card(input: {
+  id: string;
+  tier: "lead" | "brief";
+  title: string;
+  body?: string;
+  attribution?: "confirmed" | "reported" | "unverified";
+  boundary?: string;
+  forYou?: string;
+  next?: string;
+  sourceIds?: readonly string[];
+}): Record<string, unknown> {
+  const refs = input.sourceIds ?? ["s1"];
+  const minChars = input.tier === "lead" ? 150 : 40;
+  const card: Record<string, unknown> = {
+    id: input.id,
+    tier: input.tier,
+    title: input.title,
+    body: input.body ?? bodyWithSources(minChars, refs),
+    attribution: input.attribution ?? "confirmed",
+  };
+  if (input.boundary !== undefined) card.boundary = input.boundary;
+  if (input.forYou !== undefined) card.forYou = input.forYou;
+  if (input.next !== undefined) card.next = input.next;
+  return card;
+}
+
 export function sampleMaterials(): Material[] {
   return [
     {
@@ -50,18 +81,16 @@ export function multiMaterials(): Material[] {
   ];
 }
 
-/** 模型应输出的最小合规 JSON(仅 summary/cards/sources)。 */
+/** 模型应输出的最小合规 JSON(仅 summary/cards/sources,v2 卡片结构)。 */
 export function validWriterJson(): string {
   return JSON.stringify({
     summary: "今天有重大模型发布",
     cards: [
-      {
+      v2Card({
         id: "c1",
+        tier: "lead",
         title: "模型发布了新版本",
-        keyPoints: [{ text: "新版本今日上线", sourceIds: ["s1"] }],
-        relevance: "值得关注",
-        sourceIds: ["s1"],
-      },
+      }),
     ],
     sources: [{ id: "s1", url: MATERIAL_URL, title: "新闻报道" }],
   });
@@ -72,13 +101,11 @@ export function invalidTitleWriterJson(): string {
   return JSON.stringify({
     summary: "今天有重大模型发布",
     cards: [
-      {
+      v2Card({
         id: "c1",
-        title: "字".repeat(21),
-        keyPoints: [{ text: "新版本今日上线", sourceIds: ["s1"] }],
-        relevance: "值得关注",
-        sourceIds: ["s1"],
-      },
+        tier: "lead",
+        title: "字".repeat(31),
+      }),
     ],
     sources: [{ id: "s1", url: MATERIAL_URL, title: "新闻报道" }],
   });
@@ -89,20 +116,16 @@ export function mixedValidityWriterJson(): string {
   return JSON.stringify({
     summary: "今天两件大事",
     cards: [
-      {
+      v2Card({
         id: "c1",
+        tier: "lead",
         title: "模型发布了新版本",
-        keyPoints: [{ text: "新版本今日上线", sourceIds: ["s1"] }],
-        relevance: "值得关注",
-        sourceIds: ["s1"],
-      },
-      {
+      }),
+      v2Card({
         id: "c2",
-        title: "字".repeat(21),
-        keyPoints: [{ text: "另一要点", sourceIds: ["s1"] }],
-        relevance: "也值得看",
-        sourceIds: ["s1"],
-      },
+        tier: "brief",
+        title: "字".repeat(31),
+      }),
     ],
     sources: [{ id: "s1", url: MATERIAL_URL, title: "新闻报道" }],
   });
@@ -113,13 +136,11 @@ export function offMaterialUrlWriterJson(): string {
   return JSON.stringify({
     summary: "今天有重大模型发布",
     cards: [
-      {
+      v2Card({
         id: "c1",
+        tier: "lead",
         title: "模型发布了新版本",
-        keyPoints: [{ text: "新版本今日上线", sourceIds: ["s1"] }],
-        relevance: "值得关注",
-        sourceIds: ["s1"],
-      },
+      }),
     ],
     sources: [{ id: "s1", url: "https://evil.example/not-in-materials", title: "假来源" }],
   });
@@ -129,20 +150,16 @@ export function allInvalidCardsWriterJson(): string {
   return JSON.stringify({
     summary: "今天两件大事",
     cards: [
-      {
+      v2Card({
         id: "c1",
-        title: "字".repeat(21),
-        keyPoints: [{ text: "要点", sourceIds: ["s1"] }],
-        relevance: "关注",
-        sourceIds: ["s1"],
-      },
-      {
+        tier: "lead",
+        title: "字".repeat(31),
+      }),
+      v2Card({
         id: "c2",
-        title: "字".repeat(21),
-        keyPoints: [{ text: "另一要点", sourceIds: ["s1"] }],
-        relevance: "也关注",
-        sourceIds: ["s1"],
-      },
+        tier: "brief",
+        title: "字".repeat(31),
+      }),
     ],
     sources: [{ id: "s1", url: MATERIAL_URL, title: "新闻报道" }],
   });

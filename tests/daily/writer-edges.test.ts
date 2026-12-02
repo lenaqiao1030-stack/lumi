@@ -18,14 +18,14 @@ function freshSignal(): AbortSignal {
 
 function longSummaryJson(): string {
   return JSON.stringify({
-    summary: "字".repeat(41),
+    summary: "字".repeat(61),
     cards: [
       {
         id: "c1",
+        tier: "lead",
         title: "模型发布了新版本",
-        keyPoints: [{ text: "新版本今日上线", sourceIds: ["s1"] }],
-        relevance: "值得关注",
-        sourceIds: ["s1"],
+        body: `${"字".repeat(150)}[s1]`,
+        attribution: "confirmed",
       },
     ],
     sources: [{ id: "s1", url: MATERIAL_URL, title: "新闻报道" }],
@@ -35,10 +35,10 @@ function longSummaryJson(): string {
 function extraFieldJson(): string {
   const card: Record<string, unknown> = {
     id: "c1",
+    tier: "lead",
     title: "模型发布了新版本",
-    keyPoints: [{ text: "新版本今日上线", sourceIds: ["s1"] }],
-    relevance: "值得关注",
-    sourceIds: ["s1"],
+    body: `${"字".repeat(150)}[s1]`,
+    attribution: "confirmed",
   };
   for (let index = 0; index < 25; index += 1) card[`extra${index}`] = index;
   return JSON.stringify({

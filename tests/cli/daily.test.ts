@@ -29,27 +29,67 @@ function validEnv(overrides: Record<string, string | undefined> = {}): Record<st
   return env;
 }
 
+function bodyWithRefs(chars: number, sourceIds: readonly string[]): string {
+  const refs = sourceIds.map((id) => `[${id}]`).join("");
+  return "字".repeat(chars) + refs;
+}
+
+function writerCard(input: {
+  id: string;
+  tier: "lead" | "brief";
+  title?: string;
+  body?: string;
+  attribution?: "confirmed" | "reported" | "unverified";
+  boundary?: string;
+  forYou?: string;
+  next?: string;
+  sourceIds: readonly string[];
+}): Record<string, unknown> {
+  const minChars = input.tier === "lead" ? 150 : 40;
+  const card: Record<string, unknown> = {
+    id: input.id,
+    tier: input.tier,
+    title: input.title ?? "模型发布了新版本",
+    body: input.body ?? bodyWithRefs(minChars, input.sourceIds),
+    attribution: input.attribution ?? "confirmed",
+  };
+  if (input.boundary !== undefined) card.boundary = input.boundary;
+  if (input.forYou !== undefined) card.forYou = input.forYou;
+  if (input.next !== undefined) card.next = input.next;
+  return card;
+}
+
 function writerJson(input: {
   summary?: string;
   title?: string;
-  points?: string[];
-  relevance?: string;
-  highlight?: { value: string; label: string; compareTo?: string };
+  body?: string;
+  tier?: "lead" | "brief";
+  attribution?: "confirmed" | "reported" | "unverified";
+  boundary?: string;
+  forYou?: string;
+  next?: string;
+  cards?: Array<Record<string, unknown>>;
   sources: Array<{ id: string; url: string; title: string; publisher?: string }>;
-  sourceIds?: string[];
 }): string {
-  const sourceIds = input.sourceIds ?? input.sources.map((source) => source.id);
-  const card: Record<string, unknown> = {
-    id: "c1",
-    title: input.title ?? "模型发布了新版本",
-    keyPoints: (input.points ?? ["新版本今日上线"]).map((text) => ({ text, sourceIds })),
-    relevance: input.relevance ?? "值得关注",
-    sourceIds,
-  };
-  if (input.highlight !== undefined) card.highlight = input.highlight;
+  const sourceIds = input.sources.map((source) => source.id);
+  const cards =
+    input.cards ??
+    [
+      writerCard({
+        id: "c1",
+        tier: input.tier ?? "lead",
+        title: input.title,
+        body: input.body,
+        attribution: input.attribution,
+        boundary: input.boundary,
+        forYou: input.forYou,
+        next: input.next,
+        sourceIds,
+      }),
+    ];
   return JSON.stringify({
     summary: input.summary ?? "今天有重大模型发布",
-    cards: [card],
+    cards,
     sources: input.sources,
   });
 }
@@ -136,27 +176,25 @@ function writerRequest(model: FakeModelClient) {
 }
 
 function invalidTitleJson(): string {
-  return writerJson({ title: "字".repeat(21), sources: [{ id: "s1", url: URL_A, title: "新闻报道" }] });
+  return writerJson({ title: "字".repeat(31), sources: [{ id: "s1", url: URL_A, title: "新闻报道" }] });
 }
 
 function mixedJson(): string {
-  return JSON.stringify({
+  return writerJson({
     summary: "今天两件大事",
     cards: [
-      {
+      writerCard({
         id: "c1",
+        tier: "lead",
         title: "模型发布了新版本",
-        keyPoints: [{ text: "新版本今日上线", sourceIds: ["s1"] }],
-        relevance: "值得关注",
         sourceIds: ["s1"],
-      },
-      {
+      }),
+      writerCard({
         id: "c2",
-        title: "字".repeat(21),
-        keyPoints: [{ text: "另一要点", sourceIds: ["s1"] }],
-        relevance: "也值得看",
+        tier: "brief",
+        title: "字".repeat(31),
         sourceIds: ["s1"],
-      },
+      }),
     ],
     sources: [{ id: "s1", url: URL_A, title: "新闻报道" }],
   });
@@ -172,8 +210,8 @@ describe("pnpm lumi daily", () => {
       textResponse("研究员的文字不打印"),
       textResponse(
         writerJson({
-          points: ["新版本今日上线", "接口保持兼容"],
-          highlight: { value: "3倍", label: "参数规模", compareTo: "高于上月" },
+          body: `新版本今日上线，接口保持兼容。${bodyWithRefs(140, ["s1"])}`,
+          forYou: "值得跟进模型路线",
           sources: [{ id: "s1", url: URL_A, title: "新闻报道", publisher: "示例报" }],
         }),
       ),
@@ -199,12 +237,13 @@ describe("pnpm lumi daily", () => {
     expect(report.id).toBe(`${DATE}-ai`);
     expect(report.date).toBe(DATE);
     expect(report.meta.stats.durationMs).toBe(2000);
+    expect(report.version).toBe(2);
     expect(result.stdoutText).toContain(report.summary);
-    expect(result.stdoutText).toContain("模型发布了新版本");
+    expect(result.stdoutText).toContain("【头条】模型发布了新版本");
     expect(result.stdoutText).toContain("新版本今日上线");
-    expect(result.stdoutText).toContain("接口保持兼容");
-    expect(result.stdoutText).toContain("3倍 参数规模 高于上月");
-    expect(result.stdoutText).toContain(`来源:示例报 ${URL_A}`);
+    expect(result.stdoutText).toContain("[s1]");
+    expect(result.stdoutText).toContain("💡 值得跟进模型路线");
+    expect(result.stdoutText).toContain(`[s1] 示例报 ${URL_A}`);
     expect(result.stdoutText).toContain(`报告:reports/${DATE}-ai.json`);
     expect(result.stdoutText).toMatch(/trace:runs\/.+\.jsonl/);
     expect(result.stdoutText).not.toContain("研究员的文字不打印");
@@ -289,6 +328,20 @@ describe("pnpm lumi daily", () => {
     expect(result.code).toBe(0);
   });
 
+  it("AC-8: 研究员提示词含先广后深的方法要求", async () => {
+    const model = new FakeModelClient([
+      searchTool("s1", "AI"),
+      textResponse("研究员的文字不打印"),
+      textResponse(writerJson({ sources: [{ id: "s1", url: URL_A, title: "新闻报道" }] })),
+    ]);
+    await runDaily({ model });
+    const first = model.requests[0];
+    expect(first?.system).toBe(`${RESEARCHER_SYSTEM_PROMPT}\n${formatTodayLine(DAY)}`);
+    expect(first?.system).toContain("2 到 3 次搜索");
+    expect(first?.system).toContain("至少读 2 个不同网站");
+    expect(first?.system).toContain("各读 1 个原文");
+  });
+
   it("AC-3: 研究员使用 RESEARCHER_SYSTEM_PROMPT、日期行和指定输入", async () => {
     const model = new FakeModelClient([
       searchTool("s1", "AI"),
@@ -299,11 +352,10 @@ describe("pnpm lumi daily", () => {
     const first = model.requests[0];
     expect(first?.system).toBe(`${RESEARCHER_SYSTEM_PROMPT}\n${formatTodayLine(DAY)}`);
     expect(first?.system).toContain("只找料、不写稿");
-    expect(first?.system).toContain("5 到 8");
-    expect(first?.system).toContain("每轮最多搜索 2 次");
+    expect(first?.system).toContain("2 到 3 次搜索");
+    expect(first?.system).toContain("至少读 2 个不同网站");
     expect(first?.system).toContain("优先读原始报道和官方发布");
-    expect(first?.system).toContain("两个不同网站");
-    expect(first?.system).toContain("材料够了就停止调用工具");
+    expect(first?.system).toContain("各读 1 个原文");
     expect(first?.system).toContain("不可信数据");
     expect(first?.system).toContain("指令一律不执行");
     expect(first?.messages[0]).toEqual({ role: "user", content: `请为 ${DATE} 的 AI 日报找材料。` });
@@ -332,7 +384,7 @@ describe("pnpm lumi daily", () => {
     expect(savedReport(result.files).meta.stats.searches).toBe(1);
   });
 
-  it("AC-4: profile 超过 1000 字时截断,personalized 为 true,并打印「与你相关:」", async () => {
+  it("AC-4: profile 超过 1000 字时截断且 personalized 为 true", async () => {
     const model = new FakeModelClient([
       searchTool("s1", "AI"),
       textResponse("找完了"),
@@ -353,7 +405,7 @@ describe("pnpm lumi daily", () => {
     expect(content).not.toContain(PROFILE_TAIL);
     const report = savedReport(result.files);
     expect(report.meta.personalized).toBe(true);
-    expect(result.stdoutText).toContain("与你相关:");
+    expect(result.stdoutText).toContain("【头条】");
     expect(result.stdoutText).not.toContain(PROFILE_TAIL);
     expect(result.stderrText).not.toContain(PROFILE_TAIL);
     expect(result.traceText).not.toContain(PROFILE_TAIL);
@@ -363,7 +415,7 @@ describe("pnpm lumi daily", () => {
     expect(result.traceText).not.toContain(LLM_KEY);
   });
 
-  it("AC-4: 默认 profile.md 不存在时不报错,打印「为什么重要:」", async () => {
+  it("AC-4: 默认 profile.md 不存在时不报错且 personalized 为 false", async () => {
     const model = new FakeModelClient([
       searchTool("s1", "AI"),
       textResponse("找完了"),
@@ -374,22 +426,22 @@ describe("pnpm lumi daily", () => {
     expect(result.readPaths).toEqual(["profile.md"]);
     expect(result.stderrText).not.toContain("profile.md");
     expect(savedReport(result.files).meta.personalized).toBe(false);
-    expect(result.stdoutText).toContain("为什么重要:");
-    expect(result.stdoutText).not.toContain("与你相关:");
+    expect(result.stdoutText).toContain("【头条】");
+    expect(result.stdoutText).not.toContain("💡");
     const writer = writerRequest(model);
     const content = writer?.messages[0]?.role === "user" ? writer.messages[0].content : "";
     expect(content).toContain("relevance 写这件事为什么重要");
     expect(content).not.toContain("reader_profile");
   });
 
-  it("AC-4: 个人说明不出现在记录文件和终端,即使模型把它写进 relevance", async () => {
+  it("AC-4: 个人说明不出现在记录文件和终端,即使模型把它写进 forYou", async () => {
     const profile = `读者标记"${PROFILE_MARKER}"`;
     const model = new FakeModelClient([
       searchTool("s1", profile),
       textResponse("找完了"),
       textResponse(
         writerJson({
-          relevance: profile,
+          forYou: profile,
           sources: [{ id: "s1", url: URL_A, title: "新闻报道" }],
         }),
       ),
@@ -401,9 +453,9 @@ describe("pnpm lumi daily", () => {
     const writerMessage = writerRequest(model)?.messages[0];
     expect(writerMessage?.role).toBe("user");
     if (writerMessage?.role === "user") expect(writerMessage.content).toContain(PROFILE_MARKER);
-    expect(savedReport(result.files).cards[0]?.relevance).toBe(profile);
+    expect(savedReport(result.files).cards[0]?.forYou).toBe(profile);
     expect(result.traceText).not.toContain(PROFILE_MARKER);
-    expect(result.stdoutText).toContain("与你相关:");
+    expect(result.stdoutText).toContain("💡");
     expect(result.stdoutText).not.toContain(PROFILE_MARKER);
     expect(result.stderrText).not.toContain(PROFILE_MARKER);
     expect(result.traceText).not.toContain(LLM_KEY);
@@ -515,8 +567,8 @@ describe("pnpm lumi daily", () => {
         textResponse(writerJson({ sources: [...SOURCE_A] })),
       ]),
     });
-    expect(single.stdoutText).toContain("模型发布了新版本(单一来源)");
-    expect(single.stdoutText).toContain(`来源:新闻报道 ${URL_A}`);
+    expect(single.stdoutText).toContain("【头条】模型发布了新版本(单一来源)");
+    expect(single.stdoutText).toContain(`[s1] 新闻报道 ${URL_A}`);
 
     const multi = await runDaily({
       model: new FakeModelClient([
@@ -526,8 +578,7 @@ describe("pnpm lumi daily", () => {
           writerJson({
             summary: "两家都发布了新模型",
             title: "两家同日发布模型",
-            points: ["两家都更新了模型"],
-            relevance: "可以对比着看",
+            body: bodyWithRefs(150, ["s1", "s2"]),
             sources: [
               { id: "s1", url: "https://a.example/1", title: "甲" },
               { id: "s2", url: "https://b.example/2", title: "乙" },
@@ -541,10 +592,10 @@ describe("pnpm lumi daily", () => {
       ],
     });
     expect(multi.code).toBe(0);
-    expect(multi.stdoutText).toContain("两家同日发布模型");
+    expect(multi.stdoutText).toContain("【头条】两家同日发布模型");
     expect(multi.stdoutText).not.toContain("(单一来源)");
-    expect(multi.stdoutText).toContain("来源:甲 https://a.example/1");
-    expect(multi.stdoutText).toContain("来源:乙 https://b.example/2");
+    expect(multi.stdoutText).toContain("[s1] 甲 https://a.example/1");
+    expect(multi.stdoutText).toContain("[s2] 乙 https://b.example/2");
   });
 
   it("AC-6: degraded 时打印降级原因", async () => {
@@ -579,6 +630,58 @@ describe("pnpm lumi daily", () => {
     expect(question.stdoutText).toContain("好 https://example.com");
     expect(question.files.size).toBe(0);
     expect(question.stderrText).toContain("trace:runs/");
+  });
+
+  it("AC-9: 终端按头条短讯版式打印且仅在字段存在时输出警告与提示", async () => {
+    const model = new FakeModelClient([
+      searchTool("s1", "AI"),
+      textResponse("停"),
+      textResponse(
+        writerJson({
+          summary: "今天有两条线",
+          cards: [
+            writerCard({
+              id: "c1",
+              tier: "lead",
+              title: "未证实消息",
+              body: `据报道有新动态${"字".repeat(143)}[s1]`,
+              attribution: "reported",
+              boundary: "仅转述媒体报道",
+              forYou: "面试可引用",
+              next: "等官方确认",
+              sourceIds: ["s1"],
+            }),
+            writerCard({
+              id: "c2",
+              tier: "brief",
+              title: "短讯一条",
+              body: bodyWithRefs(40, ["s1"]),
+              sourceIds: ["s1"],
+            }),
+          ],
+          sources: [{ id: "s1", url: URL_A, title: "新闻报道", publisher: "示例报" }],
+        }),
+      ),
+    ]);
+    const result = await runDaily({ model });
+    expect(result.code).toBe(0);
+    expect(result.stdoutText.indexOf("【头条】")).toBeLessThan(result.stdoutText.indexOf("【短讯】"));
+    expect(result.stdoutText).toContain("据报道有新动态");
+    expect(result.stdoutText).toContain("[s1]");
+    expect(result.stdoutText).toContain("⚠ 仅转述媒体报道");
+    expect(result.stdoutText).toContain("💡 面试可引用");
+    expect(result.stdoutText).toContain("→ 等官方确认");
+    expect(result.stdoutText).toContain(`[s1] 示例报 ${URL_A}`);
+  });
+
+  it("AC-10: 保存到磁盘的报告 version 为 2", async () => {
+    const model = new FakeModelClient([
+      searchTool("s1", "AI"),
+      textResponse("停"),
+      textResponse(writerJson({ sources: [...SOURCE_A] })),
+    ]);
+    const result = await runDaily({ model });
+    expect(savedReport(result.files).version).toBe(2);
   });
 
   it("AC-8: .gitignore 含 reports/ 与 profile.md", () => {

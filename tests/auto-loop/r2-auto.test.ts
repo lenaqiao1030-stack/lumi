@@ -431,6 +431,35 @@ describe("AUTO-03 R2 自动两步", () => {
     }
   });
 
+  it("AC-3: 第二步时 CURSOR_MODEL 为空则不调用 Cursor,状态保持 running 与 tests", async () => {
+    const planned = planImplLaunch({
+      spec: { path: R2, id: "M9-01" },
+      repo: REPO,
+      branch: "test-first/M9-01",
+      ahead: 2,
+      cursorModel: "  ",
+    });
+    expect(planned.ok).toBe(false);
+    if (!planned.ok && "warning" in planned) expect(planned.warning).toContain("没有 CURSOR_MODEL");
+
+    const box = world();
+    box.issues.push({
+      number: 1,
+      title: `[auto-loop] ${R2}`,
+      body: renderIssueBody(loop(R2, { status: "running", phase: "tests", testBranch: "test-first/M9-01", agentId: "bc-1", runId: "run-1", round: 1 })),
+      state: "open",
+      labels: [{ name: "auto-loop" }],
+    });
+    box.cursorRun = { status: 200, body: { status: "FINISHED", git: { branches: [] } } };
+    box.compare = { status: 200, body: { ahead_by: 2 } };
+    const warnings: string[] = [];
+    await runDispatch(io(box, [textOf(R2, { dispatch: "自动" })], warnings, { CURSOR_MODEL: "  " }));
+    expect(stateOf(box.issues[0])).toMatchObject({ status: "running", phase: "tests", agentId: "bc-1", runId: "run-1", round: 1 });
+    expect(cursorBodies(box)).toEqual([]);
+    expect(box.comments).toEqual([]);
+    expect(warnings.some((item) => item.includes("没有 CURSOR_MODEL"))).toBe(true);
+  });
+
   it("AC-4: R0、R1 派活与现在相同,没有 phase 的旧状态按 impl 读取", async () => {
     const r1 = specOf(R1, { risk: "R1", model: "composer-2" });
     const launch = planCursorLaunch(r1, REPO, "impl-model", "test-model");
@@ -462,6 +491,35 @@ describe("AUTO-03 R2 自动两步", () => {
     expect(stateOf(box.issues[0]).phase).toBeUndefined();
     expect(stateOf(box.issues[0]).testBranch).toBeUndefined();
     expect(readLoopPhase(stateOf(box.issues[0]))).toBe("impl");
+
+    const r0 = "specs/M0-01-readme.md";
+    const named = planCursorLaunch(specOf(r0, { risk: "R0", model: "grok-4.7" }), REPO, "impl-model", "test-model");
+    expect(named.ok).toBe(true);
+    if (named.ok) {
+      expect(named.request.body.model).toEqual({ id: "grok-4.7" });
+      expect(named.request.body.autoCreatePR).toBe(true);
+      expect(named.request.body.repos).toEqual([{ url: "https://github.com/example/lumi", startingRef: "main" }]);
+      expect(named.request.body.prompt.text.startsWith(`实现 ${r0}。`)).toBe(true);
+    }
+    const namedBox = world();
+    await runDispatch(io(namedBox, [textOf(r0, { risk: "R0", model: "grok-4.7" })], []));
+    expect(cursorBodies(namedBox)[0]?.model).toEqual({ id: "grok-4.7" });
+    expect(cursorBodies(namedBox)[0]?.autoCreatePR).toBe(true);
+    expect(cursorBodies(namedBox)[0]?.repos?.[0]?.startingRef).toBe("main");
+    expect(stateOf(namedBox.issues[0]).phase).toBeUndefined();
+    expect(stateOf(namedBox.issues[0]).testBranch).toBeUndefined();
+
+    const plain = "specs/M0-00-plain.md";
+    const fallback = planCursorLaunch(specOf(plain, { risk: "R0" }), REPO, "impl-model", "test-model");
+    expect(fallback.ok).toBe(true);
+    if (fallback.ok) expect(fallback.request.body.model).toEqual({ id: "impl-model" });
+    const fallbackBox = world();
+    await runDispatch(io(fallbackBox, [textOf(plain, { risk: "R0" })], []));
+    expect(cursorBodies(fallbackBox)[0]?.model).toEqual({ id: "impl-model" });
+    expect(cursorBodies(fallbackBox)[0]?.autoCreatePR).toBe(true);
+    expect(cursorBodies(fallbackBox)[0]?.repos?.[0]?.startingRef).toBe("main");
+    expect(stateOf(fallbackBox.issues[0]).phase).toBeUndefined();
+    expect(stateOf(fallbackBox.issues[0]).testBranch).toBeUndefined();
   });
 
   it("AC-6: claude-prompt.md 含 R2 测试检查的那一句", () => {
@@ -474,7 +532,7 @@ describe("AUTO-03 R2 自动两步", () => {
     expect(yaml).toContain("CURSOR_TEST_MODEL: ${{ vars.CURSOR_TEST_MODEL }}");
   });
 
-  it("AC-7: needs_human 的 PR 已合并时关闭且不通知;未合并或 Partial 行保持原行为", async () => {
+  it("AC-7: needs_human 的 PR 已合并时关闭且不通知;未合并时行为不变", async () => {
     const base = loop(R2, {
       status: "needs_human",
       prNumber: 4,
@@ -489,7 +547,9 @@ describe("AUTO-03 R2 自动两步", () => {
     expect(merged.closeIssue).toBe(true);
     expect(merged.notifyHuman).toBe(false);
     const partial = advanceNeedsHuman(base, NOW, { state: "closed", merged: true, body: `Spec: ${R2}\nPartial: yes\n` });
-    expect(partial.changed).toBe(false);
+    expect(partial.state.status).toBe("done");
+    expect(partial.closeIssue).toBe(true);
+    expect(partial.notifyHuman).toBe(false);
     const open = advanceNeedsHuman(base, NOW, { state: "open", merged: false, body: `Spec: ${R2}\n` });
     expect(open.changed).toBe(false);
     expect(advanceNeedsHuman({ ...base, prNumber: null }, NOW, { state: "closed", merged: true, body: "Spec: x\n" }).changed).toBe(false);
@@ -541,9 +601,10 @@ describe("AUTO-03 R2 自动两步", () => {
       files: [{ filename: "src/a.ts" }],
     });
     await runDispatch(io(parted, [textOf(R2, { dispatch: "自动" })], []));
-    expect(stateOf(parted.issues[0]).status).toBe("needs_human");
-    expect(parted.issues[0]?.state).toBe("open");
-    expect(parted.comments[0]?.body).toContain("等你合并");
+    expect(stateOf(parted.issues[0]).status).toBe("done");
+    expect(parted.issues[0]?.state).toBe("closed");
+    expect(parted.comments).toEqual([]);
+    expect(parted.recorded.some((call) => call.url.includes("qyapi.weixin.qq.com"))).toBe(false);
   });
 });
 

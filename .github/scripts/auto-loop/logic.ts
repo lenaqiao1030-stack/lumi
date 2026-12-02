@@ -1009,15 +1009,15 @@ export function holdForHuman(state: LoopState, now: string, reason: string): Adv
 }
 
 /**
- * needs_human 且记录了 PR。已合并且不是 Partial 行时与 in_review 合并后相同:done 并关闭,不通知。
- * 未合并、找不到 PR、或带 Partial 行时不改状态,调用方保持原来的评论与通知。
+ * needs_human 且记录了 PR。PR 已合并时按 3.5 收尾:done 并关闭,不通知。
+ * 未合并或找不到 PR 时不改状态,调用方保持原来的评论与通知。
  */
 export function advanceNeedsHuman(
   state: LoopState,
   now: string,
   pr: { state: "open" | "closed"; merged: boolean; body: string } | null,
 ): AdvanceEffect {
-  if (state.status !== "needs_human" || state.prNumber === null || pr === null || !pr.merged || isPartialDelivery(pr.body)) {
+  if (state.status !== "needs_human" || state.prNumber === null || pr === null || !pr.merged) {
     return unchanged(state);
   }
   return moved(state, { status: "done", updatedAt: now, lastError: null }, { closeIssue: true });

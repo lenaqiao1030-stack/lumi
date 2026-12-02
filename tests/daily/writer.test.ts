@@ -8,6 +8,7 @@ import {
   modelText,
 } from "./helpers/fake-writer-model.js";
 import {
+  DEFAULT_USER_ID,
   REPORT_DATE,
   allInvalidCardsWriterJson,
   baseStats,
@@ -36,6 +37,7 @@ describe("writeReport", () => {
       date: REPORT_DATE,
       signal: freshSignal(),
       baseStats,
+      userId: DEFAULT_USER_ID,
     });
     expect(attempts).toBe(1);
     expect(model.requests).toHaveLength(1);
@@ -44,6 +46,7 @@ describe("writeReport", () => {
     expect(report.date).toBe(REPORT_DATE);
     expect(report.domain).toBe("ai");
     expect(report.meta.personalized).toBe(false);
+    expect(report.meta.userId).toBe(DEFAULT_USER_ID);
     expect(report.meta.degradations).toEqual([]);
     expect(report.meta.stats).toEqual({
       searches: baseStats.searches,
@@ -72,6 +75,7 @@ describe("writeReport", () => {
       date: REPORT_DATE,
       signal: freshSignal(),
       baseStats,
+      userId: DEFAULT_USER_ID,
     });
     expect(attempts).toBe(2);
     expect(model.requests).toHaveLength(2);
@@ -98,6 +102,7 @@ describe("writeReport", () => {
       date: REPORT_DATE,
       signal: freshSignal(),
       baseStats,
+      userId: DEFAULT_USER_ID,
     });
     expect(attempts).toBe(1);
     expect(report.status).toBe("complete");
@@ -110,6 +115,7 @@ describe("writeReport", () => {
       date: REPORT_DATE,
       signal: freshSignal(),
       baseStats,
+      userId: DEFAULT_USER_ID,
     });
     expect(proseResult.report.status).toBe("complete");
   });
@@ -123,6 +129,7 @@ describe("writeReport", () => {
       date: REPORT_DATE,
       signal: freshSignal(),
       baseStats,
+      userId: DEFAULT_USER_ID,
     });
     expect(attempts).toBe(2);
     expect(report.status).toBe("complete");
@@ -145,6 +152,7 @@ describe("writeReport", () => {
       date: REPORT_DATE,
       signal: freshSignal(),
       baseStats,
+      userId: DEFAULT_USER_ID,
     });
     expect(attempts).toBe(3);
     expect(report.status).toBe("degraded");
@@ -169,6 +177,7 @@ describe("writeReport", () => {
       date: REPORT_DATE,
       signal: freshSignal(),
       baseStats,
+      userId: DEFAULT_USER_ID,
     });
     expect(failedCards.attempts).toBe(3);
     expect(modelInvalid.requests).toHaveLength(3);
@@ -188,6 +197,7 @@ describe("writeReport", () => {
       date: REPORT_DATE,
       signal: freshSignal(),
       baseStats,
+      userId: DEFAULT_USER_ID,
     });
     expect(failedJson.attempts).toBe(3);
     expect(failedJson.report.status).toBe("failed");
@@ -202,6 +212,7 @@ describe("writeReport", () => {
       date: REPORT_DATE,
       signal: freshSignal(),
       baseStats,
+      userId: DEFAULT_USER_ID,
     });
     expect(attempts).toBe(0);
     expect(model.requests).toHaveLength(0);
@@ -220,6 +231,7 @@ describe("writeReport", () => {
         date: REPORT_DATE,
         signal: freshSignal(),
         baseStats,
+        userId: DEFAULT_USER_ID,
       }),
     ).resolves.toMatchObject({
       report: {
@@ -249,6 +261,7 @@ describe("writeReport", () => {
       date: REPORT_DATE,
       signal: controller.signal,
       baseStats,
+      userId: DEFAULT_USER_ID,
     });
     expect(aborted.report.status).toBe("failed");
   });
@@ -269,6 +282,7 @@ describe("writeReport", () => {
       date: REPORT_DATE,
       signal: freshSignal(),
       baseStats,
+      userId: DEFAULT_USER_ID,
     });
     const request = model.requests[0];
     expect(request?.system).toBe(WRITER_SYSTEM_PROMPT);
@@ -290,6 +304,7 @@ describe("writeReport", () => {
       profile: "  关注大模型发布  ",
       signal: freshSignal(),
       baseStats,
+      userId: DEFAULT_USER_ID,
     });
     expect(withProfile.report.meta.personalized).toBe(true);
     const withBody = modelWith.requests[0]?.messages.map((message) => message.content).join("\n") ?? "";
@@ -305,6 +320,7 @@ describe("writeReport", () => {
       profile: "   ",
       signal: freshSignal(),
       baseStats,
+      userId: DEFAULT_USER_ID,
     });
     expect(withoutProfile.report.meta.personalized).toBe(false);
     const withoutBody =
@@ -325,6 +341,7 @@ describe("writeReport", () => {
       date: REPORT_DATE,
       signal: freshSignal(),
       baseStats,
+      userId: DEFAULT_USER_ID,
     });
     expect(attempts).toBe(2);
     expect(report.status).toBe("complete");
@@ -343,6 +360,7 @@ describe("writeReport", () => {
       date: REPORT_DATE,
       signal: freshSignal(),
       baseStats,
+      userId: DEFAULT_USER_ID,
     });
     const request = model.requests[0];
     expect(request?.system).toContain("以下是语气与取舍的范文");
@@ -350,5 +368,27 @@ describe("writeReport", () => {
     expect(request?.system).toContain("Anthropic 上市首日");
     expect(request?.system).toContain("月之暗面新动态");
     expect(request?.system).toContain("Kimi Hosted Agents");
+  });
+});
+
+describe("M1-05 卡片接口统一", () => {
+  it("AC-5: 系统提示词含 suggestedTasks 与五种 kind,不再出现 next", async () => {
+    const materials = prepareMaterials(sampleMaterials());
+    const model = new ScriptedModelClient([modelText(validWriterJson())]);
+    await writeReport({
+      model,
+      materials,
+      date: REPORT_DATE,
+      signal: freshSignal(),
+      baseStats,
+      userId: DEFAULT_USER_ID,
+    });
+    const request = model.requests[0];
+    expect(request?.system).toContain("suggestedTasks");
+    for (const kind of ["remind", "digest", "track", "research", "todo"] as const) {
+      expect(request?.system).toContain(kind);
+    }
+    expect(request?.system).not.toContain("next:");
+    expect(request?.system).not.toContain("next(可选)");
   });
 });

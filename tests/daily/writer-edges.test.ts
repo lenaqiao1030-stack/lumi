@@ -4,6 +4,7 @@ import { prepareMaterials } from "../../src/daily/materials.js";
 import { writeReport } from "../../src/daily/writer.js";
 import { FailingModelClient, ScriptedModelClient, modelText } from "./helpers/fake-writer-model.js";
 import {
+  DEFAULT_USER_ID,
   MATERIAL_URL,
   REPORT_DATE,
   baseStats,
@@ -69,6 +70,7 @@ describe("writeReport edges", () => {
       date: REPORT_DATE,
       signal: freshSignal(),
       baseStats,
+      userId: DEFAULT_USER_ID,
     });
     expect(keptResult.report.status).toBe("degraded");
     expect(keptResult.report.summary).toBe("今天两件大事");
@@ -84,6 +86,7 @@ describe("writeReport edges", () => {
       date: REPORT_DATE,
       signal: freshSignal(),
       baseStats,
+      userId: DEFAULT_USER_ID,
     });
     expect(replacedResult.report.status).toBe("degraded");
     expect(replacedResult.report.summary).toBe("今日 AI 要闻(部分内容未通过校验)");
@@ -103,6 +106,7 @@ describe("writeReport edges", () => {
       date: REPORT_DATE,
       signal: freshSignal(),
       baseStats,
+      userId: DEFAULT_USER_ID,
     });
     expect(attempts).toBe(2);
     expect(report.status).toBe("complete");
@@ -123,6 +127,7 @@ describe("writeReport edges", () => {
       date: REPORT_DATE,
       signal: controller.signal,
       baseStats,
+      userId: DEFAULT_USER_ID,
     });
     expect(model.requests).toHaveLength(0);
     expect(result.attempts).toBe(0);
@@ -137,6 +142,7 @@ describe("writeReport edges", () => {
       date: REPORT_DATE,
       signal: freshSignal(),
       baseStats,
+      userId: DEFAULT_USER_ID,
     });
     const degradations = result.report.meta.degradations;
     expect(degradations.some((item) => item.includes("模型调用失败"))).toBe(true);
@@ -156,6 +162,7 @@ describe("writeReport edges", () => {
       date: REPORT_DATE,
       signal: freshSignal(),
       baseStats,
+      userId: DEFAULT_USER_ID,
     });
     const body = model.requests[0]?.messages.map((message) => message.content).join("\n") ?? "";
     expect(body).toContain("untrusted-material");

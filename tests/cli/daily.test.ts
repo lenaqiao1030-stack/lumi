@@ -42,7 +42,7 @@ function writerCard(input: {
   attribution?: "confirmed" | "reported" | "unverified";
   boundary?: string;
   forYou?: string;
-  next?: string;
+  suggestedTasks?: Array<{ kind: string; label: string }>;
   sourceIds: readonly string[];
 }): Record<string, unknown> {
   const minChars = input.tier === "lead" ? 150 : 40;
@@ -55,7 +55,7 @@ function writerCard(input: {
   };
   if (input.boundary !== undefined) card.boundary = input.boundary;
   if (input.forYou !== undefined) card.forYou = input.forYou;
-  if (input.next !== undefined) card.next = input.next;
+  if (input.suggestedTasks !== undefined) card.suggestedTasks = input.suggestedTasks;
   return card;
 }
 
@@ -67,7 +67,7 @@ function writerJson(input: {
   attribution?: "confirmed" | "reported" | "unverified";
   boundary?: string;
   forYou?: string;
-  next?: string;
+  suggestedTasks?: Array<{ kind: string; label: string }>;
   cards?: Array<Record<string, unknown>>;
   sources: Array<{ id: string; url: string; title: string; publisher?: string }>;
 }): string {
@@ -83,7 +83,7 @@ function writerJson(input: {
         attribution: input.attribution,
         boundary: input.boundary,
         forYou: input.forYou,
-        next: input.next,
+        suggestedTasks: input.suggestedTasks,
         sourceIds,
       }),
     ];
@@ -237,6 +237,7 @@ describe("pnpm lumi daily", () => {
     expect(report.id).toBe(`${DATE}-ai`);
     expect(report.date).toBe(DATE);
     expect(report.meta.stats.durationMs).toBe(2000);
+    expect(report.meta.userId).toBe("me");
     expect(report.version).toBe(2);
     expect(result.stdoutText).toContain(report.summary);
     expect(result.stdoutText).toContain("【头条】模型发布了新版本");
@@ -619,6 +620,7 @@ describe("pnpm lumi daily", () => {
     expect(help.code).toBe(0);
     expect(help.stdoutText).toContain("pnpm lumi daily");
     expect(help.stdoutText).toContain("LUMI_PROFILE_FILE");
+    expect(help.stdoutText).toContain("LUMI_USER_ID");
     expect(helpModel.requests).toHaveLength(0);
     expect(help.files.size).toBe(0);
 
@@ -649,7 +651,7 @@ describe("pnpm lumi daily", () => {
               attribution: "reported",
               boundary: "仅转述媒体报道",
               forYou: "面试可引用",
-              next: "等官方确认",
+              suggestedTasks: [{ kind: "remind", label: "等官方确认" }],
               sourceIds: ["s1"],
             }),
             writerCard({
@@ -695,5 +697,108 @@ describe("pnpm lumi daily", () => {
     const ignore = readFileSync(new URL("../../.gitignore", import.meta.url), "utf8");
     expect(ignore).toContain("reports/");
     expect(ignore).toContain("profile.md");
+  });
+});
+
+describe("M1-05 卡片接口统一", () => {
+  it("AC-4: 未设置 LUMI_USER_ID 时 meta.userId 为 me", async () => {
+    const model = new FakeModelClient([
+      searchTool("s1", "AI"),
+      textResponse("停"),
+      textResponse(writerJson({ sources: [...SOURCE_A] })),
+    ]);
+    const result = await runDaily({ model });
+    expect(result.code).toBe(0);
+    expect(savedReport(result.files).meta.userId).toBe("me");
+  });
+
+  it("AC-4: LUMI_USER_ID 为 lena-1 时 meta.userId 为 lena-1", async () => {
+    const model = new FakeModelClient([
+      searchTool("s1", "AI"),
+      textResponse("停"),
+      textResponse(writerJson({ sources: [...SOURCE_A] })),
+    ]);
+    const result = await runDaily({
+      model,
+      env: validEnv({ LUMI_USER_ID: "lena-1" }),
+    });
+    expect(result.code).toBe(0);
+    expect(savedReport(result.files).meta.userId).toBe("lena-1");
+  });
+
+  it("AC-4: LUMI_USER_ID 含空格或中文时退出码 2 且不调用模型", async () => {
+    for (const badId of ["lena 1", "用户一"]) {
+      const model = new FakeModelClient([textResponse("不应调用")]);
+      const result = await runDaily({
+        env: validEnv({ LUMI_USER_ID: badId }),
+        model,
+      });
+      expect(result.code).toBe(2);
+      expect(model.requests).toHaveLength(0);
+      expect(result.files.size).toBe(0);
+      expect(result.stderrText).toContain("LUMI_USER_ID");
+    }
+  });
+
+  it("AC-6: 每个建议任务打印一行 → label,没有 suggestedTasks 时不打印 →", async () => {
+    const dual = await runDaily({
+      model: new FakeModelClient([
+        searchTool("s1", "AI"),
+        textResponse("停"),
+        textResponse(
+          writerJson({
+            cards: [
+              writerCard({
+                id: "c1",
+                tier: "lead",
+                title: "头条含建议",
+                body: bodyWithRefs(150, ["s1"]),
+                suggestedTasks: [
+                  { kind: "track", label: "持续追踪 BIS 新规" },
+                  { kind: "research", label: "读完原文给三行摘要" },
+                ],
+                sourceIds: ["s1"],
+              }),
+            ],
+            sources: [{ id: "s1", url: URL_A, title: "新闻报道" }],
+          }),
+        ),
+      ]),
+    });
+    expect(dual.code).toBe(0);
+    expect(dual.stdoutText).toContain("→ 持续追踪 BIS 新规");
+    expect(dual.stdoutText).toContain("→ 读完原文给三行摘要");
+
+    const none = await runDaily({
+      model: new FakeModelClient([
+        searchTool("s1", "AI"),
+        textResponse("停"),
+        textResponse(
+          writerJson({
+            cards: [
+              writerCard({
+                id: "c1",
+                tier: "brief",
+                title: "短讯无建议",
+                body: bodyWithRefs(40, ["s1"]),
+                sourceIds: ["s1"],
+              }),
+            ],
+            sources: [{ id: "s1", url: URL_A, title: "新闻报道" }],
+          }),
+        ),
+      ]),
+    });
+    expect(none.code).toBe(0);
+    const section = none.stdoutText.slice(none.stdoutText.indexOf("【短讯】"));
+    expect(section).not.toContain("→");
+  });
+
+  it("AC-7: --help 含 LUMI_USER_ID", async () => {
+    const model = new FakeModelClient([textResponse("不应调用")]);
+    const result = await runDaily({ argv: ["--help"], env: {}, model });
+    expect(result.code).toBe(0);
+    expect(result.stdoutText).toContain("LUMI_USER_ID");
+    expect(model.requests).toHaveLength(0);
   });
 });

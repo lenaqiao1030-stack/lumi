@@ -2,12 +2,18 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSyn
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { CLAUDE_TIMEOUT_MS } from "../../.github/scripts/auto-loop/claude-cli.ts";
 import { decodeState, renderIssueBody, type LoopState } from "../../.github/scripts/auto-loop/logic.ts";
 import { REVIEW_DATA_SENTENCE } from "../../.github/scripts/auto-loop/prompt.ts";
-import { runAdjudicate, type AdjudicateEvent, type AdjudicateIO } from "../../.github/scripts/auto-loop/adjudicate-run.ts";
+import {
+  MERGEABLE_READ_LIMIT,
+  MERGEABLE_WAIT_MS,
+  runAdjudicate,
+  type AdjudicateEvent,
+  type AdjudicateIO,
+} from "../../.github/scripts/auto-loop/adjudicate-run.ts";
 import type { ProcessRequest, ProcessResult } from "../../.github/scripts/auto-loop/process.ts";
 
 const REPO = "octocat/lumi";
@@ -32,6 +38,7 @@ type PullRec = {
   body: string;
   state: "open" | "closed";
   sha: string;
+  headRef?: string;
   fork: boolean;
   fullName: string;
   labels: Set<string>;
@@ -69,6 +76,18 @@ type World = {
   plantLinks: boolean;
   linkOutside: string | null;
   linkReport: { linksGone: boolean; keepReadOnly: boolean; dirReadOnly: boolean; outsideIntact: boolean } | null;
+  mergeable: boolean | null;
+  /** 非空时,每次 JSON 读取 PR 取下一个值,包括显式 null。 */
+  mergeableSequence: (boolean | null)[] | null;
+  pullJsonReads: number;
+  sleeps: number[];
+  reloadSha: string | null;
+  reloadClosed: boolean;
+  mergeStatus: number;
+  webhook: string;
+  webhookStatus: number;
+  webhookBody: unknown;
+  webhookThrow: boolean;
 };
 
 function specText(risk: "R1" | "R2"): string {
@@ -129,6 +148,17 @@ function world(): World {
     plantLinks: false,
     linkOutside: null,
     linkReport: null,
+    mergeable: null,
+    mergeableSequence: null,
+    pullJsonReads: 0,
+    sleeps: [],
+    reloadSha: null,
+    reloadClosed: false,
+    mergeStatus: 200,
+    webhook: "",
+    webhookStatus: 200,
+    webhookBody: { errcode: 0, errmsg: "ok" },
+    webhookThrow: false,
   };
   box.issues.set(ISSUE, {
     number: ISSUE,
@@ -261,6 +291,7 @@ async function run(box: World, event: AdjudicateEvent, options: { risk: "R1" | "
       REPO,
       REPO_OWNER: "octocat",
       AUTO_MERGE_ENABLED: options.merge ? "true" : "false",
+      WECOM_WEBHOOK_URL: box.webhook,
       PATH: "/usr/bin",
       CLAUDE_BIN: "claude",
     },
@@ -275,6 +306,10 @@ async function run(box: World, event: AdjudicateEvent, options: { risk: "R1" | "
     },
     warn: (message) => {
       box.warnings.push(message);
+    },
+    sleep: (ms) => {
+      box.sleeps.push(ms);
+      return Promise.resolve();
     },
     runnerTemp: temp,
     repoRoot: process.cwd(),
@@ -374,6 +409,10 @@ function fakeFetch(box: World): typeof fetch {
     const method = init?.method ?? "GET";
     const body = typeof init?.body === "string" ? init.body : "";
     box.recorded.push({ method, url: href, body });
+    if (box.webhook !== "" && href === box.webhook) {
+      if (box.webhookThrow) throw new Error(box.webhook);
+      return json(box.webhookStatus, box.webhookBody);
+    }
     if (href.startsWith("https://api.cursor.com/")) {
       const next = box.cursor.shift() ?? { status: 500, body: { error: "unexpected" } };
       return json(next.status, next.body);
@@ -421,7 +460,16 @@ function fakeFetch(box: World): typeof fetch {
     if (pullPath && method === "GET") {
       const accept = new Headers(init?.headers).get("accept") ?? "";
       if (accept.includes("diff")) return text(200, pullOf(box).diff);
-      return json(200, pullJson(pullOf(box)));
+      box.pullJsonReads += 1;
+      return json(200, pullView(box));
+    }
+    const mergePath = /^\/repos\/[^/]+\/[^/]+\/pulls\/(\d+)\/merge$/.exec(path);
+    if (mergePath && method === "PUT") {
+      const merged = box.mergeStatus >= 200 && box.mergeStatus < 300;
+      return json(box.mergeStatus, merged ? { merged: true } : { message: "merge failed" });
+    }
+    if (path.endsWith("/actions/workflows/auto-loop-dispatch.yml/dispatches") && method === "POST") {
+      return json(204, {});
     }
     const commitPulls = /^\/repos\/[^/]+\/[^/]+\/commits\/([0-9a-f]{40})\/pulls$/.exec(path);
     if (commitPulls && method === "GET") {
@@ -479,13 +527,25 @@ function issueJson(issue: IssueRec): unknown {
   };
 }
 
+function pullView(box: World): unknown {
+  const payload = pullJson(pullOf(box));
+  if (box.reloadSha !== null) payload.head.sha = box.reloadSha;
+  if (box.reloadClosed) payload.state = "closed";
+  if (box.mergeableSequence !== null) {
+    const next = box.mergeableSequence.shift();
+    return { ...payload, mergeable: next === undefined ? null : next };
+  }
+  if (box.mergeable === null) return payload;
+  return { ...payload, mergeable: box.mergeable };
+}
+
 function pullJson(pull: PullRec): {
   number: number;
   title: string;
   body: string;
   state: "open" | "closed";
   labels: { name: string }[];
-  head: { sha: string; repo: { full_name: string; fork: boolean } };
+  head: { sha: string; ref?: string; repo: { full_name: string; fork: boolean } };
 } {
   return {
     number: pull.number,
@@ -493,7 +553,11 @@ function pullJson(pull: PullRec): {
     body: pull.body,
     state: pull.state,
     labels: [...pull.labels].map((name) => ({ name })),
-    head: { sha: pull.sha, repo: { full_name: pull.fullName, fork: pull.fork } },
+    head: {
+      sha: pull.sha,
+      ...(pull.headRef === undefined ? {} : { ref: pull.headRef }),
+      repo: { full_name: pull.fullName, fork: pull.fork },
+    },
   };
 }
 
@@ -598,6 +662,56 @@ describe("AUTO-02 裁决流程", () => {
     expect(forked.processes).toHaveLength(0);
   });
 
+  it("AC-4: 跟踪 Issue 为 running、PR 来自 cursor/ 分支时会裁决,并把状态改为 in_review、写入 prNumber", async () => {
+    const box = world();
+    box.issues.get(ISSUE)!.body = renderIssueBody(loop({ status: "running", prUrl: null, prNumber: null }));
+    pullOf(box).headRef = "cursor/auto-02-merge-notify";
+    box.claude.push(pass());
+    await run(box, { type: "workflow_run", headSha: SHA1 }, { risk: "R1", merge: true });
+    const patches = box.recorded.filter((item) => item.method === "PATCH" && item.url.includes(`/issues/${ISSUE}`));
+    const firstBody = (JSON.parse(patches[0]?.body ?? "{}") as { body?: string }).body ?? "";
+    expect(firstBody).toContain('"status":"in_review"');
+    expect(firstBody).toContain(`"prNumber":${PR}`);
+    expect(firstBody).toContain(`"prUrl":"https://github.com/${REPO}/pull/${PR}"`);
+    expect(firstBody).not.toContain("lastVerdictSha");
+    expect(box.processes.filter((item) => item.command === "claude")).toHaveLength(1);
+    expect(stateOf(box).status).toBe("in_review");
+    expect(stateOf(box).prNumber).toBe(PR);
+    expect(stateOf(box).prUrl).toBe(`https://github.com/${REPO}/pull/${PR}`);
+  });
+
+  it("AC-4: head 分支不是 cursor/ 开头,或同一 spec 有两个 running 候选时,不调用 Claude、不写任何东西", async () => {
+    const foreign = world();
+    foreign.issues.get(ISSUE)!.body = renderIssueBody(loop({ status: "running", prUrl: null, prNumber: null }));
+    pullOf(foreign).headRef = "feature/not-cursor";
+    foreign.claude.push(pass());
+    await run(foreign, { type: "workflow_run", headSha: SHA1 }, { risk: "R1", merge: true });
+    expect(foreign.processes.filter((item) => item.command === "claude")).toHaveLength(0);
+    expect(writes(foreign)).toHaveLength(0);
+    expect(stateOf(foreign).status).toBe("running");
+    expect(stateOf(foreign).prNumber).toBeNull();
+
+    const paired = world();
+    paired.issues.get(ISSUE)!.body = renderIssueBody(loop({ status: "running", prUrl: null, prNumber: null }));
+    paired.issues.set(ISSUE + 1, {
+      number: ISSUE + 1,
+      title: "另一个跟踪",
+      body: renderIssueBody(loop({ status: "running", prUrl: null, prNumber: null, agentId: "bc-2", runId: "run-2" })),
+      state: "open",
+      labels: new Set(["auto-loop"]),
+    });
+    pullOf(paired).headRef = "cursor/auto-02-merge-notify";
+    paired.claude.push(pass());
+    await run(paired, { type: "workflow_run", headSha: SHA1 }, { risk: "R1", merge: true });
+    expect(paired.processes.filter((item) => item.command === "claude")).toHaveLength(0);
+    expect(writes(paired)).toHaveLength(0);
+    expect(stateOf(paired).status).toBe("running");
+    expect(stateOf(paired).prNumber).toBeNull();
+    const other = decodeState(paired.issues.get(ISSUE + 1)?.body ?? "");
+    expect(other.ok && other.state.status).toBe("running");
+    expect(other.ok && other.state.prNumber).toBeNull();
+  });
+
   it("AC-6: Claude 在只读检出目录里运行,环境只有 PATH、HOME 和令牌,材料里的结束标签被拆开", async () => {
     const box = world();
     box.claude.push(pass());
@@ -695,7 +809,7 @@ describe("AUTO-02 裁决流程", () => {
     advance(box, SHA2);
     box.claude.push(pass());
     await run(box, { type: "workflow_run", headSha: SHA2 }, { risk: "R1", merge: true });
-    expect(prComments(box).some((body) => body.includes("可以合并") && body.includes("自动合并尚未上线"))).toBe(true);
+    expect(prComments(box).some((body) => body.includes("可以合并") && body.includes("mergeable 为假"))).toBe(true);
     expect(merged(box)).toBe(false);
   });
 
@@ -833,7 +947,7 @@ describe("AUTO-02 裁决流程", () => {
     expect(stateOf(box).status).toBe("needs_human");
   });
 
-  it("两轮修改后通过:本应自动合并,但只通知人,并写明自动合并尚未上线", async () => {
+  it("两轮修改后通过:本应自动合并,但只通知人,并写明mergeable 为假", async () => {
     const box = world();
     box.claude.push(fix(), pass());
     box.cursor.push({ status: 201, body: {} });
@@ -841,7 +955,7 @@ describe("AUTO-02 裁决流程", () => {
     expect(stateOf(box).round).toBe(2);
     advance(box, SHA2);
     await run(box, { type: "workflow_run", headSha: SHA2 }, { risk: "R1", merge: true });
-    expect(prComments(box).some((body) => body.includes("可以合并") && body.includes("自动合并尚未上线"))).toBe(true);
+    expect(prComments(box).some((body) => body.includes("可以合并") && body.includes("mergeable 为假"))).toBe(true);
     expect(pullOf(box).labels.has("ready-to-merge")).toBe(true);
     expect(stateOf(box).status).toBe("in_review");
     expect(merged(box)).toBe(false);
@@ -873,7 +987,7 @@ describe("AUTO-02 裁决流程", () => {
     await run(box, { type: "schedule" }, { risk: "R1", merge: true });
     expect(pullOf(box).labels.has("auto-loop-retry")).toBe(false);
     expect(pullOf(box).labels.has("ready-to-merge")).toBe(true);
-    expect(prComments(box).some((body) => body.includes("自动合并尚未上线"))).toBe(true);
+    expect(prComments(box).some((body) => body.includes("mergeable 为假"))).toBe(true);
     expect(box.processes.filter((item) => item.command === "claude")).toHaveLength(2);
   });
 
@@ -954,7 +1068,261 @@ describe("AUTO-02 裁决流程", () => {
     expect(pullOf(box).labels.has("ready-to-merge")).toBe(true);
     expect(merged(box)).toBe(false);
   });
+
+  it("AC-18: R2 即使开关打开且 mergeable 为真也不合并,并通知人", async () => {
+    const box = readyToMergeWorld();
+    await run(box, { type: "workflow_run", headSha: SHA1 }, { risk: "R2", merge: true });
+    expect(mergeCalls(box)).toHaveLength(0);
+    expect(humanMergeComment(box)).toContain("这是 R2,合并前请把 Files changed 从头看一遍");
+    expect(pullOf(box).labels.has("ready-to-merge")).toBe(true);
+  });
+
+  it("AC-18: 开关关闭时不合并,评论写明 AUTO_MERGE_ENABLED 未打开", async () => {
+    const box = readyToMergeWorld();
+    await run(box, { type: "workflow_run", headSha: SHA1 }, { risk: "R1", merge: false });
+    expect(mergeCalls(box)).toHaveLength(0);
+    expect(humanMergeComment(box)).toContain("AUTO_MERGE_ENABLED 未打开");
+  });
+
+  it("AC-18: 规模超出时不合并、不返工,评论写明行数", async () => {
+    const box = readyToMergeWorld();
+    pullOf(box).files = [{ filename: "src/a.ts", additions: 401, deletions: 0 }];
+    await run(box, { type: "workflow_run", headSha: SHA1 }, { risk: "R1", merge: true });
+    expect(mergeCalls(box)).toHaveLength(0);
+    expect(cursorTexts(box)).toHaveLength(0);
+    expect(stateOf(box).status).toBe("in_review");
+    expect(humanMergeComment(box)).toContain("变更行数超过 400");
+  });
+
+  it("AC-18: Kimi 不可用时不合并,评论写明由 Claude 单独判断", async () => {
+    const box = readyToMergeWorld();
+    box.issues.get(ISSUE)!.body = renderIssueBody(loop({ kimiRetries: { [SHA1]: 2 } }));
+    box.comments = [{ number: PR, user: BOT, body: kimi(SHA1, "failed", "unknown") }];
+    box.runs.push({ id: 12, headSha: SHA1, status: "completed", createdAt: NOW });
+    await run(box, { type: "workflow_run", headSha: SHA1 }, { risk: "R1", merge: true });
+    expect(mergeCalls(box)).toHaveLength(0);
+    expect(humanMergeComment(box)).toContain("Kimi 审查不可用,本次由 Claude 单独判断,不自动合并");
+  });
+
+  it("AC-18: head SHA 已变化时不合并,并通知人", async () => {
+    const box = readyToMergeWorld();
+    box.reloadSha = "d".repeat(40);
+    await run(box, { type: "workflow_run", headSha: SHA1 }, { risk: "R1", merge: true });
+    expect(mergeCalls(box)).toHaveLength(0);
+    expect(humanMergeComment(box)).toContain("head SHA 已变化");
+  });
+
+  it("AC-18: mergeable 为假时不合并,并通知人", async () => {
+    const box = readyToMergeWorld();
+    box.mergeable = false;
+    await run(box, { type: "workflow_run", headSha: SHA1 }, { risk: "R1", merge: true });
+    expect(mergeCalls(box)).toHaveLength(0);
+    expect(humanMergeComment(box)).toContain("mergeable 为假");
+  });
+
+  it("AC-18: PR 已关闭时不合并,并通知人", async () => {
+    const box = readyToMergeWorld();
+    box.reloadClosed = true;
+    await run(box, { type: "workflow_run", headSha: SHA1 }, { risk: "R1", merge: true });
+    expect(mergeCalls(box)).toHaveLength(0);
+    expect(humanMergeComment(box)).toContain("PR 已关闭");
+  });
+
+  it("AC-18: 合并接口报错时不合并,评论写明状态码", async () => {
+    const box = readyToMergeWorld();
+    box.mergeStatus = 405;
+    await run(box, { type: "workflow_run", headSha: SHA1 }, { risk: "R1", merge: true });
+    expect(mergeCalls(box)).toHaveLength(1);
+    expect(dispatchCalls(box)).toHaveLength(0);
+    expect(humanMergeComment(box)).toContain("合并接口返回 405");
+    expect(prComments(box).some((body) => body.includes("已自动合并"))).toBe(false);
+    expect(stateOf(box).status).toBe("in_review");
+  });
+
+  it("AC-19: 自动合并成功后评论已自动合并,合并请求带 sha 与 squash,并触发派活", async () => {
+    const box = readyToMergeWorld();
+    await run(box, { type: "workflow_run", headSha: SHA1 }, { risk: "R1", merge: true });
+    const call = mergeCalls(box)[0];
+    expect(JSON.parse(call?.body ?? "{}")).toEqual({ merge_method: "squash", sha: SHA1 });
+    expect(call?.method).toBe("PUT");
+    expect(prComments(box).some((body) => body.includes("@octocat 已自动合并"))).toBe(true);
+    expect(prComments(box).some((body) => body.includes("门禁结果:") && body.includes("AC 判定:"))).toBe(true);
+    expect(JSON.parse(dispatchCalls(box)[0]?.body ?? "{}")).toEqual({ ref: "main" });
+    const commentAt = box.recorded.findIndex(
+      (item) => item.method === "POST" && item.url.includes(`/issues/${PR}/comments`) && item.body.includes("已自动合并"),
+    );
+    const dispatchAt = box.recorded.findIndex((item) => item.url.includes("/dispatches"));
+    expect(commentAt).toBeGreaterThan(-1);
+    expect(dispatchAt).toBeGreaterThan(commentAt);
+    expect(stateOf(box).status).toBe("in_review");
+    expect(pullOf(box).labels.has("ready-to-merge")).toBe(false);
+  });
+
+  it("AC-21: 三种事件各发一次,内容只有事件、spec、PR 与一句原因", async () => {
+    const timeouts: number[] = [];
+    const original = AbortSignal.timeout.bind(AbortSignal);
+    const spy = vi.spyOn(AbortSignal, "timeout").mockImplementation((ms: number) => {
+      timeouts.push(ms);
+      return original(ms);
+    });
+    try {
+      const human = world();
+      human.webhook = HOOK;
+      human.claude.push(humanDecision("模型原文SENTINEL不要外发"));
+      await run(human, { type: "workflow_run", headSha: SHA1 }, { risk: "R1", merge: true });
+      const humanBody = wecomBodies(human)[0] ?? "";
+      expect(humanBody).toContain("事件:需要你决定");
+      expect(humanBody).toContain(`spec:${SPEC}`);
+      expect(humanBody).toContain("PR:feat: search");
+      expect(humanBody).toContain(`https://github.com/${REPO}/pull/${PR}`);
+      expect(humanBody).toContain("原因:需要你决定,请查看对应评论");
+      expect(humanBody).not.toContain("模型原文SENTINEL");
+      expect(humanBody).not.toContain("test-hook-key");
+
+      const ready = readyToMergeWorld();
+      ready.webhook = HOOK;
+      await run(ready, { type: "workflow_run", headSha: SHA1 }, { risk: "R2", merge: true });
+      const readyBody = wecomBodies(ready)[0] ?? "";
+      expect(readyBody).toContain("事件:可以合并");
+      expect(readyBody).toContain(`spec:${SPEC}`);
+      expect(readyBody).toContain("PR:feat: search");
+      expect(readyBody).toContain(`https://github.com/${REPO}/pull/${PR}`);
+      expect(readyBody).toContain("原因:可以合并。没有自动合并:");
+
+      const mergedBox = readyToMergeWorld();
+      mergedBox.webhook = HOOK;
+      await run(mergedBox, { type: "workflow_run", headSha: SHA1 }, { risk: "R1", merge: true });
+      const mergedBody = wecomBodies(mergedBox)[0] ?? "";
+      expect(mergedBody).toContain("事件:已自动合并");
+      expect(mergedBody).toContain(`spec:${SPEC}`);
+      expect(mergedBody).toContain("PR:feat: search");
+      expect(mergedBody).toContain("原因:已自动合并");
+      expect(JSON.parse(wecomRaw(mergedBox)[0] ?? "{}")).toEqual({
+        msgtype: "markdown",
+        markdown: { content: mergedBody },
+      });
+      expect(timeouts).toContain(10_000);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("AC-21: 未配置企业微信时不发请求;发送失败只告警且不改变裁决;同一事件不重复发送;日志不含 webhook", async () => {
+    const silent = world();
+    pullOf(silent).files.push({ filename: "README.md", additions: 1, deletions: 0 });
+    silent.claude.push(pass());
+    await run(silent, { type: "workflow_run", headSha: SHA1 }, { risk: "R1", merge: true });
+    expect(silent.recorded.some((item) => item.url.includes("qyapi.weixin.qq.com"))).toBe(false);
+    expect(stateOf(silent).status).toBe("needs_human");
+
+    const failed = world();
+    failed.webhook = HOOK;
+    failed.webhookStatus = 500;
+    failed.webhookBody = { errcode: 93000, errmsg: HOOK };
+    pullOf(failed).files.push({ filename: "README.md", additions: 1, deletions: 0 });
+    failed.claude.push(pass());
+    await run(failed, { type: "workflow_run", headSha: SHA1 }, { risk: "R1", merge: true });
+    expect(stateOf(failed).status).toBe("needs_human");
+    expect(stateOf(failed).lastNotified ?? null).toBeNull();
+    expect(failed.warnings.some((warning) => warning.includes("企业微信通知失败"))).toBe(true);
+    expect(blob(failed)).not.toContain("test-hook-key");
+    expect(blob(failed)).not.toContain(HOOK);
+
+    const thrown = world();
+    thrown.webhook = HOOK;
+    thrown.webhookThrow = true;
+    thrown.claude.push(humanDecision("另一段模型原文"));
+    await run(thrown, { type: "workflow_run", headSha: SHA1 }, { risk: "R1", merge: true });
+    expect(thrown.warnings.some((warning) => warning.includes("网络错误"))).toBe(true);
+    expect(blob(thrown)).not.toContain("test-hook-key");
+    expect(stateOf(thrown).status).toBe("needs_human");
+
+    const once = readyToMergeWorld();
+    once.webhook = HOOK;
+    once.claude.push(pass());
+    await run(once, { type: "workflow_run", headSha: SHA1 }, { risk: "R2", merge: true });
+    await run(once, { type: "issue_comment", prNumber: PR, body: "/重审", authorAssociation: "OWNER" }, { risk: "R2", merge: true });
+    expect(wecomBodies(once)).toHaveLength(1);
+    expect(stateOf(once).lastNotified).toEqual({ event: "ready_to_merge", sha: SHA1 });
+
+    advance(once, SHA2);
+    once.claude.push(pass());
+    await run(once, { type: "workflow_run", headSha: SHA2 }, { risk: "R2", merge: true });
+    expect(wecomBodies(once)).toHaveLength(2);
+  });
+
+  it("AC-18: 第一次读到 mergeable 为 null、第二次为 true 时会合并", async () => {
+    const box = readyToMergeWorld();
+    box.mergeableSequence = [null, true];
+    await run(box, { type: "workflow_run", headSha: SHA1 }, { risk: "R1", merge: true });
+    expect(MERGEABLE_WAIT_MS).toBe(3_000);
+    expect(box.pullJsonReads).toBe(2);
+    expect(box.sleeps).toEqual([MERGEABLE_WAIT_MS]);
+    expect(mergeCalls(box)).toHaveLength(1);
+    expect(JSON.parse(mergeCalls(box)[0]?.body ?? "")).toEqual({ merge_method: "squash", sha: SHA1 });
+  });
+
+  it("AC-18: mergeable 一直为 null 时不合并,评论写明仍在计算,最多读取 4 次", async () => {
+    const box = readyToMergeWorld();
+    box.mergeableSequence = [null, null, null, null, null];
+    await run(box, { type: "workflow_run", headSha: SHA1 }, { risk: "R1", merge: true });
+    expect(MERGEABLE_READ_LIMIT).toBe(4);
+    expect(box.pullJsonReads).toBe(4);
+    expect(box.sleeps).toEqual([3_000, 3_000, 3_000]);
+    expect(mergeCalls(box)).toHaveLength(0);
+    expect(dispatchCalls(box)).toHaveLength(0);
+    expect(humanMergeComment(box)).toContain("GitHub 仍在计算是否可合并");
+    expect(humanMergeComment(box)).not.toContain("mergeable 为假");
+    expect(pullOf(box).labels.has("ready-to-merge")).toBe(true);
+  });
 });
+
+const HOOK = "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=test-hook-key";
+
+function readyToMergeWorld(): World {
+  const box = world();
+  box.mergeable = true;
+  box.claude.push(pass());
+  return box;
+}
+
+function humanDecision(question: string): ProcessResult {
+  return {
+    exitCode: 0,
+    stderr: "",
+    timedOut: false,
+    stdout: JSON.stringify({
+      is_error: false,
+      structured_output: { status: "human", reason: "需要人看", human_question: question, ac_results: [] },
+    }),
+  };
+}
+
+function mergeCalls(box: World): { method: string; url: string; body: string }[] {
+  return box.recorded.filter((item) => item.method === "PUT" && item.url.endsWith("/merge"));
+}
+
+function dispatchCalls(box: World): { method: string; url: string; body: string }[] {
+  return box.recorded.filter((item) => item.url.includes("/dispatches"));
+}
+
+function humanMergeComment(box: World): string {
+  const comment = prComments(box).find((body) => body.includes("可以合并"));
+  expect(comment).toContain("@octocat");
+  return comment ?? "";
+}
+
+function wecomRaw(box: World): string[] {
+  return box.recorded.filter((item) => item.url === HOOK).map((item) => item.body);
+}
+
+function wecomBodies(box: World): string[] {
+  return wecomRaw(box).map((body) => (JSON.parse(body) as { markdown: { content: string } }).markdown.content);
+}
+
+function blob(box: World): string {
+  return `${box.warnings.join("\n")}\n${prComments(box).join("\n")}\n${box.issues.get(ISSUE)?.body ?? ""}`;
+}
 
 function boxNeedsHuman(box: World): void {
   box.issues.get(ISSUE)!.body = renderIssueBody(loop({ status: "needs_human", round: 3 }));

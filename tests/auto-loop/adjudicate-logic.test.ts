@@ -157,6 +157,36 @@ describe("AUTO-02 门禁与路由", () => {
     expect(scopeGate(["src/a/b.ts"], allowSpec(["- `src/**`"])).pass).toBe(true);
   });
 
+  it("AC-5: M1-01 第 6 节「允许新增:」同一行的路径算允许,旧的列表写法照样通过", () => {
+    const section = [
+      "## 6. 涉及文件与依赖",
+      "",
+      "允许新增:`src/schemas/report.ts`、`src/schemas/count.ts`、`src/schemas/validate.ts`、`src/schemas/index.ts`、`tests/schemas/**`。",
+      "",
+      "允许新增的依赖:无(zod 已有)。",
+      "",
+      "明确禁止修改:`src/agent/`、`src/model/`、`src/tools/`、`src/cli/`、`.github/`、`.cursor/`、`AGENTS.md`、任何 `.env*`、已有测试。",
+      "",
+    ].join("\n");
+    const gate = scopeGate(
+      ["src/schemas/report.ts", "tests/schemas/report.test.ts", ".github/workflows/ci.yml"],
+      section,
+    );
+    expect(gate.patterns).toEqual([
+      "src/schemas/report.ts",
+      "src/schemas/count.ts",
+      "src/schemas/validate.ts",
+      "src/schemas/index.ts",
+      "tests/schemas/**",
+    ]);
+    expect(gate.violations).toEqual([".github/workflows/ci.yml"]);
+
+    const legacy = scopeGate(["src/a.ts", ".github/workflows/ci.yml"], allowSpec(["- `src/**`"]));
+    expect(legacy.pass).toBe(false);
+    expect(legacy.violations).toEqual([".github/workflows/ci.yml"]);
+    expect(legacy.patterns).toEqual(["src/**"]);
+  });
+
   it("AC-5: .env* 一律不允许,行数排除 pnpm-lock.yaml,超过 400 不通过", () => {
     const env = scopeGate([".env", ".env.local", "src/.env", "src/not.env"], allowSpec(["- `**`", "- `.env*`"]));
     expect(env.violations).toEqual([".env", ".env.local", "src/.env"]);

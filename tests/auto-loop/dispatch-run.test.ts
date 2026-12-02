@@ -63,6 +63,8 @@ type World = {
   failCommentPosts: number;
   failLabelPosts: boolean;
   failPatchContaining: string | null;
+  wecomStatus: number;
+  wecomBody: unknown;
 };
 
 function specFile(path: string, model?: string): SpecFile {
@@ -116,6 +118,8 @@ function world(): World {
     failCommentPosts: 0,
     failLabelPosts: false,
     failPatchContaining: null,
+    wecomStatus: 200,
+    wecomBody: { errcode: 0, errmsg: "ok" },
   };
 }
 
@@ -149,6 +153,7 @@ function fakeFetch(box: World): typeof fetch {
       if (method === "GET" && /^\/v1\/agents\/[^/]+\/runs\/[^/]+$/.test(parsed.pathname)) return json(box.cursorRun.status, box.cursorRun.body);
       return json(404, { error: { code: "not_found", message: "SENTINEL_MODEL_TEXT" } });
     }
+    if (parsed.hostname === "qyapi.weixin.qq.com") return json(box.wecomStatus, box.wecomBody);
     if (parsed.hostname !== "api.github.com") return json(599, { error: "off-host" });
     const path = parsed.pathname;
     const labelName = /^\/repos\/example\/lumi\/labels\/([^/]+)$/.exec(path);
@@ -819,7 +824,7 @@ describe("AUTO-01 workflow 与入口", () => {
     expect(yaml).toContain("workflow_dispatch:");
     expect(yaml).toContain('cron: "17 * * * *"');
     expect(yaml).toContain("branches: [main]");
-    expect(yaml).toContain('"specs/**"');
+    expect(yaml).not.toContain("paths:");
     expect(yaml).toContain("group: auto-loop");
     expect(yaml).toContain("cancel-in-progress: false");
     expect(yaml).toContain("timeout-minutes: 5");
@@ -841,5 +846,60 @@ describe("AUTO-01 workflow 与入口", () => {
     const pin = (text: string, action: string) => new RegExp(`uses:\\s*${action}@([0-9a-f]{40})`).exec(text)?.[1];
     expect(pin(yaml, "actions/checkout")).toBe(pin(ci, "actions/checkout"));
     expect(pin(yaml, "actions/setup-node")).toBe(pin(ci, "actions/setup-node"));
+  });
+
+  it("AC-20: 跟踪 Issue 有 agentId 时含 Cursor 链接,没有时不含", () => {
+    const linked = renderIssueBody(loopState(SPEC, { status: "running", agentId: "bc-9", runId: "run-9", round: 1 }));
+    expect(linked).toContain("Cursor 任务:https://cursor.com/agents/bc-9");
+    const plain = renderIssueBody(loopState(SPEC, { agentId: null }));
+    expect(plain).not.toContain("cursor.com/agents");
+    const yaml = readFileSync(".github/workflows/auto-loop-dispatch.yml", "utf8");
+    const triggers = yaml.slice(yaml.indexOf("on:"), yaml.indexOf("permissions:"));
+    expect(triggers).not.toContain("paths:");
+    expect(triggers).toContain("branches: [main]");
+    expect(triggers).toContain("workflow_dispatch:");
+    expect(triggers).toContain('cron: "17 * * * *"');
+  });
+
+  it("AC-21: 派活在需要你决定时发企业微信,未配置不请求,失败不改状态,同一事件不重复", async () => {
+    const hook = "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=dispatch-hook-key";
+    const quiet = world();
+    quiet.issues.push(issueFrom(loopState(SPEC, { status: "running", agentId: "bc-1", runId: "run-1", round: 1 })));
+    quiet.cursorRun = { status: 200, body: { status: "ERROR", result: "SENTINEL_MODEL_TEXT" } };
+    await runDispatch(io(quiet, [specFile(SPEC, "composer-2")], []));
+    expect(quiet.recorded.some((item) => item.url.includes("qyapi.weixin.qq.com"))).toBe(false);
+    expect(stateOf(quiet.issues[0]).status).toBe("needs_human");
+
+    const box = world();
+    box.issues.push(issueFrom(loopState(SPEC, { status: "running", agentId: "bc-1", runId: "run-1", round: 1 })));
+    box.cursorRun = { status: 200, body: { status: "ERROR", result: "SENTINEL_MODEL_TEXT" } };
+    const warnings: string[] = [];
+    await runDispatch(io(box, [specFile(SPEC, "composer-2")], warnings, { WECOM_WEBHOOK_URL: hook }));
+    const posts = box.recorded.filter((item) => item.url === hook);
+    expect(posts).toHaveLength(1);
+    const content = (JSON.parse(posts[0]?.body ?? "{}") as { markdown: { content: string } }).markdown.content;
+    expect(content).toContain("事件:需要你决定");
+    expect(content).toContain(`spec:${SPEC}`);
+    expect(content).toContain("https://github.com/example/lumi/issues/1");
+    expect(content).toContain("Cursor 任务失败(ERROR)");
+    expect(content).not.toContain("SENTINEL_MODEL_TEXT");
+    expect(content).not.toContain("dispatch-hook-key");
+    expect(stateOf(box.issues[0]).lastNotified).toEqual({ event: "needs_human", sha: "issue:1" });
+    await runDispatch(io(box, [specFile(SPEC, "composer-2")], warnings, { WECOM_WEBHOOK_URL: hook }));
+    expect(box.recorded.filter((item) => item.url === hook)).toHaveLength(1);
+
+    const broken = world();
+    broken.wecomStatus = 500;
+    broken.wecomBody = { errcode: 93000, errmsg: hook };
+    broken.issues.push(issueFrom(loopState(SPEC, { status: "running", agentId: "bc-1", runId: "run-1", round: 1 })));
+    broken.cursorRun = { status: 200, body: { status: "ERROR", result: "SENTINEL_MODEL_TEXT" } };
+    const failedWarnings: string[] = [];
+    await runDispatch(io(broken, [specFile(SPEC, "composer-2")], failedWarnings, { WECOM_WEBHOOK_URL: hook }));
+    expect(stateOf(broken.issues[0]).status).toBe("needs_human");
+    expect(stateOf(broken.issues[0]).lastNotified ?? null).toBeNull();
+    expect(failedWarnings.some((warning) => warning.includes("企业微信通知失败"))).toBe(true);
+    const failedBlob = `${failedWarnings.join("\n")}\n${broken.issues[0]?.body ?? ""}\n${broken.comments.map((item) => item.body).join("\n")}`;
+    expect(failedBlob).not.toContain("dispatch-hook-key");
+    expect(failedBlob).not.toContain(hook);
   });
 });

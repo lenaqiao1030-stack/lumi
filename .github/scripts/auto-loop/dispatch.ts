@@ -31,6 +31,7 @@ import {
   type LoopState,
   type PullRequestView,
 } from "./logic.ts";
+import { deliverWecom, notificationReason, wecomContent } from "./notify.ts";
 
 export const REQUEST_TIMEOUT_MS = 30_000;
 
@@ -44,6 +45,7 @@ export type DispatchEnv = {
   REPO?: string | undefined;
   REPO_OWNER?: string | undefined;
   CURSOR_MODEL?: string | undefined;
+  WECOM_WEBHOOK_URL?: string | undefined;
 };
 
 export type DispatchIO = {
@@ -133,7 +135,7 @@ function readIssue(value: unknown): LiveIssue | null {
   };
 }
 
-function readPull(value: unknown): { number: number; state: "open" | "closed"; merged: boolean; body: string } | null {
+function readPull(value: unknown): { number: number; state: "open" | "closed"; merged: boolean; body: string; title: string } | null {
   if (!isRecord(value) || typeof value.number !== "number") return null;
   const state = value.state === "open" || value.state === "closed" ? value.state : null;
   if (state === null) return null;
@@ -143,6 +145,7 @@ function readPull(value: unknown): { number: number; state: "open" | "closed"; m
     state,
     merged: value.merged === true || mergedAt,
     body: typeof value.body === "string" ? value.body : "",
+    title: typeof value.title === "string" ? value.title : "",
   };
 }
 
@@ -166,9 +169,10 @@ function trackedLoop(issue: LiveIssue, now: string): LoopState | null {
 export async function runDispatch(io: DispatchIO): Promise<{ exitCode: number }> {
   const key = io.env.CURSOR_API_KEY?.trim() ?? "";
   const token = io.env.GITHUB_TOKEN?.trim() ?? "";
+  const webhook = io.env.WECOM_WEBHOOK_URL?.trim() ?? "";
   const repo = io.env.REPO?.trim() ?? "";
   const owner = io.env.REPO_OWNER?.trim() ?? "";
-  const secrets = [key, token];
+  const secrets = [key, token, webhook];
   const warn = (message: string): void => {
     io.warn(redactSecrets(message, secrets));
   };
@@ -246,9 +250,11 @@ export async function runDispatch(io: DispatchIO): Promise<{ exitCode: number }>
   const pullList = await listAll(`/repos/${repo}/pulls?state=all`);
   if (!pullList.ok) return listHalt(pullList, "PR 列表") ?? halt("读取 PR 列表失败,本次不派活");
   const views: PullRequestView[] = [];
+  const pullTitles = new Map<number, string>();
   for (const item of pullList.items) {
     const pull = readPull(item);
     if (!pull) continue;
+    pullTitles.set(pull.number, pull.title);
     let filesChanged: string[] = [];
     if (pull.merged && pull.body.includes("Spec: ")) {
       const fileList = await listAll(`/repos/${repo}/pulls/${pull.number}/files`);
@@ -343,7 +349,14 @@ export async function runDispatch(io: DispatchIO): Promise<{ exitCode: number }>
       issue.decodedOk = true;
       if (effect.closeIssue) issue.closed = true;
     }
-    if (effect.notifyHuman && effect.reason) return comment(issue, effect.reason);
+    if (effect.notifyHuman && effect.reason) {
+      const noted = await comment(issue, effect.reason);
+      if (noted !== "auth") {
+        const told = await notifyNeedsHuman(issue, effect.reason, "transition");
+        if (told === "auth") return "auth";
+      }
+      return noted;
+    }
     return "ok";
   };
 
@@ -358,6 +371,7 @@ export async function runDispatch(io: DispatchIO): Promise<{ exitCode: number }>
     if (issue.state.status === "needs_human") {
       const reason = issue.state.lastError ?? "跟踪状态需要你决定。建议查看 Issue 后关闭它,或把状态改回 queued。";
       if ((await comment(issue, reason)) === "auth") return halt("GitHub 令牌失效或权限不足,本次不派活");
+      if ((await notifyNeedsHuman(issue, reason, "steady")) === "auth") return halt("GitHub 令牌失效或权限不足,本次不派活");
       continue;
     }
     if (issue.state.status === "waiting_quota") effect = resumeQuotaWait(issue.state, now);
@@ -448,6 +462,49 @@ export async function runDispatch(io: DispatchIO): Promise<{ exitCode: number }>
   return { exitCode: 0 };
 
   // 函数声明会提升到 runDispatch 顶部,供上面的推进循环调用。
+  async function notifyNeedsHuman(issue: LiveIssue, reason: string, mode: "steady" | "transition"): Promise<"auth" | "ok"> {
+    const state = issue.state;
+    if (state === null) return "ok";
+    const sha = state.prNumber !== null ? `pr:${state.prNumber}` : `issue:${issue.number}`;
+    const last = state.lastNotified ?? null;
+    if (mode === "steady" && last?.event === "needs_human") return "ok";
+    const prNumber = state.prNumber;
+    const content = wecomContent({
+      event: "needs_human",
+      spec: state.spec,
+      prTitle: prNumber === null ? null : (pullTitles.get(prNumber) ?? ""),
+      link: prNumber === null ? `https://github.com/${repo}/issues/${issue.number}` : `https://github.com/${repo}/pull/${prNumber}`,
+      linkKind: prNumber === null ? "issue" : "pr",
+      reason: notificationReason("needs_human", reason),
+    });
+    const sent = await deliverWecom({
+      fetch: io.fetch,
+      webhook,
+      last,
+      event: "needs_human",
+      sha,
+      content,
+    });
+    if (sent.kind === "warn") {
+      warn(sent.detail);
+      return "ok";
+    }
+    if (sent.kind !== "sent") return "ok";
+    const next = { ...state, lastNotified: sent.last, updatedAt: now };
+    const plan = planBodyWrite(issue.body, next);
+    if (!plan.ok) return "ok";
+    const body = redactSecrets(plan.body, secrets);
+    const written = await github("PATCH", `/repos/${repo}/issues/${issue.number}`, { body });
+    if (written.kind === "auth") return "auth";
+    if (written.kind !== "ok") {
+      warn("企业微信已发送,但没有记下通知标记");
+      return "ok";
+    }
+    issue.body = body;
+    issue.state = next;
+    return "ok";
+  }
+
   async function pollCursor(state: LoopState): Promise<{ ok: true; run: { status: string; prUrl: string | null } } | { ok: false; failure: CursorFailure }> {
     if (state.agentId === null || state.runId === null) {
       return { ok: false, failure: { error: "fatal", httpStatus: 0, code: null } };
@@ -533,6 +590,7 @@ function defaultIO(): DispatchIO {
       REPO: process.env.REPO,
       REPO_OWNER: process.env.REPO_OWNER,
       CURSOR_MODEL: process.env.CURSOR_MODEL,
+      WECOM_WEBHOOK_URL: process.env.WECOM_WEBHOOK_URL,
     },
     now: () => new Date().toISOString(),
     readSpecs: () => readSpecFiles(process.cwd()),
@@ -551,7 +609,7 @@ if (isDirectRun()) {
     })
     .catch((error: unknown) => {
       const message = error instanceof Error ? error.message : "派活脚本出现未处理错误";
-      console.warn(redactSecrets(message, [process.env.CURSOR_API_KEY ?? "", process.env.GITHUB_TOKEN ?? ""]));
+      console.warn(redactSecrets(message, [process.env.CURSOR_API_KEY ?? "", process.env.GITHUB_TOKEN ?? "", process.env.WECOM_WEBHOOK_URL ?? ""]));
       process.exitCode = 1;
     });
 }

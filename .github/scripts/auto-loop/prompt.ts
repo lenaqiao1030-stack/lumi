@@ -126,19 +126,6 @@ export function buildFollowupPrompt(input: {
   return parts.join("\n");
 }
 
-export function downgradeUnreleasedAutoMerge(result: RouteResult): RouteResult {
-  if (result.action !== "auto_merge") return result;
-  return {
-    action: "ready_to_merge",
-    issueStatus: "in_review",
-    addLabels: ["ready-to-merge"],
-    removeLabels: ["ready-to-merge", "auto-fixing", "needs-human"],
-    reason: "可以合并。没有自动合并:自动合并尚未上线",
-    nextRound: null,
-    r2ReviewNote: false,
-  };
-}
-
 export function verdictMarker(sha: string, round: number, status: string): string {
   return `<!-- claude-verdict sha=${sha} round=${round} status=${status} -->`;
 }
@@ -183,7 +170,8 @@ export function buildVerdictComment(input: {
 export function nextStepText(action: RouteResult["action"], owner: string): string {
   if (action === "retry") return "等待下一个整点重试";
   if (action === "needs_human") return `@${owner} 需要你决定。可用指令:在本 PR 上评论 /继续 <说明> 或 /重审`;
-  if (action === "ready_to_merge" || action === "auto_merge") return `@${owner} 可以合并,请人合并`;
+  if (action === "auto_merge") return `@${owner} 已自动合并`;
+  if (action === "ready_to_merge") return `@${owner} 可以合并,请人合并`;
   if (action === "followup") return "已把修改意见交给同一个 Cursor 任务";
   return "等待处理";
 }

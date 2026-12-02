@@ -113,6 +113,8 @@ type Pull = {
   body: string;
   open: boolean;
   sha: string;
+  /** GitHub `head.ref`。缺失时为空字符串。 */
+  headRef: string;
   sameRepo: boolean;
   /** null 表示 GitHub 还在计算。字段缺失按 false。 */
   mergeable: boolean | null;
@@ -308,6 +310,20 @@ export async function runAdjudicate(io: AdjudicateIO): Promise<{ exitCode: numbe
     return "ok";
   };
 
+  const claimRunning = async (issue: Tracked, pull: Pull): Promise<"auth" | "ok" | "fail"> => {
+    const state = issue.state;
+    if (state === null) return "fail";
+    const next = scrub({
+      ...state,
+      status: "in_review",
+      prUrl: `https://github.com/${repo}/pull/${pull.number}`,
+      prNumber: pull.number,
+      updatedAt: io.now(),
+      lastError: null,
+    });
+    return persist(issue, next);
+  };
+
   const persist = async (issue: Tracked, next: LoopState): Promise<"auth" | "ok" | "fail"> => {
     const plan = planBodyWrite(issue.body, next);
     if (!plan.ok) {
@@ -351,8 +367,13 @@ export async function runAdjudicate(io: AdjudicateIO): Promise<{ exitCode: numbe
   for (const pull of targets) {
     if (!pull.open || !pull.sameRepo) continue;
     const specPath = specPathFromPullBody(pull.body);
-    const issue = specPath === null ? null : matchTracked(issues, specPath, pull.number);
+    const issue = specPath === null ? null : matchTracked(issues, specPath, pull);
     if (specPath === null || issue?.state == null) continue;
+    if (issue.state.status === "running") {
+      const claimed = await claimRunning(issue, pull);
+      if (claimed === "auth") return halt("GitHub 令牌失效或权限不足,本次不裁决");
+      if (claimed !== "ok") continue;
+    }
     const outcome = await handlePull(pull, issue, specPath);
     if (outcome === "auth") return halt("GitHub 令牌失效或权限不足,本次不裁决");
   }
@@ -1053,16 +1074,21 @@ function specPathFromPullBody(body: string): string | null {
   return null;
 }
 
-function matchTracked(issues: readonly Tracked[], specPath: string, prNumber: number): Tracked | null {
-  const candidates = issues.filter((issue) => {
-    if (!issue.open || issue.state === null) return false;
-    if (issue.state.spec !== specPath) return false;
-    return issue.state.status === "in_review" || issue.state.status === "needs_human";
+function matchTracked(issues: readonly Tracked[], specPath: string, pull: Pull): Tracked | null {
+  const openForSpec = issues.filter((issue) => issue.open && issue.state !== null && issue.state.spec === specPath);
+  const candidates = openForSpec.filter((issue) => {
+    const status = issue.state?.status;
+    return status === "in_review" || status === "needs_human";
   });
-  const byNumber = candidates.filter((issue) => issue.state?.prNumber === prNumber);
+  const byNumber = candidates.filter((issue) => issue.state?.prNumber === pull.number);
   if (byNumber.length === 1) return byNumber[0] ?? null;
   if (byNumber.length > 1) return null;
-  return candidates.length === 1 ? (candidates[0] ?? null) : null;
+  if (candidates.length === 1) return candidates[0] ?? null;
+  if (candidates.length > 1) return null;
+  // 派活每小时才把 running 改成 in_review。CI 完成时 Issue 往往还是 running,这里接住唯一候选。
+  const running = openForSpec.filter((issue) => issue.state?.status === "running");
+  if (running.length !== 1 || !pull.sameRepo || !pull.headRef.startsWith("cursor/")) return null;
+  return running[0] ?? null;
 }
 
 function readTracked(value: unknown): Tracked | null {
@@ -1084,6 +1110,7 @@ function readPull(value: unknown, repo: string): Pull | null {
   const head = isRecord(value.head) ? value.head : null;
   const sha = head !== null && typeof head.sha === "string" ? head.sha.toLowerCase() : "";
   if (!/^[0-9a-f]{40}$/.test(sha)) return null;
+  const headRef = head !== null && typeof head.ref === "string" ? head.ref : "";
   const headRepo = head !== null && isRecord(head.repo) ? head.repo : null;
   const fullName = headRepo !== null && typeof headRepo.full_name === "string" ? headRepo.full_name : "";
   const sameRepo = headRepo !== null && headRepo.fork !== true && fullName === repo;
@@ -1093,6 +1120,7 @@ function readPull(value: unknown, repo: string): Pull | null {
     body: typeof value.body === "string" ? value.body : "",
     open: value.state === "open",
     sha,
+    headRef,
     sameRepo,
     mergeable: value.mergeable === null ? null : value.mergeable === true,
     labels: readLabels(value.labels),

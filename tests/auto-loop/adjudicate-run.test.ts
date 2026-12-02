@@ -38,6 +38,7 @@ type PullRec = {
   body: string;
   state: "open" | "closed";
   sha: string;
+  headRef?: string;
   fork: boolean;
   fullName: string;
   labels: Set<string>;
@@ -544,7 +545,7 @@ function pullJson(pull: PullRec): {
   body: string;
   state: "open" | "closed";
   labels: { name: string }[];
-  head: { sha: string; repo: { full_name: string; fork: boolean } };
+  head: { sha: string; ref?: string; repo: { full_name: string; fork: boolean } };
 } {
   return {
     number: pull.number,
@@ -552,7 +553,11 @@ function pullJson(pull: PullRec): {
     body: pull.body,
     state: pull.state,
     labels: [...pull.labels].map((name) => ({ name })),
-    head: { sha: pull.sha, repo: { full_name: pull.fullName, fork: pull.fork } },
+    head: {
+      sha: pull.sha,
+      ...(pull.headRef === undefined ? {} : { ref: pull.headRef }),
+      repo: { full_name: pull.fullName, fork: pull.fork },
+    },
   };
 }
 
@@ -655,6 +660,56 @@ describe("AUTO-02 裁决流程", () => {
     await run(forked, { type: "workflow_run", headSha: SHA1 }, { risk: "R1", merge: true });
     expect(writes(forked)).toHaveLength(0);
     expect(forked.processes).toHaveLength(0);
+  });
+
+  it("AC-4: 跟踪 Issue 为 running、PR 来自 cursor/ 分支时会裁决,并把状态改为 in_review、写入 prNumber", async () => {
+    const box = world();
+    box.issues.get(ISSUE)!.body = renderIssueBody(loop({ status: "running", prUrl: null, prNumber: null }));
+    pullOf(box).headRef = "cursor/auto-02-merge-notify";
+    box.claude.push(pass());
+    await run(box, { type: "workflow_run", headSha: SHA1 }, { risk: "R1", merge: true });
+    const patches = box.recorded.filter((item) => item.method === "PATCH" && item.url.includes(`/issues/${ISSUE}`));
+    const firstBody = (JSON.parse(patches[0]?.body ?? "{}") as { body?: string }).body ?? "";
+    expect(firstBody).toContain('"status":"in_review"');
+    expect(firstBody).toContain(`"prNumber":${PR}`);
+    expect(firstBody).toContain(`"prUrl":"https://github.com/${REPO}/pull/${PR}"`);
+    expect(firstBody).not.toContain("lastVerdictSha");
+    expect(box.processes.filter((item) => item.command === "claude")).toHaveLength(1);
+    expect(stateOf(box).status).toBe("in_review");
+    expect(stateOf(box).prNumber).toBe(PR);
+    expect(stateOf(box).prUrl).toBe(`https://github.com/${REPO}/pull/${PR}`);
+  });
+
+  it("AC-4: head 分支不是 cursor/ 开头,或同一 spec 有两个 running 候选时,不调用 Claude、不写任何东西", async () => {
+    const foreign = world();
+    foreign.issues.get(ISSUE)!.body = renderIssueBody(loop({ status: "running", prUrl: null, prNumber: null }));
+    pullOf(foreign).headRef = "feature/not-cursor";
+    foreign.claude.push(pass());
+    await run(foreign, { type: "workflow_run", headSha: SHA1 }, { risk: "R1", merge: true });
+    expect(foreign.processes.filter((item) => item.command === "claude")).toHaveLength(0);
+    expect(writes(foreign)).toHaveLength(0);
+    expect(stateOf(foreign).status).toBe("running");
+    expect(stateOf(foreign).prNumber).toBeNull();
+
+    const paired = world();
+    paired.issues.get(ISSUE)!.body = renderIssueBody(loop({ status: "running", prUrl: null, prNumber: null }));
+    paired.issues.set(ISSUE + 1, {
+      number: ISSUE + 1,
+      title: "另一个跟踪",
+      body: renderIssueBody(loop({ status: "running", prUrl: null, prNumber: null, agentId: "bc-2", runId: "run-2" })),
+      state: "open",
+      labels: new Set(["auto-loop"]),
+    });
+    pullOf(paired).headRef = "cursor/auto-02-merge-notify";
+    paired.claude.push(pass());
+    await run(paired, { type: "workflow_run", headSha: SHA1 }, { risk: "R1", merge: true });
+    expect(paired.processes.filter((item) => item.command === "claude")).toHaveLength(0);
+    expect(writes(paired)).toHaveLength(0);
+    expect(stateOf(paired).status).toBe("running");
+    expect(stateOf(paired).prNumber).toBeNull();
+    const other = decodeState(paired.issues.get(ISSUE + 1)?.body ?? "");
+    expect(other.ok && other.state.status).toBe("running");
+    expect(other.ok && other.state.prNumber).toBeNull();
   });
 
   it("AC-6: Claude 在只读检出目录里运行,环境只有 PATH、HOME 和令牌,材料里的结束标签被拆开", async () => {

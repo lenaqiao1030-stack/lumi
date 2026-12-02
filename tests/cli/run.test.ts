@@ -309,7 +309,7 @@ describe("runCli", () => {
     expect(started.limits).toEqual({
       maxTurns: 8,
       maxToolCalls: 16,
-      maxTotalTokens: 50_000,
+      maxTotalTokens: 200_000,
       maxDurationMs: 300_000,
     });
     expect(started.limits).toEqual(CLI_LIMITS);

@@ -1,8 +1,11 @@
 import {
   createJsonlSink,
-  DEFAULT_LIMITS,
+  LIMIT_CAPS,
+  LimitsConfigError,
+  parseLimits,
   runAgent,
   type EventSink,
+  type Limits,
   type ModelClient,
   type RunStatus,
 } from "../agent/index.js";
@@ -47,8 +50,101 @@ const WEEKDAY_LABELS = ["日", "一", "二", "三", "四", "五", "六"] as cons
 const WRAP_UP_INSTRUCTION =
   "已达到本次运行的工具调用或轮数上限,不能再调用工具。请只根据上面已经取得的材料,用中文给出你能给出的最好回答,每个结论后附来源链接,并在开头用一句话说明资料可能不完整。";
 
-// 命令行这一层的总时长。引擎 DEFAULT_LIMITS.maxDurationMs 仍是 120_000。
-export const CLI_LIMITS = { ...DEFAULT_LIMITS, maxDurationMs: 300_000 };
+// 命令行默认上限。引擎的 DEFAULT_LIMITS 与 LIMIT_CAPS 不在这里改。
+export const CLI_LIMITS = {
+  maxTurns: 8,
+  maxToolCalls: 16,
+  maxTotalTokens: 200_000,
+  maxDurationMs: 300_000,
+} satisfies Limits;
+
+const POSITIVE_DECIMAL = /^[0-9]+$/;
+
+interface LimitEnvVar {
+  name: string;
+  field: keyof Limits;
+  cap: number;
+  convert: (value: number) => number;
+}
+
+// 时长的封顶按秒写进错误信息,换算成毫秒后再交给 parseLimits。
+const LIMIT_ENV_VARS: readonly LimitEnvVar[] = [
+  {
+    name: "LUMI_MAX_TURNS",
+    field: "maxTurns",
+    cap: LIMIT_CAPS.maxTurns,
+    convert: (value) => value,
+  },
+  {
+    name: "LUMI_MAX_TOOL_CALLS",
+    field: "maxToolCalls",
+    cap: LIMIT_CAPS.maxToolCalls,
+    convert: (value) => value,
+  },
+  {
+    name: "LUMI_MAX_TOTAL_TOKENS",
+    field: "maxTotalTokens",
+    cap: LIMIT_CAPS.maxTotalTokens,
+    convert: (value) => value,
+  },
+  {
+    name: "LUMI_MAX_DURATION_SECONDS",
+    field: "maxDurationMs",
+    cap: LIMIT_CAPS.maxDurationMs / 1000,
+    convert: (value) => value * 1000,
+  },
+];
+
+function limitRangeMessage(spec: LimitEnvVar): string {
+  return `${spec.name} 必须是 1 到 ${spec.cap} 之间的整数`;
+}
+
+function acceptsLimit(current: Limits, field: keyof Limits, value: number): boolean {
+  const candidate: Limits = { ...current };
+  candidate[field] = value;
+  try {
+    parseLimits(candidate);
+    return true;
+  } catch (error) {
+    if (error instanceof LimitsConfigError) return false;
+    throw error;
+  }
+}
+
+export function readLimits(
+  env: Record<string, string | undefined>,
+): { ok: true; limits: Limits } | { ok: false; message: string } {
+  const limits: Limits = { ...CLI_LIMITS };
+  const errors: string[] = [];
+  for (const spec of LIMIT_ENV_VARS) {
+    const raw = env[spec.name];
+    if (raw === undefined || raw.trim() === "") continue;
+    const text = raw.trim();
+    if (!POSITIVE_DECIMAL.test(text)) {
+      errors.push(limitRangeMessage(spec));
+      continue;
+    }
+    const parsed = Number(text);
+    if (!(parsed > 0)) {
+      errors.push(limitRangeMessage(spec));
+      continue;
+    }
+    const converted = spec.convert(parsed);
+    if (!acceptsLimit(limits, spec.field, converted)) {
+      errors.push(limitRangeMessage(spec));
+      continue;
+    }
+    limits[spec.field] = converted;
+  }
+  if (errors.length > 0) {
+    return { ok: false, message: `配置错误: ${errors.join("; ")}` };
+  }
+  return { ok: true, limits: parseLimits(limits) };
+}
+
+function envLimitLine(name: string, description: string): string {
+  return `  ${name.padEnd(25)}  ${description}`;
+}
 
 function weekdayLabel(date: Date): string {
   const label = WEEKDAY_LABELS[date.getDay()];
@@ -83,6 +179,16 @@ const USAGE = [
   "  LUMI_LLM_REASONING_EFFORT  可选。只能是 low、high 或 max;不设则用服务端默认。",
   "  LUMI_SEARCH_API_KEY        必填。搜索接口密钥。",
   "  LUMI_SEARCH_BASE_URL       可选。搜索接口地址,默认 https://api.moonshot.ai/v1。",
+  envLimitLine("LUMI_MAX_TURNS", `可选。最大轮数,默认 ${CLI_LIMITS.maxTurns} 轮。`),
+  envLimitLine("LUMI_MAX_TOOL_CALLS", `可选。最大工具调用次数,默认 ${CLI_LIMITS.maxToolCalls} 次。`),
+  envLimitLine(
+    "LUMI_MAX_TOTAL_TOKENS",
+    `可选。累计 token 上限,默认 ${CLI_LIMITS.maxTotalTokens} token。`,
+  ),
+  envLimitLine(
+    "LUMI_MAX_DURATION_SECONDS",
+    `可选。最长运行时间,默认 ${CLI_LIMITS.maxDurationMs / 1000} 秒。`,
+  ),
 ].join("\n");
 
 export interface CliDeps {
@@ -235,6 +341,12 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     return 2;
   }
 
+  const resolvedLimits = readLimits(deps.env);
+  if (!resolvedLimits.ok) {
+    deps.stderr(`${resolvedLimits.message}\n`);
+    return 2;
+  }
+
   const { config } = configured;
   const secrets = [config.LUMI_LLM_API_KEY, config.LUMI_SEARCH_API_KEY];
   let model = deps.model;
@@ -272,8 +384,8 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         }),
       ],
       input: parsed.question,
-      maxTurns: DEFAULT_LIMITS.maxTurns,
-      limits: CLI_LIMITS,
+      maxTurns: resolvedLimits.limits.maxTurns,
+      limits: resolvedLimits.limits,
       signal: deps.signal,
       sink: createRunSink(deps, secrets, runIdBox),
     });

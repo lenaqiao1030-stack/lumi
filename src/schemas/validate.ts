@@ -182,7 +182,6 @@ function semanticErrors(report: ReportInput, ctx: ValidateContext): string[] {
     const cardSources = new Set(card.sourceIds);
     card.keyPoints.forEach((point, pointIndex) => {
       const pointPath = `cards[${cardIndex}].keyPoints[${pointIndex}]`;
-      errors.push(...duplicateListErrors(`${pointPath}.sourceIds`, point.sourceIds));
       for (const id of new Set(point.sourceIds)) {
         referenced.add(id);
         if (!sourcesById.has(id)) errors.push(`${pointPath} 引用的 ${id} 不在 sources 里`);

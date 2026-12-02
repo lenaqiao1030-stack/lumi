@@ -323,6 +323,13 @@ describe("report schema", () => {
     expect(errorsOf(duplicateRefs)).toContain("cards[0].sourceIds 含重复的 s1");
   });
 
+  it("AC-4: 要点 sourceIds 重复且都在卡片来源里时通过", () => {
+    const report = baseReport();
+    const card = report.cards[0];
+    if (card) card.keyPoints = [{ text: "新版本今日上线", sourceIds: ["s1", "s1"] }];
+    expect(validateReport(report, { allowedUrls: new Set([SAME_HOST_A]) }).ok).toBe(true);
+  });
+
   it("AC-5: 来源网址必须在 allowedUrls 中,末尾斜杠和片段视为同一网址", () => {
     const blocked = baseReport();
     blocked.sources[0] = { id: "s1", url: "https://example.com/missing", title: "甲报道" };

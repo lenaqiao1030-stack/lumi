@@ -107,11 +107,9 @@ export function parseAllowedGlobs(specText: string): string[] {
   const patterns: string[] = [];
   let capturing = false;
   for (const line of section.split("\n")) {
-    if (!capturing) {
-      if (line.includes("允许新增或修改")) capturing = true;
-      continue;
-    }
-    if (isAllowStop(line)) break;
+    if (capturing && isAllowStop(line)) break;
+    if (!capturing && !startsAllowList(line)) continue;
+    capturing = true;
     for (const token of backtickTokens(line)) patterns.push(token);
   }
   return patterns;
@@ -225,9 +223,19 @@ function section6(text: string): string | null {
   return lines.slice(start, end).join("\n");
 }
 
+function lineHead(line: string): string {
+  return line.trim().replace(/^[-*]\s*/, "");
+}
+
 function isAllowStop(line: string): boolean {
-  const trimmed = line.trim().replace(/^[-*]\s*/, "");
+  const trimmed = lineHead(line);
   return trimmed.startsWith("允许新增的依赖") || trimmed.startsWith("明确禁止");
+}
+
+/** 「允许新增:」与「允许新增或修改:」都开始收集。依赖那一行由 isAllowStop 停下。 */
+function startsAllowList(line: string): boolean {
+  const trimmed = lineHead(line);
+  return trimmed.startsWith("允许新增") && !trimmed.startsWith("允许新增的依赖");
 }
 
 /** 括号里的反引号是说明,不是路径。 */

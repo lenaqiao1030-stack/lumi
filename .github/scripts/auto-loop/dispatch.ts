@@ -7,10 +7,12 @@ import { pathToFileURL } from "node:url";
 
 import {
   advanceInReview,
+  advanceNeedsHuman,
   advanceRunning,
   applyLaunchResult,
   cursorFailure,
   decodeState,
+  holdForHuman,
   isHumanInProgress,
   isImplemented,
   loopsForSelection,
@@ -18,6 +20,7 @@ import {
   parseSpec,
   planBodyWrite,
   planCursorLaunch,
+  planImplLaunch,
   planNewTrackingIssues,
   prNumberFromUrl,
   readCursorLaunch,
@@ -25,7 +28,10 @@ import {
   redactSecrets,
   resumeQuotaWait,
   selectNext,
+  settleImplLaunch,
   specPathFromTitle,
+  testFirstBranch,
+  testsFinishedWithoutPr,
   type AdvanceEffect,
   type CursorFailure,
   type LoopState,
@@ -45,6 +51,7 @@ export type DispatchEnv = {
   REPO?: string | undefined;
   REPO_OWNER?: string | undefined;
   CURSOR_MODEL?: string | undefined;
+  CURSOR_TEST_MODEL?: string | undefined;
   WECOM_WEBHOOK_URL?: string | undefined;
 };
 
@@ -369,13 +376,32 @@ export async function runDispatch(io: DispatchIO): Promise<{ exitCode: number }>
     }
     let effect: AdvanceEffect | null = null;
     if (issue.state.status === "needs_human") {
+      if (issue.state.prNumber !== null) {
+        const review = await pollPull(issue.state);
+        if (review === "auth") return halt("GitHub 令牌失效或权限不足,本次不派活");
+        if (!review.ok) warn("查询 needs_human 的 PR 失败,本次按未合并处理");
+        else {
+          const closing = advanceNeedsHuman(issue.state, now, review.pr);
+          if (closing.changed) {
+            if ((await persist(issue, closing)) === "auth") return halt("GitHub 令牌失效或权限不足,本次不派活");
+            continue;
+          }
+        }
+      }
       const reason = issue.state.lastError ?? "跟踪状态需要你决定。建议查看 Issue 后关闭它,或把状态改回 queued。";
       if ((await comment(issue, reason)) === "auth") return halt("GitHub 令牌失效或权限不足,本次不派活");
       if ((await notifyNeedsHuman(issue, reason, "steady")) === "auth") return halt("GitHub 令牌失效或权限不足,本次不派活");
       continue;
     }
     if (issue.state.status === "waiting_quota") effect = resumeQuotaWait(issue.state, now);
-    else if (issue.state.status === "running") effect = advanceRunning(issue.state, now, await pollCursor(issue.state), repo);
+    else if (issue.state.status === "running") {
+      const outcome = await pollCursor(issue.state);
+      if (testsFinishedWithoutPr(issue.state, outcome)) {
+        if ((await launchImpl(issue)) === "auth") return halt("GitHub 令牌失效或权限不足,本次不派活");
+        continue;
+      }
+      effect = advanceRunning(issue.state, now, outcome, repo);
+    }
     else if (issue.state.status === "in_review") {
       const review = await pollPull(issue.state);
       if (review === "auth") return halt("GitHub 令牌失效或权限不足,本次不派活");
@@ -425,11 +451,26 @@ export async function runDispatch(io: DispatchIO): Promise<{ exitCode: number }>
   const picked = selectNext(specs, loopsForSelection(specs, openStates, humanInProgress), implemented);
   if (picked === null) return { exitCode: 0 };
 
-  const launch = planCursorLaunch(picked, repo, io.env.CURSOR_MODEL ?? null);
-  if (!launch.ok) return halt(launch.warning);
+  const launch = planCursorLaunch(picked, repo, io.env.CURSOR_MODEL ?? null, io.env.CURSOR_TEST_MODEL ?? null);
   const target = issues.find((issue) => !issue.closed && issue.state?.spec === picked.path && issue.state.status === "queued");
   if (!target?.state) return halt("选中的 spec 没有可更新的排队 Issue,不派活");
-  const queuedSnapshot = target.state;
+  if (!launch.ok) {
+    if ("needsHuman" in launch) {
+      if ((await persist(target, holdForHuman(target.state, now, launch.reason))) === "auth") {
+        return halt("GitHub 令牌失效或权限不足,本次不派活");
+      }
+      return { exitCode: 0 };
+    }
+    return halt(launch.warning);
+  }
+  const branch = picked.risk === "R2" ? testFirstBranch(picked.path) : null;
+  if (picked.risk === "R2" && branch === null) {
+    if ((await persist(target, holdForHuman(target.state, now, "spec 路径无法作为 test-first 分支名,不派第一步"))) === "auth") {
+      return halt("GitHub 令牌失效或权限不足,本次不派活");
+    }
+    return { exitCode: 0 };
+  }
+  const queuedSnapshot = branch === null ? target.state : { ...target.state, phase: "tests" as const, testBranch: branch };
   const claim: AdvanceEffect = {
     state: { ...queuedSnapshot, status: "running", agentId: null, runId: null, updatedAt: now, lastError: "正在创建 Cursor 任务" },
     changed: true,
@@ -503,6 +544,93 @@ export async function runDispatch(io: DispatchIO): Promise<{ exitCode: number }>
     issue.body = body;
     issue.state = next;
     return "ok";
+  }
+
+  async function launchImpl(issue: LiveIssue): Promise<"auth" | "ok"> {
+    const state = issue.state;
+    if (state === null) return "ok";
+    const branch = testFirstBranch(state.spec);
+    if (branch === null) {
+      const written = await persist(issue, holdForHuman(state, now, "spec 路径无法确定 test-first 分支,不派第二步"));
+      return written === "auth" ? "auth" : "ok";
+    }
+    const ahead = await readAhead(branch);
+    if (ahead === "auth") return "auth";
+    if (ahead.kind === "transient") return "ok";
+    const model = io.env.CURSOR_MODEL?.trim() ?? "";
+    const planned = planImplLaunch({
+      spec: { path: state.spec, id: branch.slice("test-first/".length) },
+      repo,
+      branch,
+      ahead: ahead.kind === "ready" ? ahead.ahead : null,
+      cursorModel: model === "" ? null : model,
+    });
+    if (!planned.ok) {
+      if ("needsHuman" in planned) {
+        const written = await persist(issue, holdForHuman(state, now, planned.reason));
+        return written === "auth" ? "auth" : "ok";
+      }
+      warn(planned.warning);
+      return "ok";
+    }
+    const claim: AdvanceEffect = {
+      state: { ...state, agentId: null, runId: null, updatedAt: now, lastError: "正在创建第二步 Cursor 任务" },
+      changed: true,
+      closeIssue: false,
+      notifyHuman: false,
+      reason: null,
+      warning: null,
+    };
+    const claimed = await persist(issue, claim);
+    if (claimed === "auth") return "auth";
+    if (claimed !== "ok") {
+      warn("无法记下第二步进行中状态,本次不调用 Cursor");
+      return "ok";
+    }
+    const createdAgent = await send(io.fetch, planned.request.url, {
+      method: planned.request.method,
+      headers: {
+        Accept: "application/json",
+        Authorization: `Basic ${Buffer.from(`${key}:`).toString("base64")}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify(planned.request.body),
+    });
+    const result = launchResult(createdAgent);
+    if (!result.ok) warn(cursorTechnical(createdAgent.status, createdAgent.body));
+    const effect = settleImplLaunch(
+      state,
+      now,
+      branch,
+      result.ok ? { ok: true, agentId: result.agentId, runId: result.runId } : { ok: false, failure: result.failure },
+    );
+    const written = await persist(issue, effect);
+    if (written === "auth") return "auth";
+    if (written === "fail" && result.ok) {
+      warn(`第二步 Cursor 任务已创建(${result.agentId} / ${result.runId}),跟踪 Issue 没有写回。下次运行转为需要你决定,不会再次派活。`);
+    }
+    return "ok";
+  }
+
+  async function readAhead(
+    branch: string,
+  ): Promise<"auth" | { kind: "transient" } | { kind: "missing" } | { kind: "ready"; ahead: number }> {
+    const loaded = await github(
+      "GET",
+      `/repos/${repo}/compare/${encodeURIComponent("main")}...${encodeURIComponent(branch)}`,
+    );
+    if (loaded.kind === "auth") return "auth";
+    if (loaded.kind === "error" && loaded.status === 404) return { kind: "missing" };
+    if (loaded.kind !== "ok" || !isRecord(loaded.body)) {
+      warn(`读取分支 ${branch} 失败,状态保持进行中,下次重试`);
+      return { kind: "transient" };
+    }
+    const ahead = loaded.body.ahead_by;
+    if (typeof ahead !== "number" || !Number.isSafeInteger(ahead) || ahead < 0) {
+      warn(`读取分支 ${branch} 的提交数无效,状态保持进行中,下次重试`);
+      return { kind: "transient" };
+    }
+    return { kind: "ready", ahead };
   }
 
   async function pollCursor(state: LoopState): Promise<{ ok: true; run: { status: string; prUrl: string | null } } | { ok: false; failure: CursorFailure }> {
@@ -590,6 +718,7 @@ function defaultIO(): DispatchIO {
       REPO: process.env.REPO,
       REPO_OWNER: process.env.REPO_OWNER,
       CURSOR_MODEL: process.env.CURSOR_MODEL,
+      CURSOR_TEST_MODEL: process.env.CURSOR_TEST_MODEL,
       WECOM_WEBHOOK_URL: process.env.WECOM_WEBHOOK_URL,
     },
     now: () => new Date().toISOString(),

@@ -778,9 +778,9 @@ describe("M1-05 卡片接口统一", () => {
             cards: [
               writerCard({
                 id: "c1",
-                tier: "brief",
-                title: "短讯无建议",
-                body: bodyWithRefs(40, ["s1"]),
+                tier: "lead",
+                title: "头条无建议",
+                body: bodyWithRefs(150, ["s1"]),
                 sourceIds: ["s1"],
               }),
             ],
@@ -790,7 +790,7 @@ describe("M1-05 卡片接口统一", () => {
       ]),
     });
     expect(none.code).toBe(0);
-    const section = none.stdoutText.slice(none.stdoutText.indexOf("【短讯】"));
+    const section = none.stdoutText.slice(none.stdoutText.indexOf("【头条】"));
     expect(section).not.toContain("→");
   });
 

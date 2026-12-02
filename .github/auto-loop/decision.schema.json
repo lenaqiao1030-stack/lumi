@@ -1,0 +1,45 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "required": ["status", "reason", "ac_results"],
+  "properties": {
+    "status": { "enum": ["pass", "fix", "human"] },
+    "reason": { "type": "string", "minLength": 1, "maxLength": 1000 },
+    "developer_prompt": { "type": "string", "maxLength": 4000 },
+    "human_question": { "type": "string", "maxLength": 1000 },
+    "ac_results": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "verdict", "evidence"],
+        "properties": {
+          "id": { "type": "string", "minLength": 1 },
+          "verdict": { "enum": ["met", "unmet", "unknown"] },
+          "evidence": { "type": "string" }
+        }
+      }
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": { "status": { "const": "fix" } },
+        "required": ["status"]
+      },
+      "then": {
+        "required": ["developer_prompt"],
+        "properties": { "developer_prompt": { "type": "string", "minLength": 1 } }
+      }
+    },
+    {
+      "if": {
+        "properties": { "status": { "const": "human" } },
+        "required": ["status"]
+      },
+      "then": {
+        "required": ["human_question"],
+        "properties": { "human_question": { "type": "string", "minLength": 1 } }
+      }
+    }
+  ]
+}

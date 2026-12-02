@@ -1,0 +1,70 @@
+name: Auto Loop Adjudicate
+
+# 裁决 workflow 只存在于 main。checkout 不写 ref,只检出 main,不持久化凭据。
+# PR 代码由脚本用 git 浅取到临时目录,只读,不安装依赖、不运行脚本。
+# 本部分不自动合并,contents 只读。密钥在 Environment「auto-loop」。
+# 每个 action 都固定到 commit SHA(行尾注释是版本号),与 ci.yml 相同。
+on:
+  workflow_run:
+    workflows: ["CI", "Kimi Review"]
+    types: [completed]
+  schedule:
+    - cron: "47 * * * *"
+  issue_comment:
+    types: [created]
+
+permissions:
+  contents: read
+  issues: write
+  pull-requests: write
+  checks: read
+  actions: write
+
+concurrency:
+  group: auto-loop
+  cancel-in-progress: false
+
+jobs:
+  adjudicate:
+    name: adjudicate
+    if: >-
+      vars.AUTO_LOOP_ENABLED == 'true' &&
+      (
+        github.event_name != 'issue_comment' ||
+        (
+          github.event.issue.pull_request &&
+          github.event.comment.author_association == 'OWNER' &&
+          (
+            startsWith(github.event.comment.body, '/继续') ||
+            startsWith(github.event.comment.body, '/重审')
+          )
+        )
+      )
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    environment: auto-loop
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: lts/*
+      - name: Install Claude Code CLI
+        run: npm install --prefix "$RUNNER_TEMP/claude" @anthropic-ai/claude-code@2.1.325
+      - name: Adjudicate
+        env:
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          CURSOR_API_KEY: ${{ secrets.CURSOR_API_KEY }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          REPO_OWNER: ${{ github.repository_owner }}
+          AUTO_MERGE_ENABLED: ${{ vars.AUTO_MERGE_ENABLED }}
+          EVENT_NAME: ${{ github.event_name }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          COMMENT_BODY: ${{ github.event.comment.body }}
+          AUTHOR_ASSOCIATION: ${{ github.event.comment.author_association }}
+          ISSUE_NUMBER: ${{ github.event.issue.number }}
+        run: |
+          export PATH="$RUNNER_TEMP/claude/node_modules/.bin:$PATH"
+          node .github/scripts/auto-loop/adjudicate-run.ts

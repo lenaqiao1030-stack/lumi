@@ -32,26 +32,17 @@ export const sourceSchema = z.strictObject({
   publisher: z.string().min(1).max(50).optional(),
 });
 
-export const highlightSchema = z.strictObject({
-  value: z.string(),
-  label: z.string(),
-  compareTo: z.string().optional(),
-});
-
-const keyPointSchema = z.strictObject({
-  text: z.string(),
-  sourceIds: z.array(z.string().min(1)).min(1),
-});
-
 const confidenceSchema = z.enum(["single_source", "multi_source"]);
 
 const cardFields = {
   id: idSchema,
+  tier: z.enum(["lead", "brief"]),
   title: z.string(),
-  highlight: highlightSchema.optional(),
-  keyPoints: z.array(keyPointSchema).min(1).max(3),
-  relevance: z.string(),
-  sourceIds: z.array(z.string().min(1)).min(1).max(3),
+  body: z.string(),
+  attribution: z.enum(["confirmed", "reported", "unverified"]),
+  boundary: z.string().optional(),
+  forYou: z.string().optional(),
+  next: z.string().optional(),
 };
 
 export const cardSchema = z.strictObject({
@@ -83,6 +74,7 @@ const metaSchema = z.strictObject({
 
 const reportFields = {
   id: z.string().min(1),
+  version: z.literal(2),
   date: dateSchema,
   domain: z.literal("ai"),
   status: z.enum(["complete", "degraded", "failed"]),
@@ -102,7 +94,6 @@ export const reportInputSchema = z.strictObject({
 });
 
 export type Source = z.infer<typeof sourceSchema>;
-export type Highlight = z.infer<typeof highlightSchema>;
 export type Card = z.infer<typeof cardSchema>;
 export type Report = z.infer<typeof reportSchema>;
 export type ReportInput = z.infer<typeof reportInputSchema>;

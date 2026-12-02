@@ -5,7 +5,7 @@ import {
   type ModelClient,
 } from "../agent/index.js";
 import { prepareMaterials, writeReport } from "../daily/index.js";
-import type { Report, Source } from "../schemas/index.js";
+import { sourceIdsInBody, type Report, type Source } from "../schemas/index.js";
 import type { SearchProvider } from "../tools/index.js";
 import { formatEventLine } from "./output.js";
 import { localDateString, researchDaily, type ResearchResult } from "./research.js";
@@ -82,19 +82,23 @@ function sourceName(source: Source): string {
   return source.publisher ?? source.title;
 }
 
-function appendCard(lines: string[], report: Report, relevanceLabel: string): void {
+function tierLabel(tier: Report["cards"][number]["tier"]): string {
+  return tier === "lead" ? "头条" : "短讯";
+}
+
+function appendCard(lines: string[], report: Report): void {
   for (const card of report.cards) {
     const marker = card.confidence === "single_source" ? "(单一来源)" : "";
-    lines.push(`${card.title}${marker}`);
-    if (card.highlight !== undefined) {
-      const compare = card.highlight.compareTo === undefined ? "" : ` ${card.highlight.compareTo}`;
-      lines.push(`${card.highlight.value} ${card.highlight.label}${compare}`);
+    lines.push(`【${tierLabel(card.tier)}】${card.title}${marker}`);
+    lines.push(card.body);
+    if (card.attribution !== "confirmed" && card.boundary !== undefined) {
+      lines.push(`⚠ ${card.boundary}`);
     }
-    for (const point of card.keyPoints) lines.push(point.text);
-    lines.push(`${relevanceLabel}${card.relevance}`);
-    for (const id of card.sourceIds) {
+    if (card.forYou !== undefined) lines.push(`💡 ${card.forYou}`);
+    if (card.next !== undefined) lines.push(`→ ${card.next}`);
+    for (const id of sourceIdsInBody(card.body)) {
       const source = report.sources.find((item) => item.id === id);
-      if (source !== undefined) lines.push(`来源:${sourceName(source)} ${source.url}`);
+      if (source !== undefined) lines.push(`[${id}] ${sourceName(source)} ${source.url}`);
     }
     lines.push("");
   }
@@ -102,8 +106,7 @@ function appendCard(lines: string[], report: Report, relevanceLabel: string): vo
 
 function formatReport(report: Report, date: string, runId: string): string {
   const lines = [report.summary, ""];
-  const relevanceLabel = report.meta.personalized ? "与你相关:" : "为什么重要:";
-  appendCard(lines, report, relevanceLabel);
+  appendCard(lines, report);
   if (report.status === "degraded" || report.status === "failed") {
     for (const item of report.meta.degradations) lines.push(item);
     if (report.meta.degradations.length > 0) lines.push("");

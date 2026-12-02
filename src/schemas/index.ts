@@ -1,11 +1,10 @@
 export { countChars } from "./count.js";
+export { sourceIdsInBody } from "./citations.js";
 export {
   cardSchema,
-  highlightSchema,
   reportSchema,
   sourceSchema,
   type Card,
-  type Highlight,
   type Report,
   type Source,
 } from "./report.js";

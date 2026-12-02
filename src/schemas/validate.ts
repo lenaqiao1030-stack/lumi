@@ -1,16 +1,24 @@
 import type { ZodError } from "zod";
-import { countChars } from "./count.js";
+import { bodyWithoutSourceMarkers, sourceIdsInBody } from "./citations.js";
+import { countChars, leadingByCount } from "./count.js";
 import { reportInputSchema, type Card, type Report, type ReportInput, type Source } from "./report.js";
 
 const CHAR_LIMIT = {
-  title: 20,
-  highlightValue: 8,
-  highlightLabel: 12,
-  highlightCompareTo: 16,
-  keyPoint: 25,
-  relevance: 30,
-  summary: 40,
+  title: 30,
+  boundary: 60,
+  forYou: 80,
+  next: 60,
+  summary: 60,
 } as const;
+
+const BODY_LIMIT = {
+  lead: { min: 150, max: 350, label: "头条" },
+  brief: { min: 40, max: 120, label: "短讯" },
+} as const;
+
+const MAX_SOURCES_PER_CARD = 4;
+const BODY_PREFIX_UNITS = 6;
+const FOR_YOU_PREFIX_UNITS = 4;
 
 export interface ValidateContext {
   allowedUrls: ReadonlySet<string>;
@@ -49,8 +57,7 @@ function valueAt(input: unknown, path: readonly PropertyKey[]): unknown {
 
 function arrayUnit(path: string): string {
   if (path === "cards" || path.endsWith(".cards")) return "张";
-  if (path.endsWith("keyPoints")) return "条";
-  if (path.endsWith("sourceIds") || path.endsWith("sources")) return "个";
+  if (path.endsWith("sources")) return "个";
   return "项";
 }
 
@@ -78,6 +85,7 @@ function formatIssue(issue: Issue, input: unknown): string[] {
       return [located("类型错误")];
     }
     case "invalid_value":
+      if (path === "version" && value !== undefined) return ["version 应为 2"];
       return [value === undefined ? `${path} 缺失` : located("取值无效")];
     case "too_big":
     case "too_small": {
@@ -132,14 +140,6 @@ function duplicateIdErrors(kind: "cards" | "sources", ids: readonly string[]): s
   return errors;
 }
 
-function duplicateListErrors(path: string, ids: readonly string[]): string[] {
-  const counts = new Map<string, number>();
-  for (const id of ids) counts.set(id, (counts.get(id) ?? 0) + 1);
-  return [...counts]
-    .filter(([, count]) => count > 1)
-    .map(([id]) => `${path} 含重复的 ${id}`);
-}
-
 function checkCount(
   path: string,
   text: string,
@@ -161,6 +161,46 @@ function confidenceFor(sourceIds: readonly string[], sourcesById: ReadonlyMap<st
   return hosts.size >= 2 ? "multi_source" : "single_source";
 }
 
+function openingErrors(cards: ReportInput["cards"]): string[] {
+  const errors: string[] = [];
+  for (let left = 0; left < cards.length; left += 1) {
+    for (let right = left + 1; right < cards.length; right += 1) {
+      const earlier = cards[left];
+      const later = cards[right];
+      if (earlier === undefined || later === undefined) continue;
+      const earlierBody = leadingByCount(earlier.body, BODY_PREFIX_UNITS);
+      const laterBody = leadingByCount(later.body, BODY_PREFIX_UNITS);
+      if (
+        countChars(earlierBody) >= BODY_PREFIX_UNITS &&
+        earlierBody === laterBody
+      ) {
+        errors.push(`cards[${right}].body 与 cards[${left}].body 开头相同「${earlierBody}」`);
+      }
+      if (earlier.forYou === undefined || later.forYou === undefined) continue;
+      const earlierForYou = leadingByCount(earlier.forYou, FOR_YOU_PREFIX_UNITS);
+      const laterForYou = leadingByCount(later.forYou, FOR_YOU_PREFIX_UNITS);
+      if (countChars(earlierForYou) >= FOR_YOU_PREFIX_UNITS && earlierForYou === laterForYou) {
+        errors.push(`cards[${right}].forYou 与 cards[${left}].forYou 开头相同「${earlierForYou}」`);
+      }
+    }
+  }
+  return errors;
+}
+
+function leadErrors(report: ReportInput): string[] {
+  const errors: string[] = [];
+  const leadCount = report.cards.filter((card) => card.tier === "lead").length;
+  if (leadCount > 1) errors.push(`cards 有 ${leadCount} 张头条,上限 1`);
+  const first = report.cards[0];
+  if (leadCount > 0 && first !== undefined && first.tier !== "lead") {
+    errors.push(`cards[0] 必须是 tier lead 的头条,实际是 ${first.tier}`);
+  }
+  if (report.status === "complete" && report.cards.length > 0 && leadCount !== 1) {
+    errors.push("status 为 complete 且 cards 非空时必须恰好 1 张头条");
+  }
+  return errors;
+}
+
 function semanticErrors(report: ReportInput, ctx: ValidateContext): string[] {
   const errors: string[] = [];
   const sourcesById = new Map<string, Source>();
@@ -173,21 +213,18 @@ function semanticErrors(report: ReportInput, ctx: ValidateContext): string[] {
 
   const referenced = new Set<string>();
   report.cards.forEach((card, cardIndex) => {
-    const sourcePath = `cards[${cardIndex}].sourceIds`;
-    errors.push(...duplicateListErrors(sourcePath, card.sourceIds));
-    for (const id of new Set(card.sourceIds)) {
-      referenced.add(id);
-      if (!sourcesById.has(id)) errors.push(`${sourcePath} 引用的 ${id} 不在 sources 里`);
+    const ids = sourceIdsInBody(card.body);
+    if (ids.length === 0) errors.push(`cards[${cardIndex}].body 未引用任何来源`);
+    if (ids.length > MAX_SOURCES_PER_CARD) {
+      errors.push(`cards[${cardIndex}].body 引用了 ${ids.length} 个来源,上限 ${MAX_SOURCES_PER_CARD}`);
     }
-    const cardSources = new Set(card.sourceIds);
-    card.keyPoints.forEach((point, pointIndex) => {
-      const pointPath = `cards[${cardIndex}].keyPoints[${pointIndex}]`;
-      for (const id of new Set(point.sourceIds)) {
-        referenced.add(id);
-        if (!sourcesById.has(id)) errors.push(`${pointPath} 引用的 ${id} 不在 sources 里`);
-        if (!cardSources.has(id)) errors.push(`${pointPath} 引用的 ${id} 不在该卡片的 sourceIds 里`);
-      }
-    });
+    for (const id of ids) {
+      referenced.add(id);
+      if (!sourcesById.has(id)) errors.push(`cards[${cardIndex}].body 引用的 ${id} 不在 sources 里`);
+    }
+    if (card.attribution !== "confirmed" && card.boundary === undefined) {
+      errors.push(`cards[${cardIndex}] 的 attribution 为 ${card.attribution},缺少 boundary`);
+    }
   });
 
   report.sources.forEach((source, index) => {
@@ -204,39 +241,26 @@ function semanticErrors(report: ReportInput, ctx: ValidateContext): string[] {
   checkCount("summary", report.summary, CHAR_LIMIT.summary, errors, 1);
   report.cards.forEach((card, cardIndex) => {
     checkCount(`cards[${cardIndex}].title`, card.title, CHAR_LIMIT.title, errors, 1);
-    if (card.highlight !== undefined) {
-      checkCount(
-        `cards[${cardIndex}].highlight.value`,
-        card.highlight.value,
-        CHAR_LIMIT.highlightValue,
-        errors,
-      );
-      checkCount(
-        `cards[${cardIndex}].highlight.label`,
-        card.highlight.label,
-        CHAR_LIMIT.highlightLabel,
-        errors,
-      );
-      if (card.highlight.compareTo !== undefined) {
-        checkCount(
-          `cards[${cardIndex}].highlight.compareTo`,
-          card.highlight.compareTo,
-          CHAR_LIMIT.highlightCompareTo,
-          errors,
-        );
-      }
+    const plainCount = countChars(bodyWithoutSourceMarkers(card.body));
+    const limit = BODY_LIMIT[card.tier];
+    if (plainCount < limit.min) {
+      errors.push(`cards[${cardIndex}].body 去掉来源标记后 ${plainCount} 字,${limit.label}下限 ${limit.min}`);
     }
-    checkCount(`cards[${cardIndex}].relevance`, card.relevance, CHAR_LIMIT.relevance, errors, 1);
-    card.keyPoints.forEach((point, pointIndex) => {
-      checkCount(
-        `cards[${cardIndex}].keyPoints[${pointIndex}].text`,
-        point.text,
-        CHAR_LIMIT.keyPoint,
-        errors,
-        1,
-      );
-    });
+    if (plainCount > limit.max) {
+      errors.push(`cards[${cardIndex}].body 去掉来源标记后 ${plainCount} 字,${limit.label}上限 ${limit.max}`);
+    }
+    if (card.boundary !== undefined) {
+      checkCount(`cards[${cardIndex}].boundary`, card.boundary, CHAR_LIMIT.boundary, errors);
+    }
+    if (card.forYou !== undefined) {
+      checkCount(`cards[${cardIndex}].forYou`, card.forYou, CHAR_LIMIT.forYou, errors);
+    }
+    if (card.next !== undefined) {
+      checkCount(`cards[${cardIndex}].next`, card.next, CHAR_LIMIT.next, errors);
+    }
   });
+  errors.push(...openingErrors(report.cards));
+  errors.push(...leadErrors(report));
 
   const expectedId = `${report.date}-${report.domain}`;
   if (report.id !== expectedId) errors.push(`id 应为 ${expectedId},实际是 ${report.id}`);
@@ -246,19 +270,28 @@ function semanticErrors(report: ReportInput, ctx: ValidateContext): string[] {
 function withConfidence(report: ReportInput): Report {
   const sourcesById = new Map(report.sources.map((source) => [source.id, source]));
   return {
-    ...report,
+    id: report.id,
+    version: 2,
+    date: report.date,
+    domain: report.domain,
+    status: report.status,
+    summary: report.summary,
     cards: report.cards.map((card) => {
       const next: Card = {
         id: card.id,
+        tier: card.tier,
         title: card.title,
-        keyPoints: card.keyPoints,
-        relevance: card.relevance,
-        sourceIds: card.sourceIds,
-        confidence: confidenceFor(card.sourceIds, sourcesById),
+        body: card.body,
+        attribution: card.attribution,
+        confidence: confidenceFor(sourceIdsInBody(card.body), sourcesById),
       };
-      if (card.highlight !== undefined) next.highlight = card.highlight;
+      if (card.boundary !== undefined) next.boundary = card.boundary;
+      if (card.forYou !== undefined) next.forYou = card.forYou;
+      if (card.next !== undefined) next.next = card.next;
       return next;
     }),
+    sources: report.sources,
+    meta: report.meta,
   };
 }
 

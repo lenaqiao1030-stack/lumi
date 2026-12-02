@@ -18,27 +18,5 @@
         }
       }
     }
-  },
-  "allOf": [
-    {
-      "if": {
-        "properties": { "status": { "const": "fix" } },
-        "required": ["status"]
-      },
-      "then": {
-        "required": ["developer_prompt"],
-        "properties": { "developer_prompt": { "type": "string", "minLength": 1 } }
-      }
-    },
-    {
-      "if": {
-        "properties": { "status": { "const": "human" } },
-        "required": ["status"]
-      },
-      "then": {
-        "required": ["human_question"],
-        "properties": { "human_question": { "type": "string", "minLength": 1 } }
-      }
-    }
-  ]
+  }
 }

@@ -352,6 +352,7 @@ describe("pnpm lumi daily", () => {
     const first = model.requests[0];
     expect(first?.system).toBe(`${RESEARCHER_SYSTEM_PROMPT}\n${formatTodayLine(DAY)}`);
     expect(first?.system).toContain("只找料、不写稿");
+    expect(first?.system).toContain("5 到 8");
     expect(first?.system).toContain("2 到 3 次搜索");
     expect(first?.system).toContain("至少读 2 个不同网站");
     expect(first?.system).toContain("优先读原始报道和官方发布");
@@ -672,6 +673,12 @@ describe("pnpm lumi daily", () => {
     expect(result.stdoutText).toContain("💡 面试可引用");
     expect(result.stdoutText).toContain("→ 等官方确认");
     expect(result.stdoutText).toContain(`[s1] 示例报 ${URL_A}`);
+    const briefSection = result.stdoutText.slice(result.stdoutText.indexOf("【短讯】"));
+    expect(briefSection.startsWith("【短讯】短讯一条")).toBe(true);
+    expect(briefSection).toContain(`[s1] 示例报 ${URL_A}`);
+    expect(briefSection).not.toContain("⚠");
+    expect(briefSection).not.toContain("💡");
+    expect(briefSection).not.toContain("→");
   });
 
   it("AC-10: 保存到磁盘的报告 version 为 2", async () => {

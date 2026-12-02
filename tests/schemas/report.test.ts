@@ -172,15 +172,14 @@ describe("report schema", () => {
     }
     report.sources.push({ id: "s2", url: "https://blocked.example/no", title: "乙报道" });
     const errors = errorsOf(report);
-    expect(errors).toEqual(
-      expect.arrayContaining([
-        "cards[0].body 引用的 s9 不在 sources 里",
-        "sources[1] 未被任何卡片引用",
-        "sources[1].url 不是本次搜到或读到的网址",
-        "summary 有 61 字,上限 60",
-        "cards[0].title 有 31 字,上限 30",
-      ]),
-    );
+    expect(errors).toEqual([
+      "cards[0].body 引用的 s9 不在 sources 里",
+      "sources[0] 未被任何卡片引用",
+      "sources[1] 未被任何卡片引用",
+      "sources[1].url 不是本次搜到或读到的网址",
+      "summary 有 61 字,上限 60",
+      "cards[0].title 有 31 字,上限 30",
+    ]);
   });
 
   it("AC-7: 结构错误转成中文错误信息,非对象也不抛异常", () => {

@@ -58,10 +58,18 @@ export function stats(overrides: Record<string, number> = {}) {
   };
 }
 
-/** 正文去掉 [sN] 来源标记后的计数字符串。 */
-export function bodyText(charCount: number, sourceIds: readonly string[] = ["s1"]): string {
+/**
+ * 正文去掉 [sN] 后恰好 charCount 个字。
+ * opening 须是逐字计数的中文,放在开头,其余用「字」补足,便于多张卡使用不同开头。
+ */
+export function bodyText(
+  charCount: number,
+  sourceIds: readonly string[] = ["s1"],
+  opening = "",
+): string {
   const refs = sourceIds.map((id) => `[${id}]`).join("");
-  return "字".repeat(charCount) + refs;
+  const pad = charCount - [...opening].length;
+  return `${opening}${"字".repeat(pad)}${refs}`;
 }
 
 export function leadCard(overrides: Partial<DraftCardV2> = {}): DraftCardV2 {
@@ -110,13 +118,13 @@ export function fullReportV2(): DraftReportV2 {
     summary: "今天有三件值得看的事",
     cards: [
       leadCard({
-        body: bodyText(200, ["s1", "s2"]),
+        body: bodyText(200, ["s1", "s2"], "模型今天发布新版本"),
         confidence: "multi_source",
       }),
-      briefCard("c2", { body: bodyText(50, ["s3"]) }),
+      briefCard("c2", { body: bodyText(50, ["s3"], "开源协议刚刚更新") }),
       briefCard("c3", {
         title: "两家公司同时发布",
-        body: bodyText(45, ["s4", "s5"]),
+        body: bodyText(45, ["s4", "s5"], "两家公司同日推出"),
         confidence: "single_source",
       }),
     ],

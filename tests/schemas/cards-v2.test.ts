@@ -25,7 +25,7 @@ describe("report schema v2", () => {
     if (!result.ok) return;
     expect(result.report.version).toBe(2);
     expect(result.report.cards.map((card) => card.confidence)).toEqual([
-      "multi_source",
+      "single_source",
       "single_source",
       "multi_source",
     ]);
@@ -112,28 +112,28 @@ describe("report schema v2", () => {
   it("AC-3: 短讯 body 去掉标记后低于下限或高于上限时报错,边界通过", () => {
     const report = baseReportV2();
     report.cards = [
-      leadCard(),
-      briefCard("c2"),
+      leadCard({ body: bodyText(150, ["s1"], "头条先讲这件事") }),
+      briefCard("c2", { body: bodyText(40, ["s1"], "短讯另起一个头") }),
     ];
 
     const under = structuredClone(report);
-    under.cards[1] = briefCard("c2", { body: bodyText(39, ["s1"]) });
+    under.cards[1] = briefCard("c2", { body: bodyText(39, ["s1"], "短讯另起一个头") });
     expect(errorsOf(under, new Set([SAME_HOST_A]))).toContain(
       "cards[1].body 去掉来源标记后 39 字,短讯下限 40",
     );
 
     const over = structuredClone(report);
-    over.cards[1] = briefCard("c2", { body: bodyText(121, ["s1"]) });
+    over.cards[1] = briefCard("c2", { body: bodyText(121, ["s1"], "短讯另起一个头") });
     expect(errorsOf(over, new Set([SAME_HOST_A]))).toContain(
       "cards[1].body 去掉来源标记后 121 字,短讯上限 120",
     );
 
     const exactLow = structuredClone(report);
-    exactLow.cards[1] = briefCard("c2", { body: bodyText(40, ["s1"]) });
+    exactLow.cards[1] = briefCard("c2", { body: bodyText(40, ["s1"], "短讯另起一个头") });
     expect(validateReport(exactLow, { allowedUrls: new Set([SAME_HOST_A]) }).ok).toBe(true);
 
     const exactHigh = structuredClone(report);
-    exactHigh.cards[1] = briefCard("c2", { body: bodyText(120, ["s1"]) });
+    exactHigh.cards[1] = briefCard("c2", { body: bodyText(120, ["s1"], "短讯另起一个头") });
     expect(validateReport(exactHigh, { allowedUrls: new Set([SAME_HOST_A]) }).ok).toBe(true);
   });
 
@@ -163,13 +163,13 @@ describe("report schema v2", () => {
 
   it("AC-5: 两张卡 body 前 6 字相同时报错", () => {
     const report = baseReportV2();
-    const prefix = "今天头条";
+    const prefix = "今天头条大事";
     report.cards = [
-      leadCard({ body: `${prefix}${"字".repeat(142)}[s1]` }),
-      briefCard("c2", { body: `${prefix}短讯${"字".repeat(34)}[s1]` }),
+      leadCard({ body: `${prefix}${"字".repeat(144)}[s1]` }),
+      briefCard("c2", { body: `${prefix}${"字".repeat(34)}[s1]` }),
     ];
     expect(errorsOf(report)).toEqual(
-      expect.arrayContaining(["cards[1].body 与 cards[0].body 开头相同「今天头条」"]),
+      expect.arrayContaining(["cards[1].body 与 cards[0].body 开头相同「今天头条大事」"]),
     );
   });
 
@@ -184,7 +184,10 @@ describe("report schema v2", () => {
 
   it("AC-5: forYou 都省略时通过", () => {
     const report = baseReportV2();
-    report.cards = [leadCard(), briefCard("c2", { body: bodyText(40, ["s1"]) })];
+    report.cards = [
+      leadCard({ body: bodyText(150, ["s1"], "头条先讲这件事") }),
+      briefCard("c2", { body: bodyText(40, ["s1"], "短讯另起一个头") }),
+    ];
     expect(validateReport(report, { allowedUrls: new Set([SAME_HOST_A]) }).ok).toBe(true);
   });
 
@@ -210,7 +213,10 @@ describe("report schema v2", () => {
   it("AC-6: degraded 报告可以没有 lead", () => {
     const report = baseReportV2();
     report.status = "degraded";
-    report.cards = [briefCard("c2"), briefCard("c3", { id: "c3", body: bodyText(41, ["s1"]) })];
+    report.cards = [
+      briefCard("c2", { body: bodyText(40, ["s1"], "短讯先说一件事") }),
+      briefCard("c3", { id: "c3", body: bodyText(41, ["s1"], "另一条短讯开头") }),
+    ];
     const result = validateReport(report, { allowedUrls: new Set([SAME_HOST_A]) });
     expect(result.ok).toBe(true);
   });

@@ -55,6 +55,6 @@ export class FailingModelClient implements ModelClient {
       messages: request.messages.map((message) => structuredClone(message)),
       tools: [...request.tools],
     });
-    throw new ModelHttpError(502, this.message, "Bearer sk-secret-should-not-leak");
+    throw new ModelHttpError(this.message, 502, "Bearer sk-secret-should-not-leak");
   }
 }

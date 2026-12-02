@@ -3,6 +3,7 @@ import {
   type EventSink,
   type Limits,
   type ModelClient,
+  type RunStatus,
 } from "../agent/index.js";
 import type { Material } from "../daily/materials.js";
 import {
@@ -66,6 +67,14 @@ export interface ResearchResult {
   materials: Material[];
   searches: number;
   fetches: number;
+  status: RunStatus;
+  error?: string;
+}
+
+function errorText(error: unknown): string {
+  if (error instanceof Error && error.message.length > 0) return error.message;
+  if (typeof error === "string" && error.length > 0) return error;
+  return "未知错误";
 }
 
 export async function researchDaily(input: ResearchInput): Promise<ResearchResult> {
@@ -84,7 +93,7 @@ export async function researchDaily(input: ResearchInput): Promise<ResearchResul
   const date = localDateString(now);
 
   try {
-    await runAgent({
+    const outcome = await runAgent({
       model: input.model,
       system: `${RESEARCHER_SYSTEM_PROMPT}\n${formatTodayLine(now)}`,
       tools: [
@@ -110,9 +119,10 @@ export async function researchDaily(input: ResearchInput): Promise<ResearchResul
       signal: input.signal,
       sink: input.sink,
     });
-  } catch {
-    // 研究员中途抛错时不冒泡,调用方用已经收集到的材料继续写作。
+    const result: ResearchResult = { materials: found, searches, fetches, status: outcome.status };
+    if (outcome.error !== undefined && outcome.error.length > 0) result.error = outcome.error;
+    return result;
+  } catch (error) {
+    return { materials: found, searches, fetches, status: "error", error: errorText(error) };
   }
-
-  return { materials: found, searches, fetches };
 }

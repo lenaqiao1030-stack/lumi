@@ -70,6 +70,7 @@ interface RunOptions {
   profiles?: Record<string, string | null>;
   now?: () => Date;
   fetchImpl?: typeof fetch;
+  signal?: AbortSignal;
 }
 
 async function runDaily(options: RunOptions = {}) {
@@ -104,7 +105,7 @@ async function runDaily(options: RunOptions = {}) {
     },
     fetchImpl,
     resolveHost: async () => ["1.1.1.1"],
-    signal: new AbortController().signal,
+    signal: options.signal ?? new AbortController().signal,
     now: options.now ?? (() => DAY),
     model: options.model ?? new FakeModelClient([textResponse("研究员的文字不打印")]),
     searchProvider,
@@ -256,6 +257,38 @@ describe("pnpm lumi daily", () => {
     expect(allowed.ok).toBe(true);
   });
 
+  it("AC-2: 未收集的网址不能通过写作,只读到的网页可以", async () => {
+    const fetchedOnly = "https://only-fetch.example/p";
+    const outsider = "https://evil.example/not-collected";
+    const model = new FakeModelClient([
+      searchTool("s1", "AI"),
+      fetchTool("f1", fetchedOnly),
+      textResponse("找完了"),
+      textResponse(writerJson({ sources: [{ id: "s1", url: outsider, title: "外来报道" }] })),
+      textResponse(writerJson({ sources: [{ id: "s1", url: fetchedOnly, title: "只读到的原文" }] })),
+    ]);
+    const result = await runDaily({
+      model,
+      hits: [{ title: "甲报道", url: URL_A, snippet: "摘要甲" }],
+    });
+    const writers = model.requests.filter((request) => request.system === WRITER_SYSTEM_PROMPT);
+    expect(writers).toHaveLength(2);
+    const first = writers[0]?.messages[0];
+    expect(first?.role).toBe("user");
+    if (first?.role === "user") {
+      expect(first.content).toContain(`url="${URL_A}"`);
+      expect(first.content).toContain(`url="${fetchedOnly}"`);
+      expect(first.content).not.toContain(outsider);
+    }
+    const retry = writers[1]?.messages.map((message) => message.content).join("\n") ?? "";
+    expect(retry).toContain(outsider);
+    expect(retry).toContain("不是本次搜到或读到的网址");
+    const report = savedReport(result.files);
+    expect(report.status).toBe("complete");
+    expect(report.sources.map((source) => source.url)).toEqual([fetchedOnly]);
+    expect(result.code).toBe(0);
+  });
+
   it("AC-3: 研究员使用 RESEARCHER_SYSTEM_PROMPT、日期行和指定输入", async () => {
     const model = new FakeModelClient([
       searchTool("s1", "AI"),
@@ -349,23 +382,31 @@ describe("pnpm lumi daily", () => {
     expect(content).not.toContain("reader_profile");
   });
 
-  it("AC-4: 个人说明不出现在记录文件里", async () => {
+  it("AC-4: 个人说明不出现在记录文件和终端,即使模型把它写进 relevance", async () => {
+    const profile = `读者标记"${PROFILE_MARKER}"`;
     const model = new FakeModelClient([
-      searchTool("s1", "AI"),
+      searchTool("s1", profile),
       textResponse("找完了"),
-      textResponse(writerJson({ sources: [{ id: "s1", url: URL_A, title: "新闻报道" }] })),
+      textResponse(
+        writerJson({
+          relevance: profile,
+          sources: [{ id: "s1", url: URL_A, title: "新闻报道" }],
+        }),
+      ),
     ]);
     const result = await runDaily({
       model,
-      profiles: { "profile.md": `请记住${PROFILE_MARKER}` },
+      profiles: { "profile.md": profile },
     });
     const writerMessage = writerRequest(model)?.messages[0];
     expect(writerMessage?.role).toBe("user");
     if (writerMessage?.role === "user") expect(writerMessage.content).toContain(PROFILE_MARKER);
+    expect(savedReport(result.files).cards[0]?.relevance).toBe(profile);
     expect(result.traceText).not.toContain(PROFILE_MARKER);
+    expect(result.stdoutText).toContain("与你相关:");
     expect(result.stdoutText).not.toContain(PROFILE_MARKER);
     expect(result.stderrText).not.toContain(PROFILE_MARKER);
-    expect([...result.files.values()].join("")).not.toContain(PROFILE_MARKER);
+    expect(result.traceText).not.toContain(LLM_KEY);
   });
 
   it("AC-5: complete 与 degraded 退出码 0,failed 退出码 1", async () => {
@@ -399,6 +440,42 @@ describe("pnpm lumi daily", () => {
     expect(savedReport(failed.files).status).toBe("failed");
     expect(failed.stdoutText).toContain("没有材料");
     expect(validateReport(savedReport(failed.files), { allowedUrls: new Set() }).ok).toBe(true);
+  });
+
+  it("AC-5: 研究过程出错时用已有材料写成 degraded,中止时为 failed", async () => {
+    const broken = await runDaily({
+      model: new FakeModelClient([
+        searchTool("s1", "AI"),
+        () => {
+          throw new Error("研究模型不可用");
+        },
+        textResponse(writerJson({ sources: [...SOURCE_A] })),
+      ]),
+    });
+    expect(broken.code).toBe(0);
+    const report = savedReport(broken.files);
+    expect(report.status).toBe("degraded");
+    expect(report.cards).toHaveLength(1);
+    expect(report.meta.degradations).toContain("研究过程出错,已用已有材料继续");
+    expect(report.meta.degradations).toContain("研究模型不可用");
+    expect(broken.stdoutText).toContain("研究过程出错,已用已有材料继续");
+    expect(validateReport(report, { allowedUrls: new Set([URL_A]) }).ok).toBe(true);
+
+    const controller = new AbortController();
+    const aborted = await runDaily({
+      signal: controller.signal,
+      model: new FakeModelClient([
+        searchTool("s1", "AI"),
+        () => {
+          controller.abort();
+          throw new Error("已取消");
+        },
+      ]),
+    });
+    expect(aborted.code).toBe(1);
+    expect(savedReport(aborted.files).status).toBe("failed");
+    expect(aborted.stdoutText).toContain("已中止");
+    expect(aborted.stdoutText).not.toContain("研究过程出错,已用已有材料继续");
   });
 
   it("AC-5: daily 后多带参数、缺少环境变量或上限非法时退出码 2", async () => {

@@ -1,13 +1,19 @@
-import { createJsonlSink, type EventSink, type Limits, type ModelClient } from "../agent/index.js";
+import {
+  createJsonlSink,
+  type EventSink,
+  type Limits,
+  type ModelClient,
+} from "../agent/index.js";
 import { prepareMaterials, writeReport } from "../daily/index.js";
 import type { Report, Source } from "../schemas/index.js";
 import type { SearchProvider } from "../tools/index.js";
 import { formatEventLine } from "./output.js";
-import { localDateString, researchDaily } from "./research.js";
+import { localDateString, researchDaily, type ResearchResult } from "./research.js";
 import type { CliDeps } from "./run.js";
 
 const PROFILE_CHARS = 1000;
 const DEFAULT_PROFILE_PATH = "profile.md";
+const RESEARCH_ERROR_NOTE = "研究过程出错,已用已有材料继续";
 
 function redact(text: string, needles: readonly string[]): string {
   let out = text;
@@ -37,17 +43,39 @@ function loadProfile(deps: CliDeps): string | undefined {
   return firstChars(text, PROFILE_CHARS);
 }
 
+function pushHidden(needles: string[], value: string): void {
+  if (value.length === 0) return;
+  let current = value;
+  for (let level = 0; level < 3; level += 1) {
+    if (!needles.includes(current)) needles.push(current);
+    const encoded = JSON.stringify(current).slice(1, -1);
+    if (encoded === current) return;
+    current = encoded;
+  }
+}
+
 function hiddenNeedles(secrets: readonly string[], profile: string | undefined): string[] {
   const needles: string[] = [];
   if (profile !== undefined) {
     const trimmed = profile.trim();
     if (trimmed.length > 0) {
-      needles.push(profile);
-      if (trimmed !== profile) needles.push(trimmed);
+      pushHidden(needles, profile);
+      if (trimmed !== profile) pushHidden(needles, trimmed);
     }
   }
-  needles.push(...secrets);
+  for (const secret of secrets) pushHidden(needles, secret);
   return needles;
+}
+
+function noteResearchError(report: Report, research: ResearchResult, needles: readonly string[]): void {
+  if (research.status !== "error") return;
+  const notes = [RESEARCH_ERROR_NOTE];
+  if (research.error !== undefined) notes.push(research.error);
+  for (const note of notes) {
+    const clean = redact(note, needles);
+    if (clean.length > 0 && !report.meta.degradations.includes(clean)) report.meta.degradations.push(clean);
+  }
+  if (report.status === "complete") report.status = "degraded";
 }
 
 function sourceName(source: Source): string {
@@ -157,6 +185,7 @@ export async function runDaily(input: {
       durationMs: 0,
     },
   });
+  noteResearchError(written.report, research, needles);
   written.report.meta.stats.durationMs = Math.max(0, deps.now().getTime() - startedAt.getTime());
   deps.stderr(`${redact(`写作:共 ${written.attempts} 次`, needles)}\n`);
 

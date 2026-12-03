@@ -1,6 +1,6 @@
 import { z } from "zod";
 
-const idSchema = z.string().min(1).max(20);
+export const idSchema = z.string().min(1).max(20);
 
 function isRealDate(value: string): boolean {
   const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
@@ -12,7 +12,7 @@ function isRealDate(value: string): boolean {
   return date.getUTCFullYear() === year && date.getUTCMonth() === month - 1 && date.getUTCDate() === day;
 }
 
-const dateSchema = z.string().refine(isRealDate, "必须是合法的 YYYY-MM-DD");
+export const dateSchema = z.string().refine(isRealDate, "必须是合法的 YYYY-MM-DD");
 
 function isHttpUrl(value: string): boolean {
   try {
@@ -34,8 +34,10 @@ export const sourceSchema = z.strictObject({
 
 const confidenceSchema = z.enum(["single_source", "multi_source"]);
 
+export const taskKindSchema = z.enum(["remind", "digest", "track", "research", "todo"]);
+
 const suggestedTaskSchema = z.strictObject({
-  kind: z.enum(["remind", "digest", "track", "research", "todo"]),
+  kind: taskKindSchema,
   label: z.string(),
 });
 

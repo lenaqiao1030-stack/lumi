@@ -6,6 +6,7 @@ import {
   type RunStatus,
 } from "../agent/index.js";
 import type { Material } from "../daily/materials.js";
+import { localDate } from "../pa/clock.js";
 import {
   createWebFetchTool,
   createWebSearchTool,
@@ -27,10 +28,7 @@ function weekdayLabel(date: Date): string {
 }
 
 export function localDateString(now: Date): string {
-  const year = String(now.getFullYear());
-  const month = String(now.getMonth() + 1).padStart(2, "0");
-  const day = String(now.getDate()).padStart(2, "0");
-  return `${year}-${month}-${day}`;
+  return localDate(now);
 }
 
 export function formatTodayLine(now: Date): string {

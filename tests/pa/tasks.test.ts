@@ -11,7 +11,7 @@ import {
   rejectTask,
   type ProposeTaskInput,
 } from "../../src/pa/index.js";
-import type { Task } from "../../src/schemas/index.js";
+import { taskSchema, type Task } from "../../src/schemas/index.js";
 
 const NOW = new Date(2026, 11, 10, 8, 0, 0);
 
@@ -152,6 +152,16 @@ describe("tasks", () => {
     expect(concluded.nextCheckAt).toBeNull();
     expect(concluded.checksLeft).toBe(3);
     expect(concluded.status).toBe("active");
+
+    const again = recordCheck(task, "progress", NOW);
+    expect(again.checksLeft).toBe(0);
+    expect(again.nextCheckAt).toBeNull();
+    expect(again.status).toBe("active");
+    expect(taskSchema.safeParse(again).success).toBe(true);
+    const concludedAgain = recordCheck(task, "concluded", NOW);
+    expect(concludedAgain.checksLeft).toBe(0);
+    expect(concludedAgain.nextCheckAt).toBeNull();
+    expect(taskSchema.safeParse(concludedAgain).success).toBe(true);
   });
 
   it("AC-9: proposed 超过 7×24 小时才过期,active 不受影响", () => {

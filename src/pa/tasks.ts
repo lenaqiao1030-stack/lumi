@@ -100,6 +100,9 @@ export function expireIfStale(task: Task, now: Date): Task {
 
 export function recordCheck(task: Task, outcome: CheckOutcome, now: Date): Task {
   assertStatus(task, "active", "recordCheck");
+  if (task.checksLeft <= 0) {
+    return { ...task, checksLeft: 0, nextCheckAt: null };
+  }
   const checksLeft = task.checksLeft - 1;
   const finished = outcome === "concluded" || checksLeft === 0;
   return {

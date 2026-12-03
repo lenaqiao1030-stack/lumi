@@ -56,6 +56,14 @@ describe("inbox", () => {
     expect(third.created).toBe(false);
     expect(third.event.id).toBe(again.event.id);
 
+    const otherUser = enqueue(first.file, { ...textInput("k1"), userId: "u2" }, LATER, () => 0);
+    expect(otherUser.created).toBe(true);
+    expect(otherUser.file.items).toHaveLength(2);
+    expect(otherUser.event).not.toBe(first.event);
+    expect(otherUser.event.userId).toBe("u2");
+    expect(otherUser.file.items[0]).toBe(first.event);
+    expect(otherUser.event.payload).toEqual({ text: "记得买牛奶" });
+
     const withoutKey = enqueue(emptyFile(), { userId: "u1", type: "generate_briefing", payload: {} }, NOW, () => 0);
     const another = enqueue(withoutKey.file, { userId: "u1", type: "generate_briefing", payload: {} }, LATER, () => 0);
     expect(another.created).toBe(true);

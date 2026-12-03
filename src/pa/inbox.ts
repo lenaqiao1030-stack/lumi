@@ -51,7 +51,9 @@ export function enqueue(
   }
   const event = parsed.data;
   if (event.dedupeKey !== null) {
-    const existing = file.items.find((item) => item.dedupeKey === event.dedupeKey && item.status !== "failed");
+    const existing = file.items.find(
+      (item) => item.userId === event.userId && item.dedupeKey === event.dedupeKey && item.status !== "failed",
+    );
     if (existing !== undefined) {
       return { file, event: existing, created: false };
     }

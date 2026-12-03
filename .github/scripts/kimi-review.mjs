@@ -13,7 +13,12 @@ import {
   normalizeSha,
   parseKimiBlockers,
 } from './auto-loop/kimi.ts';
-import { filterKimiReviewDiff, formatKimiExcludedFiles, truncateKimiReviewDiff } from './kimi-review-diff.mjs';
+import {
+  filterKimiReviewDiff,
+  formatKimiExcludedComment,
+  formatKimiExcludedFiles,
+  truncateKimiReviewDiff,
+} from './kimi-review-diff.mjs';
 
 // 显式取用全局能力,使脚本在没有声明 Node 全局变量的 ESLint 配置下也能通过 no-undef
 const { fetch, AbortSignal, TextDecoder } = globalThis;
@@ -246,9 +251,7 @@ async function main() {
     `模型:${KIMI_MODEL}`,
     diff.truncated ? 'diff 过长,已截断,审查可能不完整' : null,
     specSource === 'head' ? 'spec 来自 PR 自身,未经冻结' : null,
-    filtered.excludedLarge.length || filtered.excludedTests.length
-      ? `被排除文件:${[...filtered.excludedLarge, ...filtered.excludedTests].join('、')}`
-      : null,
+    formatKimiExcludedComment(filtered.excludedLarge, filtered.excludedTests),
     problems.length ? `材料不完整:${problems.join(';')}` : null,
   ].filter(Boolean);
   const blockers = parseKimiBlockers(review);

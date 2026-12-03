@@ -23,6 +23,7 @@ import {
 import { z } from "zod";
 import { userIdSchema } from "../schemas/index.js";
 import { runDaily } from "./daily.js";
+import { runEval } from "./eval.js";
 import { formatEventLine, statusReason } from "./output.js";
 import { formatTodayLine } from "./research.js";
 
@@ -158,6 +159,9 @@ const USAGE = [
   "pnpm lumi daily",
   "  研究今天的 AI 领域材料,写成日报,保存到 reports 目录并在终端打印。",
   "",
+  "pnpm lumi eval",
+  "  用固定材料跑写作评测并打分,结果写入 evals/results。",
+  "",
   "pnpm lumi --help",
   "  显示本说明。",
   "",
@@ -203,6 +207,7 @@ type ParsedArgs =
   | { kind: "help" }
   | { kind: "question"; question: string }
   | { kind: "daily" }
+  | { kind: "eval" }
   | { kind: "invalid" };
 
 function charLength(text: string): number {
@@ -212,6 +217,7 @@ function charLength(text: string): number {
 function parseArgs(argv: readonly string[]): ParsedArgs {
   if (argv.length === 1 && argv[0] === "--help") return { kind: "help" };
   if (argv[0] === "daily") return argv.length === 1 ? { kind: "daily" } : { kind: "invalid" };
+  if (argv[0] === "eval") return argv.length === 1 ? { kind: "eval" } : { kind: "invalid" };
   if (argv.length !== 1) return { kind: "invalid" };
   const raw = argv[0];
   if (raw === undefined) return { kind: "invalid" };
@@ -390,6 +396,21 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       limits: resolvedLimits.limits,
       secrets,
       userId: resolvedUser.userId,
+    });
+  }
+
+  if (parsed.kind === "eval") {
+    const resolvedUser = readUserId(deps.env);
+    if (!resolvedUser.ok) {
+      deps.stderr(`${resolvedUser.message}\n`);
+      return 2;
+    }
+    return runEval({
+      deps,
+      model,
+      secrets,
+      userId: resolvedUser.userId,
+      modelName: config.LUMI_LLM_MODEL,
     });
   }
 

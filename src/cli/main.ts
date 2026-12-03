@@ -1,5 +1,5 @@
 import { lookup } from "node:dns/promises";
-import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { runCli } from "./run.js";
 
@@ -36,6 +36,15 @@ function writeFile(path: string, content: string): void {
   writeFileSync(path, content);
 }
 
+function listFiles(dir: string): string[] {
+  try {
+    return readdirSync(dir);
+  } catch (error) {
+    if (isEnoent(error)) return [];
+    throw error;
+  }
+}
+
 const code = await runCli(process.argv.slice(2), {
   env: process.env,
   stdout: (text) => {
@@ -54,6 +63,7 @@ const code = await runCli(process.argv.slice(2), {
   now: () => new Date(),
   readFile,
   writeFile,
+  listFiles,
 });
 
 process.exitCode = code;

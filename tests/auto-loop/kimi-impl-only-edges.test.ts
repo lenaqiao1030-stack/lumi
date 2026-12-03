@@ -53,6 +53,61 @@ describe("AUTO-04 diff 过滤边界", () => {
     expect(filtered.excludedLarge).toEqual([]);
   });
 
+  function hunk(header: string): string {
+    return `${header}\n@@ -0,0 +1 @@\n+x\n`;
+  }
+
+  it("AC-1: 带引号或含空格的 tests/ 路径不送审,并按解码后的路径列入排除", () => {
+    const raw = [
+      hunk("diff --git a/src/feature.ts b/src/feature.ts"),
+      hunk('diff --git "a/tests/foo bar.test.ts" "b/tests/foo bar.test.ts"'),
+      hunk('diff --git "a/tests/a\\"b.test.ts" "b/tests/a\\"b.test.ts"'),
+      hunk('diff --git "a/tests/\\346\\265\\213\\350\\257\\225.test.ts" "b/tests/\\346\\265\\213\\350\\257\\225.test.ts"'),
+      hunk("diff --git a/tests/plain space.test.ts b/tests/plain space.test.ts"),
+    ].join("");
+
+    const filtered = filterKimiReviewDiff(raw);
+
+    expect(listDiffPaths(filtered.text)).toEqual(["src/feature.ts"]);
+    expect(filtered.text).not.toContain("tests/");
+    expect(filtered.excludedTests).toEqual([
+      "tests/foo bar.test.ts",
+      'tests/a"b.test.ts',
+      "tests/测试.test.ts",
+      "tests/plain space.test.ts",
+    ]);
+    const note = formatKimiExcludedFiles(filtered.excludedLarge, filtered.excludedTests);
+    expect(note).toContain("tests/foo bar.test.ts");
+    expect(note).toContain('tests/a"b.test.ts');
+    expect(note).toContain("tests/测试.test.ts");
+    expect(note).toContain("tests/plain space.test.ts");
+    expect(note).toMatch(/测试文件未送审,由 CI 与 Claude 裁决核对/);
+  });
+
+  it("AC-2: 只有带引号的 tests/ 文件时送审内容与过滤前相同", () => {
+    const raw = hunk('diff --git "a/tests/only file.test.ts" "b/tests/only file.test.ts"');
+    const filtered = filterKimiReviewDiff(raw);
+
+    expect(filtered.text).toBe(raw);
+    expect(filtered.excludedTests).toEqual([]);
+    expect(filtered.excludedLarge).toEqual([]);
+    expect(formatKimiExcludedFiles(filtered.excludedLarge, filtered.excludedTests)).toBe("无");
+  });
+
+  it("AC-3: 带引号或含空格、但不是 tests/ 前缀的路径仍保留", () => {
+    const raw = [
+      hunk("diff --git a/src/my tests.ts b/src/my tests.ts"),
+      hunk('diff --git "a/docs/tests.md" "b/docs/tests.md"'),
+      hunk('diff --git "a/src/\\346\\265\\213\\350\\257\\225.ts" "b/src/\\346\\265\\213\\350\\257\\225.ts"'),
+    ].join("");
+
+    const filtered = filterKimiReviewDiff(raw);
+
+    expect(filtered.text).toBe(raw);
+    expect(filtered.excludedTests).toEqual([]);
+    expect(filtered.excludedLarge).toEqual([]);
+  });
+
   it("AC-1: 过滤后不超过 120_000 字符时不截断", () => {
     const raw = joinDiff(diffHunk("src/small.ts", ["export const x = 1;"]));
     const filtered = filterKimiReviewDiff(raw);

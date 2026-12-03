@@ -23,6 +23,9 @@ import { checkoutPull } from "./checkout.ts";
 import { claudeArgs, claudeChildEnv, classifyClaudeRun, CLAUDE_TIMEOUT_MS } from "./claude-cli.ts";
 import { planKimiFailure } from "./kimi-plan.ts";
 import {
+  CURSOR_BUSY_REASON,
+  CURSOR_QUOTA_REASON,
+  CURSOR_TRANSIENT_REASON,
   cursorFailure,
   decodeState,
   needsHumanComment,
@@ -51,6 +54,22 @@ export const REQUEST_TIMEOUT_MS = 30_000;
 export const MERGEABLE_WAIT_MS = 3_000;
 /** 第一次读取,加上最多 3 次重读。 */
 export const MERGEABLE_READ_LIMIT = 4;
+/** 正忙时每次查询或直接重试 POST 之前的等待。从第一次 409 起最多 10 次。 */
+const BUSY_WAIT_MS = 60_000;
+const BUSY_POLL_LIMIT = 10;
+/** 一次 deliver 里 busy 与 transient 的等待加在一起不超过 10 分钟。 */
+const FOLLOWUP_WAIT_BUDGET_MS = BUSY_POLL_LIMIT * BUSY_WAIT_MS;
+/** 暂时失败:60 秒、120 秒各重试一次。 */
+const TRANSIENT_WAIT_MS = [60_000, 120_000] as const;
+const ACTIVE_RUN_STATUSES = new Set(["CREATING", "RUNNING", "WAITING_FOR_BACKGROUND_WORK"]);
+
+function isCursorRetryReason(reason: string): boolean {
+  return reason === CURSOR_BUSY_REASON || reason === CURSOR_TRANSIENT_REASON || reason === CURSOR_QUOTA_REASON;
+}
+
+function cursorFallbackMark(sha: string): string {
+  return `<!-- cursor-fallback sha=${sha} -->`;
+}
 
 const KIMI_MARK = /<!-- kimi-review sha=([0-9a-f]{40}) status=(ok|failed) blockers=(\d+|unknown) -->/;
 const VERDICT_MARK = /<!-- claude-verdict sha=([0-9a-f]{40}) round=(\d+) status=([a-z_]+) -->/;
@@ -60,7 +79,7 @@ const LABEL_META: Record<string, { color: string; description: string }> = {
   "ready-to-merge": { color: "0E8A16", description: "可以合并,等人工合并" },
   "auto-fixing": { color: "FBCA04", description: "已交回 Cursor 修改" },
   "needs-human": { color: "B60205", description: "需要人决定" },
-  "auto-loop-retry": { color: "D93F0B", description: "下一个整点重试" },
+  "auto-loop-retry": { color: "D93F0B", description: "等待后续裁决运行重试" },
 };
 
 const PASSING_FACTS: GateFacts = {
@@ -146,7 +165,7 @@ type KimiParsed = { status: "ok" | "failed"; blockers: number | "unknown"; body:
 type OwnerCommand = { kind: "continue"; note: string } | { kind: "recheck" } | null;
 
 export function eventFromEnv(env: AdjudicateEnv): AdjudicateEvent | null {
-  if (env.EVENT_NAME === "schedule") return { type: "schedule" };
+  if (env.EVENT_NAME === "schedule" || env.EVENT_NAME === "workflow_dispatch") return { type: "schedule" };
   if (env.EVENT_NAME === "workflow_run") {
     const sha = env.HEAD_SHA?.trim().toLowerCase() ?? "";
     if (!/^[0-9a-f]{40}$/.test(sha)) return null;
@@ -393,8 +412,7 @@ export async function runAdjudicate(io: AdjudicateIO): Promise<{ exitCode: numbe
     if (notes === "fail") return quietRetry(pull, "读取评论失败,已标记重试");
 
     const pending = state.pendingFollowup ?? null;
-    if (!recheck && pending?.sha === pull.sha) {
-      if (io.event.type !== "schedule") return "ok";
+    if (!recheck && pending?.sha === pull.sha && io.event.type !== "issue_comment") {
       return resend(pull, issue, specPath, pending.text);
     }
     const latest = latestVerdictStatus(notes, pull.sha);
@@ -576,7 +594,14 @@ export async function runAdjudicate(io: AdjudicateIO): Promise<{ exitCode: numbe
       });
       if ((await persist(issue, saved)) === "auth") return "auth";
       if ((await addLabel(pull.number, "auto-loop-retry", pull.labels)) === "auth") return "auth";
-      const noted = await commentOn(pull.number, `已收到 /继续。${shield(sent.reason)}`);
+      const announced = await announceCursorRetry(pull, state.spec, sent.reason);
+      if (announced === "auth") return "auth";
+      const noted = await commentOn(
+        pull.number,
+        announced
+          ? "已收到 /继续。修改意见仍未发出。"
+          : `已收到 /继续。${shield(sent.reason)}\n${cursorFallbackMark(pull.sha)}`,
+      );
       return noted === "auth" ? "auth" : "ok";
     }
     if (sent.kind === "human") {
@@ -614,8 +639,9 @@ export async function runAdjudicate(io: AdjudicateIO): Promise<{ exitCode: numbe
     if (sent.kind === "retry") {
       const saved = scrub({ ...state, pendingFollowup: { sha: pull.sha, text }, lastError: sent.reason, updatedAt: io.now() });
       if ((await persist(issue, saved)) === "auth") return "auth";
-      const labeled = await addLabel(pull.number, "auto-loop-retry", pull.labels);
-      return labeled === "auth" ? "auth" : "ok";
+      if ((await addLabel(pull.number, "auto-loop-retry", pull.labels)) === "auth") return "auth";
+      const announced = await announceCursorRetry(pull, state.spec, sent.reason, true);
+      return announced === "auth" ? "auth" : "ok";
     }
     if (sent.kind === "human") return markHuman(pull, issue, sent.reason);
     if (state.status === "needs_human") {
@@ -638,14 +664,20 @@ export async function runAdjudicate(io: AdjudicateIO): Promise<{ exitCode: numbe
     return finish(pull, issue, routed, facts, [], state.round, { round: state.round + 1 });
   }
 
-  async function deliver(text: string, state: LoopState): Promise<{ kind: "ok" } | { kind: "retry"; reason: string } | { kind: "human"; reason: string }> {
-    if (state.agentId === null || state.agentId === "") {
-      return { kind: "human", reason: "跟踪状态没有 Cursor 任务编号,无法回传修改意见" };
-    }
-    if (cursorKey === "") return { kind: "human", reason: "缺少 CURSOR_API_KEY,无法回传修改意见" };
+  async function postFollowup(
+    agentId: string,
+    text: string,
+  ): Promise<
+    | { kind: "ok" }
+    | { kind: "auth" }
+    | { kind: "quota" }
+    | { kind: "busy" }
+    | { kind: "transient" }
+    | { kind: "fatal"; httpStatus: number }
+  > {
     const result = await send(
       io.fetch,
-      `https://api.cursor.com/v1/agents/${encodeURIComponent(state.agentId)}/runs`,
+      `https://api.cursor.com/v1/agents/${encodeURIComponent(agentId)}/runs`,
       {
         method: "POST",
         headers: {
@@ -659,11 +691,114 @@ export async function runAdjudicate(io: AdjudicateIO): Promise<{ exitCode: numbe
     );
     if (!result.network && result.status >= 200 && result.status < 300) return { kind: "ok" };
     const failure = cursorFailure(result.network ? 0 : result.status, result.body);
-    if (failure.error === "auth") return { kind: "human", reason: "Cursor 密钥失效或方案不支持" };
-    if (failure.error === "quota") return { kind: "retry", reason: "Cursor 额度或限流,等待下一个整点重试" };
-    if (failure.error === "busy") return { kind: "retry", reason: "Cursor 任务正忙,修改意见已保存,下一个整点重发" };
-    if (failure.error === "transient") return { kind: "retry", reason: "Cursor 暂时失败,修改意见已保存,下一个整点重发" };
-    return { kind: "human", reason: `回传修改意见失败,HTTP ${failure.httpStatus}` };
+    if (failure.error === "auth") return { kind: "auth" };
+    if (failure.error === "quota") return { kind: "quota" };
+    if (failure.error === "busy") return { kind: "busy" };
+    if (failure.error === "transient") return { kind: "transient" };
+    return { kind: "fatal", httpStatus: failure.httpStatus };
+  }
+
+  /** 查询失败(网络或非 2xx)或状态仍在创建/运行中时返回 false。空闲返回 true。 */
+  async function followupRunIdle(agentId: string, runId: string): Promise<boolean> {
+    const result = await send(
+      io.fetch,
+      `https://api.cursor.com/v1/agents/${encodeURIComponent(agentId)}/runs/${encodeURIComponent(runId)}`,
+      {
+        method: "GET",
+        headers: {
+          Accept: "application/json",
+          Authorization: `Basic ${Buffer.from(`${cursorKey}:`).toString("base64")}`,
+        },
+        parseJson: true,
+      },
+    );
+    if (result.network || result.status < 200 || result.status >= 300) return false;
+    if (!isRecord(result.body) || typeof result.body.status !== "string" || result.body.status === "") return false;
+    return !ACTIVE_RUN_STATUSES.has(result.body.status);
+  }
+
+  /** 计入 10 分钟总预算。放不下完整这一次等待时不睡,返回 false。 */
+  async function sleepWithinBudget(ms: number, budget: { spentMs: number }): Promise<boolean> {
+    if (budget.spentMs + ms > FOLLOWUP_WAIT_BUDGET_MS) return false;
+    await sleep(ms);
+    budget.spentMs += ms;
+    return true;
+  }
+
+  /**
+   * 正忙之后的等待。有 runId 时每 60 秒查一次,空闲才返回 true 让调用方重发;
+   * 没有 runId 时只等 60 秒就返回 true,由调用方直接重试 POST。预算用尽返回 false。
+   */
+  async function waitForFollowup(
+    agentId: string,
+    runId: string | null,
+    budget: { spentMs: number; busyWaits: number },
+  ): Promise<boolean> {
+    while (budget.busyWaits < BUSY_POLL_LIMIT) {
+      if (!(await sleepWithinBudget(BUSY_WAIT_MS, budget))) return false;
+      budget.busyWaits += 1;
+      if (runId === null || runId === "") return true;
+      if (await followupRunIdle(agentId, runId)) return true;
+    }
+    return false;
+  }
+
+  async function deliver(text: string, state: LoopState): Promise<{ kind: "ok" } | { kind: "retry"; reason: string } | { kind: "human"; reason: string }> {
+    if (state.agentId === null || state.agentId === "") {
+      return { kind: "human", reason: "跟踪状态没有 Cursor 任务编号,无法回传修改意见" };
+    }
+    if (cursorKey === "") return { kind: "human", reason: "缺少 CURSOR_API_KEY,无法回传修改意见" };
+    const agentId = state.agentId;
+    const budget = { spentMs: 0, busyWaits: 0, transientTries: 0 };
+    for (;;) {
+      const posted = await postFollowup(agentId, text);
+      if (posted.kind === "ok") return { kind: "ok" };
+      if (posted.kind === "auth") return { kind: "human", reason: "Cursor 密钥失效或方案不支持" };
+      if (posted.kind === "quota") return { kind: "retry", reason: CURSOR_QUOTA_REASON };
+      if (posted.kind === "fatal") return { kind: "human", reason: `回传修改意见失败,HTTP ${posted.httpStatus}` };
+      if (posted.kind === "transient") {
+        const waitMs = TRANSIENT_WAIT_MS[budget.transientTries];
+        if (waitMs === undefined) return { kind: "retry", reason: CURSOR_TRANSIENT_REASON };
+        if (!(await sleepWithinBudget(waitMs, budget))) return { kind: "retry", reason: CURSOR_TRANSIENT_REASON };
+        budget.transientTries += 1;
+        continue;
+      }
+      const ready = await waitForFollowup(agentId, state.runId, budget);
+      if (!ready) return { kind: "retry", reason: CURSOR_BUSY_REASON };
+    }
+  }
+
+  /**
+   * 同一个 sha 的兜底只发一次企业微信,不因失败原因换成另一种而再发。已经宣布过时返回 true。
+   * postComment 为 true 时,若还没宣布过,再补一条只含提示的 PR 评论。
+   * 企业微信未配置或发送失败都不打断裁决。
+   */
+  async function announceCursorRetry(pull: Pull, spec: string, reason: string, postComment = false): Promise<boolean | "auth"> {
+    if (!isCursorRetryReason(reason)) return true;
+    const notes = await loadNotes(pull.number);
+    if (notes === "auth") return "auth";
+    const mark = cursorFallbackMark(pull.sha);
+    if (notes !== "fail" && notes.some((note) => note.body.includes(mark))) return true;
+    const told = await deliverWecom({
+      fetch: io.fetch,
+      webhook,
+      last: null,
+      event: "needs_human",
+      sha: pull.sha,
+      content: wecomContent({
+        event: "needs_human",
+        spec,
+        prTitle: pull.title,
+        link: `https://github.com/${repo}/pull/${pull.number}`,
+        linkKind: "pr",
+        reason,
+      }),
+    });
+    if (told.kind === "warn") warn(told.detail);
+    if (!postComment) return false;
+    const noted = await commentOn(pull.number, `${shield(reason)}\n${mark}`);
+    if (noted === "auth") return "auth";
+    return false;
   }
 
   async function finish(
@@ -677,7 +812,9 @@ export async function runAdjudicate(io: AdjudicateIO): Promise<{ exitCode: numbe
   ): Promise<"auth" | "ok"> {
     const state = issue.state;
     if (state === null) return "ok";
-    const pending = patch.pendingFollowup === undefined ? null : patch.pendingFollowup;
+    const carried =
+      state.pendingFollowup != null && state.pendingFollowup.sha !== pull.sha ? state.pendingFollowup : null;
+    const pending = patch.pendingFollowup === undefined ? carried : patch.pendingFollowup;
     const next = scrub({
       ...state,
       status: routed.issueStatus ?? state.status,
@@ -699,6 +836,13 @@ export async function runAdjudicate(io: AdjudicateIO): Promise<{ exitCode: numbe
     } else if (routed.action !== "retry") {
       if ((await removeLabel(issue.number, "needs-human", issue.labels)) === "auth") return "auth";
     }
+    let fallbackMark = "";
+    if (routed.action === "retry" && isCursorRetryReason(routed.reason)) {
+      const announced = await announceCursorRetry(pull, next.spec, routed.reason, false);
+      if (announced === "auth") return "auth";
+      if (announced === true) return "ok";
+      fallbackMark = `\n${cursorFallbackMark(pull.sha)}`;
+    }
     const reason = shield(routed.reason);
     const unavailable = facts.kimi.kind === "unavailable" && !reason.includes("Kimi 审查不可用");
     const body = buildVerdictComment({
@@ -711,7 +855,7 @@ export async function runAdjudicate(io: AdjudicateIO): Promise<{ exitCode: numbe
       nextStep: shield(nextStepText(routed.action, owner)),
       kimiUnavailableNote: unavailable,
     });
-    const noted = await commentOn(pull.number, body);
+    const noted = await commentOn(pull.number, `${body}${fallbackMark}`);
     if (noted === "auth") return "auth";
     if (patch.merged === true) {
       const dispatched = await github("POST", `/repos/${repo}/actions/workflows/auto-loop-dispatch.yml/dispatches`, {

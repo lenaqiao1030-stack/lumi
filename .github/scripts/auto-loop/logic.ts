@@ -14,11 +14,19 @@ export type SpecInfo = {
 
 export type LoopStatus = "queued" | "running" | "waiting_quota" | "in_review" | "needs_human" | "done";
 
-/** 追加修改意见时 Cursor 返回 409,待下一个整点重发的内容。 */
+/** 追加修改意见时 Cursor 返回 409,待后续裁决运行重发的内容。 */
 export type PendingFollowup = {
   sha: string;
   text: string;
 };
+
+/** 回传修改意见仍失败时,写进 PR 评论和企业微信的提示。 */
+export const CURSOR_BUSY_REASON =
+  "Cursor 任务 10 分钟内一直在忙,修改意见已保存;之后的裁决运行会自动重发,也可手动运行 gh workflow run auto-loop-adjudicate.yml -R lenaqiao1030-stack/lumi";
+export const CURSOR_TRANSIENT_REASON =
+  "Cursor 暂时失败,重试 2 次仍未成功,修改意见已保存;之后的裁决运行会自动重发,也可手动运行 gh workflow run auto-loop-adjudicate.yml -R lenaqiao1030-stack/lumi";
+export const CURSOR_QUOTA_REASON =
+  "Cursor 额度或限流,之后的裁决运行会自动重试,也可手动运行 gh workflow run auto-loop-adjudicate.yml -R lenaqiao1030-stack/lumi";
 
 export type NotifyEvent = "needs_human" | "ready_to_merge" | "auto_merged";
 
@@ -865,7 +873,7 @@ function applyCursorFailure(state: LoopState, now: string, kind: "poll" | "launc
           agentId: null,
           runId: null,
           updatedAt: now,
-          lastError: "Cursor 额度或限流,等下一个整点重试",
+          lastError: "Cursor 额度或限流,等下一次运行重试",
         },
         { warning: "Cursor 额度或限流,已改为等额度,下一次运行重试" },
       );

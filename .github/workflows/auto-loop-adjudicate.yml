@@ -10,6 +10,7 @@ on:
     types: [completed]
   schedule:
     - cron: "47 * * * *"
+  workflow_dispatch:
   issue_comment:
     types: [created]
 

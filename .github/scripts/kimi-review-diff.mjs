@@ -1,184 +1,184 @@
 // Kimi 送审 diff 的纯函数:去掉体积大的文件和 tests/,并格式化排除说明。
 // 不读文件、不访问网络、不执行任何外部输入。
-const EXCLUDED_LARGE = new Set(['pnpm-lock.yaml']);
-const SIMPLE_ESCAPES = {
-  '\\': '\\',
-  '"': '"',
-  n: '\n',
-  t: '\t',
-  r: '\r',
-  a: '\u0007',
-  b: '\b',
-  f: '\f',
-  v: '\v',
-};
+const LARGE = new Set(['pnpm-lock.yaml']);
+const ESCAPE_BYTE = { '\\': 0x5c, '"': 0x22, n: 0x0a, t: 0x09, r: 0x0d, a: 0x07, b: 0x08, f: 0x0c, v: 0x0b };
+const DIFF_PREFIX = 'diff --git ';
 
 export const KIMI_REVIEW_DIFF_MAX_CHARS = 120_000;
 
-function decodeUtf8(bytes) {
-  return new globalThis.TextDecoder().decode(Uint8Array.from(bytes));
-}
-
-// Git quoted-path:引号内的八进制转义是原始字节,按 UTF-8 还原成路径。
 function decodeGitQuoted(body) {
   const bytes = [];
   for (let i = 0; i < body.length; i += 1) {
-    const ch = body[i];
-    if (ch !== '\\') {
-      const code = ch.charCodeAt(0);
+    if (body[i] !== '\\') {
+      const code = body.charCodeAt(i);
       if (code > 0x7f) return null;
       bytes.push(code);
       continue;
     }
     const next = body[i + 1];
     if (next === undefined) return null;
-    if (Object.hasOwn(SIMPLE_ESCAPES, next)) {
-      bytes.push(SIMPLE_ESCAPES[next].charCodeAt(0));
-      i += 1;
+    i += 1;
+    if (Object.hasOwn(ESCAPE_BYTE, next)) {
+      bytes.push(ESCAPE_BYTE[next]);
       continue;
     }
     if (next < '0' || next > '7') return null;
     let oct = next;
-    let j = i + 2;
-    while (oct.length < 3 && j < body.length && body[j] >= '0' && body[j] <= '7') {
-      oct += body[j];
-      j += 1;
+    while (oct.length < 3 && body[i + 1] >= '0' && body[i + 1] <= '7') {
+      i += 1;
+      oct += body[i];
     }
     const value = Number.parseInt(oct, 8);
     if (value > 0xff) return null;
     bytes.push(value);
-    i = j - 1;
   }
-  return decodeUtf8(bytes);
+  return new globalThis.TextDecoder().decode(Uint8Array.from(bytes));
 }
 
-function readDiffPathToken(line, start) {
-  if (line[start] === '"') {
-    let body = '';
-    for (let i = start + 1; i < line.length; i += 1) {
-      const ch = line[i];
-      if (ch === '"') {
-        const path = decodeGitQuoted(body);
-        if (path === null) return null;
-        return { path, next: i + 1 };
-      }
-      if (ch === '\\') {
-        const next = line[i + 1];
-        if (next === undefined) return null;
-        body += ch + next;
-        i += 1;
-        continue;
-      }
-      body += ch;
+function readToken(line, start) {
+  if (line[start] !== '"') {
+    const match = /^\S+/.exec(line.slice(start));
+    return match?.[0] ? { path: match[0], next: start + match[0].length } : null;
+  }
+  let body = '';
+  for (let i = start + 1; i < line.length; i += 1) {
+    if (line[i] === '"') {
+      const path = decodeGitQuoted(body);
+      return path === null ? null : { path, next: i + 1 };
     }
-    return null;
+    if (line[i] !== '\\') {
+      body += line[i];
+      continue;
+    }
+    if (line[i + 1] === undefined) return null;
+    body += `${line[i]}${line[i + 1]}`;
+    i += 1;
   }
-  const match = /^\S+/.exec(line.slice(start));
-  if (!match?.[0]) return null;
-  return { path: match[0], next: start + match[0].length };
+  return null;
 }
 
-function stripDiffSide(path, prefix) {
-  if (!path.startsWith(prefix)) return null;
+function unquote(token) {
+  const trimmed = token.endsWith('\t') ? token.slice(0, -1) : token;
+  if (!trimmed.startsWith('"')) return trimmed === '' ? null : trimmed;
+  const read = readToken(trimmed, 0);
+  return read && read.next === trimmed.length ? read.path : null;
+}
+
+function dropPrefix(path, prefix) {
+  if (path === null || path === '/dev/null' || !path.startsWith(prefix)) return null;
   return path.slice(prefix.length);
 }
 
-function parseTokenPair(rest) {
-  const aToken = readDiffPathToken(rest, 0);
-  if (!aToken || rest[aToken.next] !== ' ') return null;
-  const bToken = readDiffPathToken(rest, aToken.next + 1);
-  if (!bToken || bToken.next !== rest.length) return null;
-  const a = stripDiffSide(aToken.path, 'a/');
-  const b = stripDiffSide(bToken.path, 'b/');
-  if (a === null || b === null) return null;
-  return { a, b };
-}
-
-// 两侧路径相同且含空格时,Git 2.43 不加引号,整行是 a/P b/P。
-function parseIdenticalSides(rest) {
-  if (!rest.startsWith('a/') || (rest.length - 5) % 2 !== 0) return null;
-  const pathLen = (rest.length - 5) / 2;
-  const path = rest.slice(2, 2 + pathLen);
-  if (rest !== `a/${path} b/${path}`) return null;
-  return { a: path, b: path };
-}
-
 function headerPaths(part) {
-  const lineEnd = part.indexOf('\n');
-  const line = (lineEnd === -1 ? part : part.slice(0, lineEnd)).replace(/\r$/, '');
-  const prefix = 'diff --git ';
-  if (!line.startsWith(prefix)) return null;
-  const rest = line.slice(prefix.length);
-  return parseTokenPair(rest) ?? parseIdenticalSides(rest);
+  const end = part.indexOf('\n');
+  const line = (end === -1 ? part : part.slice(0, end)).replace(/\r$/, '');
+  if (!line.startsWith(DIFF_PREFIX)) return null;
+  const rest = line.slice(DIFF_PREFIX.length);
+  const a = readToken(rest, 0);
+  if (a && rest[a.next] === ' ') {
+    const b = readToken(rest, a.next + 1);
+    if (b && b.next === rest.length) {
+      const left = dropPrefix(a.path, 'a/');
+      const right = dropPrefix(b.path, 'b/');
+      if (left !== null && right !== null) return [left, right];
+    }
+  }
+  if (!rest.startsWith('a/') || (rest.length - 5) % 2 !== 0) return null;
+  const path = rest.slice(2, 2 + (rest.length - 5) / 2);
+  return rest === `a/${path} b/${path}` ? [path] : null;
 }
 
-function isLargePath(path) {
-  return EXCLUDED_LARGE.has(path);
+function bodyPaths(part) {
+  const found = [];
+  for (const raw of part.split('\n')) {
+    const line = raw.replace(/\r$/, '');
+    let path = null;
+    if (line.startsWith('rename from ')) path = unquote(line.slice(12));
+    else if (line.startsWith('rename to ')) path = unquote(line.slice(10));
+    else if (line.startsWith('--- ')) path = dropPrefix(unquote(line.slice(4)), 'a/');
+    else if (line.startsWith('+++ ')) path = dropPrefix(unquote(line.slice(4)), 'b/');
+    if (path) found.push(path);
+  }
+  return found;
 }
 
-function isTestPath(path) {
-  return path.startsWith('tests/');
+function partPaths(part) {
+  if (!part.startsWith(DIFF_PREFIX)) return null;
+  const header = headerPaths(part);
+  if (header) return header;
+  const body = bodyPaths(part);
+  return body.length > 0 ? body : null;
 }
 
-function listedLargePaths(paths) {
+function pick(paths, pred) {
   const listed = [];
-  if (isLargePath(paths.a)) listed.push(paths.a);
-  if (isLargePath(paths.b) && paths.b !== paths.a) listed.push(paths.b);
+  for (const path of paths) {
+    if (pred(path) && !listed.includes(path)) listed.push(path);
+  }
   return listed;
 }
 
-function listedTestPaths(paths) {
-  const listed = [];
-  if (isTestPath(paths.a)) listed.push(paths.a);
-  if (isTestPath(paths.b) && paths.b !== paths.a) listed.push(paths.b);
-  return listed;
-}
+const isLarge = (path) => LARGE.has(path);
+const isTest = (path) => path.startsWith('tests/');
 
-// 先去掉体积大的文件;仅当剩下的 diff 里还有非测试文件时,才去掉 tests/。
-// 否则保留测试文件,避免送审内容变成空 diff。
+// 先去掉体积大的文件;仅当还有非测试文件时才去掉 tests/。否则保留测试,避免空 diff。
 export function filterKimiReviewDiff(diff) {
-  const parts = diff.split(/^(?=diff --git )/m);
-  const parsed = parts.map((part) => ({ part, paths: headerPaths(part) }));
-  const hasReviewableFile = parsed.some((item) => {
-    if (!item.paths) return false;
-    return !isLargePath(item.paths.a) && !isLargePath(item.paths.b) && !isTestPath(item.paths.a) && !isTestPath(item.paths.b);
-  });
-
+  const parsed = diff.split(/^(?=diff --git )/m).map((part) => ({ part, paths: partPaths(part) }));
+  const hasReviewable = parsed.some(
+    (item) => item.paths !== null && item.paths.some((path) => !isLarge(path)) && !item.paths.some(isTest),
+  );
   const excludedLarge = [];
   const excludedTests = [];
   const kept = [];
   for (const item of parsed) {
-    if (!item.paths) {
+    if (item.paths === null) {
       kept.push(item.part);
       continue;
     }
-    const large = listedLargePaths(item.paths);
+    const large = pick(item.paths, isLarge);
     if (large.length > 0) {
       excludedLarge.push(...large);
       continue;
     }
-    if (hasReviewableFile) {
-      const tests = listedTestPaths(item.paths);
-      if (tests.length > 0) {
-        excludedTests.push(...tests);
-        continue;
-      }
+    const tests = hasReviewable ? pick(item.paths, isTest) : [];
+    if (tests.length > 0) {
+      excludedTests.push(...tests);
+      continue;
     }
     kept.push(item.part);
   }
-
   return { text: kept.join(''), excludedLarge, excludedTests };
+}
+
+function escapeKimiPath(path) {
+  let out = '';
+  for (const ch of path) {
+    const code = ch.codePointAt(0) ?? 0;
+    if (ch === '\\') out += '\\\\';
+    else if (ch === '`' || ch === '@') out += `\\${ch}`;
+    else if (ch === '\n') out += '\\n';
+    else if (ch === '\r') out += '\\r';
+    else if (ch === '\t') out += '\\t';
+    else if (code < 0x20 || code === 0x7f) out += `\\x${code.toString(16).padStart(2, '0')}`;
+    else out += ch;
+  }
+  return out;
+}
+
+function joinEscaped(paths) {
+  return paths.map(escapeKimiPath).join('、');
 }
 
 export function formatKimiExcludedFiles(excludedLarge, excludedTests) {
   const lines = [];
-  if (excludedLarge.length > 0) {
-    lines.push(`体积大已排除:${excludedLarge.join('、')}`);
-  }
-  if (excludedTests.length > 0) {
-    lines.push(`测试文件未送审,由 CI 与 Claude 裁决核对:${excludedTests.join('、')}`);
-  }
+  if (excludedLarge.length > 0) lines.push(`体积大已排除:${joinEscaped(excludedLarge)}`);
+  if (excludedTests.length > 0) lines.push(`测试文件未送审,由 CI 与 Claude 裁决核对:${joinEscaped(excludedTests)}`);
   return lines.length > 0 ? lines.join('\n') : '无';
+}
+
+export function formatKimiExcludedComment(excludedLarge, excludedTests) {
+  const paths = [...excludedLarge, ...excludedTests];
+  return paths.length > 0 ? `被排除文件:${joinEscaped(paths)}` : null;
 }
 
 export function truncateKimiReviewDiff(text, maxChars = KIMI_REVIEW_DIFF_MAX_CHARS) {

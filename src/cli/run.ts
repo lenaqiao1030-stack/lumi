@@ -197,9 +197,10 @@ export interface CliDeps {
   now: () => Date;
   model?: ModelClient;
   searchProvider?: SearchProvider;
-  // 已有测试直接构造 CliDeps。这两项在日报模式使用,提问模式不读取。
+  // 已有测试直接构造 CliDeps。这三项在日报模式使用,提问模式不读取。
   writeFile?: (path: string, content: string) => void;
   readFile?: (path: string) => string | null;
+  listFiles?: (dir: string) => string[];
 }
 
 type ParsedArgs =

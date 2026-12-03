@@ -5,6 +5,7 @@ import {
   type ModelClient,
 } from "../agent/index.js";
 import { prepareMaterials, writeReport } from "../daily/index.js";
+import { renderIndexPage, renderReportPage } from "../page/index.js";
 import { sourceIdsInBody, type Report, type Source } from "../schemas/index.js";
 import type { SearchProvider } from "../tools/index.js";
 import { formatEventLine } from "./output.js";
@@ -22,6 +23,26 @@ function redact(text: string, needles: readonly string[]): string {
     out = out.split(needle).join("***");
   }
   return out;
+}
+
+function escapeHtml(text: string): string {
+  return text
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&#39;");
+}
+
+function redactHtml(html: string, secrets: readonly string[]): string {
+  const needles: string[] = [];
+  for (const secret of secrets) {
+    if (secret.length === 0) continue;
+    if (!needles.includes(secret)) needles.push(secret);
+    const escaped = escapeHtml(secret);
+    if (escaped !== secret && !needles.includes(escaped)) needles.push(escaped);
+  }
+  return redact(html, needles);
 }
 
 function profilePath(env: Record<string, string | undefined>): string {
@@ -102,6 +123,25 @@ function appendCard(lines: string[], report: Report): void {
     }
     lines.push("");
   }
+}
+
+const PAGE_NAME = /^(\d{4}-\d{2}-\d{2})-ai\.html$/;
+
+function writePages(
+  writeFile: (path: string, content: string) => void,
+  listFiles: ((dir: string) => string[]) | undefined,
+  report: Report,
+  date: string,
+  secrets: readonly string[],
+): void {
+  writeFile(`site/${date}-ai.html`, redactHtml(renderReportPage(report), secrets));
+  const dates: string[] = [];
+  for (const name of listFiles?.("site") ?? []) {
+    const found = PAGE_NAME.exec(name)?.[1];
+    if (found !== undefined) dates.push(found);
+  }
+  dates.push(date);
+  writeFile("site/index.html", redactHtml(renderIndexPage(dates), secrets));
 }
 
 function formatReport(report: Report, date: string, runId: string): string {
@@ -196,6 +236,8 @@ export async function runDaily(input: {
 
   const reportPath = `reports/${date}-ai.json`;
   deps.writeFile(reportPath, `${redact(JSON.stringify(written.report, null, 2), input.secrets)}\n`);
+  writePages(deps.writeFile, deps.listFiles, written.report, date, input.secrets);
   deps.stdout(`${redact(formatReport(written.report, date, capture.id), needles)}\n`);
+  deps.stdout(`${redact(`网页:site/${date}-ai.html`, needles)}\n`);
   return written.report.status === "failed" ? 1 : 0;
 }

@@ -7,5 +7,6 @@ dist/
 coverage/
 runs/
 reports/
+site/
 evals/results/
 profile.md

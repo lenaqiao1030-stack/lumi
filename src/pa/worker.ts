@@ -244,8 +244,10 @@ export function createWorker(ctx: WorkerContext): Worker {
       jobState = { running: false, startedAt: null };
       try {
         commitJobDone(result);
-      } catch {
+      } catch (error) {
         jobState = { running: false, startedAt: null };
+        kick();
+        throw error;
       }
       kick();
     });
@@ -284,12 +286,12 @@ export function createWorker(ctx: WorkerContext): Worker {
         succeed(event.id);
         return;
       }
+      // 同步抛错也算长任务失败:收成失败结果后照常标 done 并走 watch,从而入队 job_done。
       let job: Promise<BriefingJobResult>;
       try {
         job = startJob();
       } catch (error) {
-        fail(event.id, errorText(error));
-        return;
+        job = Promise.resolve({ reportId: null, error: errorText(error) });
       }
       jobState = { running: true, startedAt: ctx.clock.now().toISOString() };
       succeed(event.id);

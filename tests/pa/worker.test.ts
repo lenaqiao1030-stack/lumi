@@ -8,7 +8,7 @@ import {
   eventsFileSchema,
   type EventsFile,
 } from "../../src/schemas/index.js";
-import { createMemoryStore } from "../../src/store/index.js";
+import { createMemoryStore, type Store } from "../../src/store/index.js";
 import { createHarness, getRequest } from "../server/helpers/harness.js";
 
 const USER = "me";
@@ -167,6 +167,36 @@ describe("pa worker", () => {
     expect(page.body).toContain("新闻生成失败");
   });
 
+  it("AC-8: 假长任务同步抛错时入队 job_done 且晨会 reportId 为 null;错误遮蔽密钥", async () => {
+    const secret = "secret-key-9f3c";
+    const store = createMemoryStore();
+    const worker = createWorker(
+      baseCtx({
+        store,
+        runBriefingJob: () => {
+          throw new Error(`boom ${secret}`);
+        },
+      }),
+    );
+    const seeded = enqueue(emptyEvents(), { userId: USER, type: "generate_briefing", payload: {} }, NOW, () => 0);
+    store.write("events", eventsFileSchema, seeded.file);
+    await worker.runOnce();
+    await flushMicrotasks();
+    await worker.runOnce();
+    let events = store.read("events", eventsFileSchema, emptyEvents());
+    if (events.items.some((item) => item.type === "job_done" && item.status === "pending")) {
+      await worker.runOnce();
+      events = store.read("events", eventsFileSchema, emptyEvents());
+    }
+
+    const briefings = store.read("briefings", briefingsFileSchema, { version: 1, items: [] });
+    expect(briefings.items).toHaveLength(1);
+    expect(briefings.items[0]?.reportId).toBeNull();
+    const done = events.items.find((item) => item.type === "job_done");
+    expect(done?.payload).toMatchObject({ job: "briefing", reportId: null });
+    expect(JSON.stringify(events)).not.toContain(secret);
+  });
+
   it("AC-9: 未知类型标 failed;单条抛错不阻塞下一条", async () => {
     const store = createMemoryStore();
 
@@ -188,30 +218,43 @@ describe("pa worker", () => {
     expect(failed?.status).toBe("failed");
     expect(failed?.error).toContain("暂不支持的事件类型:delegate_text");
 
-    const store2 = createMemoryStore();
-    const first = enqueue(emptyEvents(), { userId: USER, type: "generate_briefing", payload: {} }, NOW, () => 0);
-    const second = enqueue(first.file, { userId: USER, type: "generate_briefing", payload: {} }, NOW, () => 0.1);
+    const memory = createMemoryStore();
+    const broken = enqueue(
+      emptyEvents(),
+      { userId: USER, type: "job_done", payload: { job: "briefing", reportId: null } },
+      NOW,
+      () => 0,
+    );
+    const next = enqueue(broken.file, { userId: USER, type: "generate_briefing", payload: {} }, NOW, () => 0.1);
     const ordered: EventsFile = {
       version: 1,
       items: [
-        { ...first.event, id: "e_aaaaaaaaaaaa", createdAt: "2026-12-03T07:58:00.000Z" },
-        { ...second.event, id: "e_bbbbbbbbbbbb", createdAt: "2026-12-03T07:59:00.000Z" },
+        { ...broken.event, id: "e_aaaaaaaaaaaa", createdAt: "2026-12-03T07:58:00.000Z" },
+        { ...next.event, id: "e_bbbbbbbbbbbb", createdAt: "2026-12-03T07:59:00.000Z" },
       ],
     };
-    store2.write("events", eventsFileSchema, ordered);
-    let calls = 0;
+    memory.write("events", eventsFileSchema, ordered);
+    let writes = 0;
+    const store2: Store = {
+      read(name, schema, empty) {
+        return memory.read(name, schema, empty);
+      },
+      write(name, schema, value) {
+        writes += 1;
+        if (writes === 1) throw new Error("处理中断");
+        memory.write(name, schema, value);
+      },
+    };
     const stub = createWorker(
       baseCtx({
         store: store2,
-        runBriefingJob: () => {
-          calls += 1;
-          if (calls === 1) throw new Error("处理中断");
-          return Promise.resolve({ reportId: "2026-12-03-ai" });
-        },
+        runBriefingJob: async () => ({ reportId: "2026-12-03-ai" }),
       }),
     );
     expect(await stub.runOnce()).toBe(true);
-    expect(store2.read("events", eventsFileSchema, emptyEvents()).items[0]?.status).toBe("failed");
+    const afterThrow = store2.read("events", eventsFileSchema, emptyEvents());
+    expect(afterThrow.items[0]?.status).toBe("failed");
+    expect(afterThrow.items[0]?.error).toContain("处理中断");
     expect(await stub.runOnce()).toBe(true);
     expect(store2.read("events", eventsFileSchema, emptyEvents()).items[1]?.status).toBe("done");
   });

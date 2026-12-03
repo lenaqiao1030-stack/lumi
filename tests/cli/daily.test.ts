@@ -4,6 +4,7 @@ import { WRITER_SYSTEM_PROMPT } from "../../src/daily/index.js";
 import type { ModelClient } from "../../src/agent/index.js";
 import { runCli, SYSTEM_PROMPT, type CliDeps } from "../../src/cli/run.js";
 import { formatTodayLine, RESEARCHER_SYSTEM_PROMPT } from "../../src/cli/research.js";
+import { renderIndexPage, renderReportPage } from "../../src/page/index.js";
 import { validateReport, type Report } from "../../src/schemas/index.js";
 import type { SearchHit, SearchProvider } from "../../src/tools/index.js";
 import { FakeModelClient, textResponse, toolResponse } from "../helpers/fake-model.js";
@@ -111,6 +112,7 @@ interface RunOptions {
   now?: () => Date;
   fetchImpl?: typeof fetch;
   signal?: AbortSignal;
+  listFiles?: (dir: string) => string[];
 }
 
 async function runDaily(options: RunOptions = {}) {
@@ -157,6 +159,7 @@ async function runDaily(options: RunOptions = {}) {
     writeFile: (path, content) => {
       files.set(path, content);
     },
+    ...(options.listFiles === undefined ? {} : { listFiles: options.listFiles }),
   };
   const code = await runCli(options.argv ?? ["daily"], deps);
   const stdoutText = stdout.join("");
@@ -256,7 +259,7 @@ describe("pnpm lumi daily", () => {
     const trace = /trace:runs\/(.+)\.jsonl/.exec(result.stdoutText);
     expect(trace?.[1]).toBeTruthy();
     expect(result.traces.some((item) => item.runId === trace?.[1])).toBe(true);
-    expect(result.files.size).toBe(1);
+    expect(result.files.size).toBe(3);
   });
 
   it("AC-2: 搜索结果与成功读到的网页进入材料,失败的网页不进入正文,stats 正确", async () => {
@@ -691,6 +694,99 @@ describe("pnpm lumi daily", () => {
     ]);
     const result = await runDaily({ model });
     expect(savedReport(result.files).version).toBe(2);
+  });
+
+  it("AC-9: 写完报告后写出同等网页,终端打印网页路径", async () => {
+    const result = await runDaily({
+      model: new FakeModelClient([
+        searchTool("s1", "AI"),
+        textResponse("停"),
+        textResponse(writerJson({ sources: [...SOURCE_A] })),
+      ]),
+    });
+    expect(result.code).toBe(0);
+    const report = savedReport(result.files);
+    expect(result.files.get(`site/${DATE}-ai.html`)).toBe(renderReportPage(report));
+    expect(result.stdoutText).toContain(`网页:site/${DATE}-ai.html`);
+  });
+
+  it("AC-10: 网页经过与报告文件相同的密钥遮蔽", async () => {
+    const result = await runDaily({
+      model: new FakeModelClient([
+        searchTool("s1", "AI"),
+        textResponse("停"),
+        textResponse(
+          writerJson({
+            summary: `今天提到 ${LLM_KEY}`,
+            body: `正文含 ${SEARCH_KEY}${"字".repeat(146)}[s1]`,
+            sources: [{ id: "s1", url: URL_A, title: `标题${LLM_KEY}`, publisher: SEARCH_KEY }],
+          }),
+        ),
+      ]),
+    });
+    const html = result.files.get(`site/${DATE}-ai.html`) ?? "";
+    const json = result.files.get(`reports/${DATE}-ai.json`) ?? "";
+    expect(html).not.toContain(LLM_KEY);
+    expect(html).not.toContain(SEARCH_KEY);
+    expect(json).not.toContain(LLM_KEY);
+    expect(json).not.toContain(SEARCH_KEY);
+    expect(html).toContain("***");
+    expect(result.files.get(`site/${DATE}-ai.html`)).toBe(renderReportPage(savedReport(result.files)));
+
+    const bracketKey = "llm<secret>9f3c";
+    const bracket = await runDaily({
+      env: validEnv({ LUMI_LLM_API_KEY: bracketKey }),
+      model: new FakeModelClient([
+        searchTool("s1", "AI"),
+        textResponse("停"),
+        textResponse(
+          writerJson({
+            summary: `今天提到 ${bracketKey}`,
+            sources: [...SOURCE_A],
+          }),
+        ),
+      ]),
+    });
+    const bracketHtml = bracket.files.get(`site/${DATE}-ai.html`) ?? "";
+    expect(bracketHtml).not.toContain(bracketKey);
+    expect(bracketHtml).not.toContain("llm&lt;secret&gt;9f3c");
+    expect(bracketHtml).toContain("***");
+  });
+
+  it("AC-13: 写出往期目录;未注入 listFiles 时只含当天;日报页链到 index.html", async () => {
+    const calls: string[] = [];
+    const listed = ["2026-12-02-ai.html", "notes.txt", "2026-11-01-ai.html", "2026-13-40-ai.html", "../x-ai.html"];
+    const withList = await runDaily({
+      listFiles: (dir) => {
+        calls.push(dir);
+        return listed;
+      },
+      model: new FakeModelClient([
+        searchTool("s1", "AI"),
+        textResponse("停"),
+        textResponse(writerJson({ sources: [...SOURCE_A] })),
+      ]),
+    });
+    expect(calls).toEqual(["site"]);
+    const matched = ["2026-12-02", "2026-11-01", "2026-13-40", DATE];
+    expect(withList.files.get("site/index.html")).toBe(renderIndexPage(matched));
+    const page = withList.files.get(`site/${DATE}-ai.html`) ?? "";
+    expect(page).toContain('href="index.html"');
+    expect(page).toContain("往期");
+
+    const without = await runDaily({
+      model: new FakeModelClient([
+        searchTool("s1", "AI"),
+        textResponse("停"),
+        textResponse(writerJson({ sources: [...SOURCE_A] })),
+      ]),
+    });
+    expect(without.files.get("site/index.html")).toBe(renderIndexPage([DATE]));
+  });
+
+  it("gitignore 含 site/", () => {
+    const ignore = readFileSync(new URL("../../.gitignore", import.meta.url), "utf8");
+    expect(ignore).toContain("\nsite/\n");
   });
 
   it("AC-8: .gitignore 含 reports/ 与 profile.md", () => {

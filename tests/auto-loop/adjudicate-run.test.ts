@@ -751,18 +751,34 @@ describe("AUTO-02 裁决流程", () => {
     const box = world();
     box.checks[0]!.conclusion = "failure";
     box.claude.push(fix());
-    box.cursor.push({ status: 409, body: { code: "agent_busy" } }, { status: 502, body: { error: "upstream" } }, { status: 201, body: {} });
+    const running = { status: 200, body: { status: "RUNNING" } };
+    box.cursor.push(
+      { status: 409, body: { code: "agent_busy" } },
+      ...Array.from({ length: 10 }, () => running),
+      { status: 502, body: { error: "upstream" } },
+      { status: 502, body: { error: "upstream" } },
+      { status: 502, body: { error: "upstream" } },
+      { status: 201, body: {} },
+    );
     await run(box, { type: "workflow_run", headSha: SHA1 }, { risk: "R1", merge: true });
     expect(stateOf(box).round).toBe(1);
     expect(stateOf(box).pendingFollowup?.sha).toBe(SHA1);
     expect(pullOf(box).labels.has("auto-loop-retry")).toBe(true);
+    expect(box.sleeps).toEqual(Array.from({ length: 10 }, () => 60_000));
+    expect(box.recorded.filter((item) => item.method === "GET" && item.url.startsWith("https://api.cursor.com/"))).toHaveLength(10);
+    const saved = stateOf(box).pendingFollowup?.text ?? "";
+    expect(cursorTexts(box)).toEqual([saved]);
+
     await run(box, { type: "schedule" }, { risk: "R1", merge: true });
     expect(stateOf(box).round).toBe(1);
+    expect(stateOf(box).pendingFollowup?.text).toBe(saved);
+    expect(box.sleeps.slice(10)).toEqual([60_000, 120_000]);
+    expect(cursorTexts(box)).toEqual([saved, saved, saved, saved]);
+
     await run(box, { type: "schedule" }, { risk: "R1", merge: true });
     const texts = cursorTexts(box);
-    expect(texts).toHaveLength(3);
-    expect(texts[0]).toBe(texts[1]);
-    expect(texts[1]).toBe(texts[2]);
+    expect(texts).toHaveLength(5);
+    expect(texts.every((item) => item === saved)).toBe(true);
     const text = texts[0] ?? "";
     const sentence = text.indexOf(REVIEW_DATA_SENTENCE);
     expect(sentence).toBeGreaterThan(0);

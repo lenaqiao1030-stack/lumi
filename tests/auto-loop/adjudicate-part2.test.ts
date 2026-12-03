@@ -310,7 +310,12 @@ describe("AUTO-02 返工文字、评论与 Claude 参数", () => {
     expect(triggers).toContain('cron: "47 * * * *"');
     expect(triggers).toContain("issue_comment:");
     expect(triggers).toContain("types: [created]");
-    expect(triggers).not.toContain("workflow_dispatch:");
+    expect([...triggers.matchAll(/^ {2}([A-Za-z0-9_-]+):/gm)].map((match) => match[1])).toEqual([
+      "workflow_run",
+      "schedule",
+      "workflow_dispatch",
+      "issue_comment",
+    ]);
     expect(triggers).not.toContain("pull_request:");
     expect(triggers).not.toContain("push:");
 

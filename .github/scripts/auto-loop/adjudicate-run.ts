@@ -57,12 +57,18 @@ export const MERGEABLE_READ_LIMIT = 4;
 /** 正忙时每次查询或直接重试 POST 之前的等待。从第一次 409 起最多 10 次。 */
 const BUSY_WAIT_MS = 60_000;
 const BUSY_POLL_LIMIT = 10;
+/** 一次 deliver 里 busy 与 transient 的等待加在一起不超过 10 分钟。 */
+const FOLLOWUP_WAIT_BUDGET_MS = BUSY_POLL_LIMIT * BUSY_WAIT_MS;
 /** 暂时失败:60 秒、120 秒各重试一次。 */
 const TRANSIENT_WAIT_MS = [60_000, 120_000] as const;
 const ACTIVE_RUN_STATUSES = new Set(["CREATING", "RUNNING", "WAITING_FOR_BACKGROUND_WORK"]);
 
 function isCursorRetryReason(reason: string): boolean {
   return reason === CURSOR_BUSY_REASON || reason === CURSOR_TRANSIENT_REASON || reason === CURSOR_QUOTA_REASON;
+}
+
+function cursorFallbackMark(sha: string): string {
+  return `<!-- cursor-fallback sha=${sha} -->`;
 }
 
 const KIMI_MARK = /<!-- kimi-review sha=([0-9a-f]{40}) status=(ok|failed) blockers=(\d+|unknown) -->/;
@@ -594,7 +600,7 @@ export async function runAdjudicate(io: AdjudicateIO): Promise<{ exitCode: numbe
         pull.number,
         announced
           ? "已收到 /继续。修改意见仍未发出。"
-          : `已收到 /继续。${shield(sent.reason)}\n<!-- cursor-fallback sha=${pull.sha} -->`,
+          : `已收到 /继续。${shield(sent.reason)}\n${cursorFallbackMark(pull.sha)}`,
       );
       return noted === "auth" ? "auth" : "ok";
     }
@@ -711,13 +717,25 @@ export async function runAdjudicate(io: AdjudicateIO): Promise<{ exitCode: numbe
     return !ACTIVE_RUN_STATUSES.has(result.body.status);
   }
 
+  /** 计入 10 分钟总预算。放不下完整这一次等待时不睡,返回 false。 */
+  async function sleepWithinBudget(ms: number, budget: { spentMs: number }): Promise<boolean> {
+    if (budget.spentMs + ms > FOLLOWUP_WAIT_BUDGET_MS) return false;
+    await sleep(ms);
+    budget.spentMs += ms;
+    return true;
+  }
+
   /**
    * 正忙之后的等待。有 runId 时每 60 秒查一次,空闲才返回 true 让调用方重发;
    * 没有 runId 时只等 60 秒就返回 true,由调用方直接重试 POST。预算用尽返回 false。
    */
-  async function waitForFollowup(agentId: string, runId: string | null, budget: { busyWaits: number }): Promise<boolean> {
+  async function waitForFollowup(
+    agentId: string,
+    runId: string | null,
+    budget: { spentMs: number; busyWaits: number },
+  ): Promise<boolean> {
     while (budget.busyWaits < BUSY_POLL_LIMIT) {
-      await sleep(BUSY_WAIT_MS);
+      if (!(await sleepWithinBudget(BUSY_WAIT_MS, budget))) return false;
       budget.busyWaits += 1;
       if (runId === null || runId === "") return true;
       if (await followupRunIdle(agentId, runId)) return true;
@@ -731,7 +749,7 @@ export async function runAdjudicate(io: AdjudicateIO): Promise<{ exitCode: numbe
     }
     if (cursorKey === "") return { kind: "human", reason: "缺少 CURSOR_API_KEY,无法回传修改意见" };
     const agentId = state.agentId;
-    const budget = { busyWaits: 0, transientTries: 0 };
+    const budget = { spentMs: 0, busyWaits: 0, transientTries: 0 };
     for (;;) {
       const posted = await postFollowup(agentId, text);
       if (posted.kind === "ok") return { kind: "ok" };
@@ -741,8 +759,8 @@ export async function runAdjudicate(io: AdjudicateIO): Promise<{ exitCode: numbe
       if (posted.kind === "transient") {
         const waitMs = TRANSIENT_WAIT_MS[budget.transientTries];
         if (waitMs === undefined) return { kind: "retry", reason: CURSOR_TRANSIENT_REASON };
+        if (!(await sleepWithinBudget(waitMs, budget))) return { kind: "retry", reason: CURSOR_TRANSIENT_REASON };
         budget.transientTries += 1;
-        await sleep(waitMs);
         continue;
       }
       const ready = await waitForFollowup(agentId, state.runId, budget);
@@ -751,7 +769,7 @@ export async function runAdjudicate(io: AdjudicateIO): Promise<{ exitCode: numbe
   }
 
   /**
-   * 同一个 sha 的兜底只发一次企业微信。已经宣布过时返回 true。
+   * 同一个 sha 的兜底只发一次企业微信,不因失败原因换成另一种而再发。已经宣布过时返回 true。
    * postComment 为 true 时,若还没宣布过,再补一条只含提示的 PR 评论。
    * 企业微信未配置或发送失败都不打断裁决。
    */
@@ -759,7 +777,8 @@ export async function runAdjudicate(io: AdjudicateIO): Promise<{ exitCode: numbe
     if (!isCursorRetryReason(reason)) return true;
     const notes = await loadNotes(pull.number);
     if (notes === "auth") return "auth";
-    if (notes !== "fail" && notes.some((note) => note.body.includes(pull.sha) && note.body.includes(reason))) return true;
+    const mark = cursorFallbackMark(pull.sha);
+    if (notes !== "fail" && notes.some((note) => note.body.includes(mark))) return true;
     const told = await deliverWecom({
       fetch: io.fetch,
       webhook,
@@ -777,7 +796,7 @@ export async function runAdjudicate(io: AdjudicateIO): Promise<{ exitCode: numbe
     });
     if (told.kind === "warn") warn(told.detail);
     if (!postComment) return false;
-    const noted = await commentOn(pull.number, `${shield(reason)}\n<!-- cursor-fallback sha=${pull.sha} -->`);
+    const noted = await commentOn(pull.number, `${shield(reason)}\n${mark}`);
     if (noted === "auth") return "auth";
     return false;
   }
@@ -817,9 +836,12 @@ export async function runAdjudicate(io: AdjudicateIO): Promise<{ exitCode: numbe
     } else if (routed.action !== "retry") {
       if ((await removeLabel(issue.number, "needs-human", issue.labels)) === "auth") return "auth";
     }
-    if (routed.action === "retry") {
+    let fallbackMark = "";
+    if (routed.action === "retry" && isCursorRetryReason(routed.reason)) {
       const announced = await announceCursorRetry(pull, next.spec, routed.reason, false);
       if (announced === "auth") return "auth";
+      if (announced === true) return "ok";
+      fallbackMark = `\n${cursorFallbackMark(pull.sha)}`;
     }
     const reason = shield(routed.reason);
     const unavailable = facts.kimi.kind === "unavailable" && !reason.includes("Kimi 审查不可用");
@@ -833,7 +855,7 @@ export async function runAdjudicate(io: AdjudicateIO): Promise<{ exitCode: numbe
       nextStep: shield(nextStepText(routed.action, owner)),
       kimiUnavailableNote: unavailable,
     });
-    const noted = await commentOn(pull.number, body);
+    const noted = await commentOn(pull.number, `${body}${fallbackMark}`);
     if (noted === "auth") return "auth";
     if (patch.merged === true) {
       const dispatched = await github("POST", `/repos/${repo}/actions/workflows/auto-loop-dispatch.yml/dispatches`, {

@@ -206,6 +206,47 @@ describe("AUTO-05 重发修改意见不依赖定时运行", () => {
     expect(box.comments.length).toBeGreaterThanOrEqual(beforeComments);
   });
 
+  it("AC-6: 同一 sha 先 busy 再 transient 仍不重复评论与企业微信", async () => {
+    const box = world({ runId: "run-1" });
+    box.claude.push(fix());
+    box.cursorPosts.push({ status: 409, body: { code: "agent_busy" } });
+    for (let index = 0; index < BUSY_POLL_LIMIT; index += 1) {
+      box.cursorGets.push(runStatus("RUNNING"));
+    }
+    await adjudicate(box, { type: "workflow_run", headSha: SHA1 }, { risk: "R1", merge: true });
+    const busyComments = prComments(box).filter((body) => body.includes(BUSY_FALLBACK)).length;
+    const firstWecom = wecomCalls(box);
+    expect(busyComments).toBeGreaterThanOrEqual(1);
+    expect(firstWecom).toBe(1);
+
+    box.cursorPosts = [
+      { status: 502, body: { error: "upstream" } },
+      { status: 502, body: { error: "upstream" } },
+      { status: 502, body: { error: "upstream" } },
+    ];
+    box.cursorGets = [];
+    await adjudicate(box, { type: "schedule" }, { risk: "R1", merge: true });
+    expect(prComments(box).filter((body) => body.includes(BUSY_FALLBACK))).toHaveLength(busyComments);
+    expect(prComments(box).some((body) => body.includes(TRANSIENT_FALLBACK))).toBe(false);
+    expect(wecomCalls(box)).toBe(firstWecom);
+  });
+
+  it("AC-4: busy 已等待 10 分钟后再遇 5xx 不再额外等待", async () => {
+    const box = world();
+    box.claude.push(fix());
+    box.cursorPosts.push({ status: 409, body: { code: "agent_busy" } }, { status: 502, body: { error: "upstream" } });
+    for (let index = 0; index < BUSY_POLL_LIMIT - 1; index += 1) {
+      box.cursorGets.push(runStatus("RUNNING"));
+    }
+    box.cursorGets.push(runStatus("FINISHED"));
+    await adjudicate(box, { type: "workflow_run", headSha: SHA1 }, { risk: "R1", merge: true });
+    expect(box.sleeps).toEqual(Array.from({ length: BUSY_POLL_LIMIT }, () => BUSY_WAIT_MS));
+    expect(cursorPostBodies(box)).toHaveLength(2);
+    expect(stateOf(box).pendingFollowup?.sha).toBe(SHA1);
+    expect(prComments(box).some((body) => body.includes(TRANSIENT_FALLBACK))).toBe(true);
+    expect(wecomCalls(box)).toBe(1);
+  });
+
   it("AC-7: 裁决 workflow 含 workflow_dispatch,且与 schedule 触发方式一致", () => {
     const yaml = readFileSync(".github/workflows/auto-loop-adjudicate.yml", "utf8");
     const triggers = yaml.slice(yaml.indexOf("on:"), yaml.indexOf("permissions:"));

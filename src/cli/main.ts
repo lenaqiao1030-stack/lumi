@@ -1,7 +1,11 @@
 import { lookup } from "node:dns/promises";
 import { appendFileSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { dirname } from "node:path";
+import type { AppRequest, AppResponse } from "../server/handler.js";
 import { runCli } from "./run.js";
+
+const BODY_LIMIT = 16 * 1024;
 
 const controller = new AbortController();
 process.on("SIGINT", () => {
@@ -45,6 +49,98 @@ function listFiles(dir: string): string[] {
   }
 }
 
+function headersOf(req: IncomingMessage): Record<string, string | undefined> {
+  const headers: Record<string, string | undefined> = {};
+  for (const [key, value] of Object.entries(req.headers)) {
+    if (typeof value === "string") headers[key] = value;
+    else if (Array.isArray(value)) headers[key] = value.join(", ");
+  }
+  return headers;
+}
+
+function requestPath(url: string | undefined): string {
+  if (url === undefined || url.length === 0) return "/";
+  try {
+    return new URL(url, "http://127.0.0.1").pathname;
+  } catch {
+    return "/";
+  }
+}
+
+function send(res: ServerResponse, status: number, headers: Record<string, string>, body: string): void {
+  if (res.writableEnded) return;
+  res.writeHead(status, headers);
+  res.end(body);
+}
+
+function listen(opts: {
+  host: "127.0.0.1";
+  port: number;
+  handler: (req: AppRequest) => Promise<AppResponse>;
+}): Promise<{ close(): Promise<void> }> {
+  const server = createServer((req, res) => {
+    const chunks: Buffer[] = [];
+    let size = 0;
+    let stopped = false;
+    req.on("data", (chunk: Buffer) => {
+      if (stopped) return;
+      size += chunk.length;
+      if (size > BODY_LIMIT) {
+        stopped = true;
+        req.pause();
+        send(res, 413, { "content-type": "text/plain; charset=utf-8" }, "");
+        res.on("finish", () => {
+          req.destroy();
+        });
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on("end", () => {
+      if (stopped) return;
+      stopped = true;
+      void opts
+        .handler({
+          method: req.method ?? "GET",
+          path: requestPath(req.url),
+          headers: headersOf(req),
+          body: Buffer.concat(chunks).toString("utf8"),
+        })
+        .then((response) => {
+          send(res, response.status, response.headers, response.body);
+        })
+        .catch(() => {
+          send(res, 500, { "content-type": "text/plain; charset=utf-8" }, "");
+        });
+    });
+    req.on("error", () => {
+      if (stopped) return;
+      stopped = true;
+      send(res, 500, { "content-type": "text/plain; charset=utf-8" }, "");
+    });
+  });
+  return new Promise((resolve, reject) => {
+    const onError = (error: Error): void => {
+      reject(error);
+    };
+    server.once("error", onError);
+    server.listen(opts.port, opts.host, () => {
+      server.off("error", onError);
+      resolve({
+        close() {
+          return new Promise((closeResolve, closeReject) => {
+            server.close((error) => {
+              if (error) closeReject(error);
+              else closeResolve();
+            });
+            if (typeof server.closeAllConnections === "function") server.closeAllConnections();
+          });
+        },
+      });
+    });
+  });
+}
+
 const code = await runCli(process.argv.slice(2), {
   env: process.env,
   stdout: (text) => {
@@ -64,6 +160,7 @@ const code = await runCli(process.argv.slice(2), {
   readFile,
   writeFile,
   listFiles,
+  listen,
 });
 
 process.exitCode = code;

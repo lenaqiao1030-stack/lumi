@@ -1,0 +1,194 @@
+import { randomBytes } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { createKimiSearchProvider } from "../tools/index.js";
+import { ModelConfigError } from "../model/index.js";
+import { createClock, localDate } from "../pa/clock.js";
+import { createWorker, type BriefingJobResult } from "../pa/worker.js";
+import { clockFileSchema, reportSchema } from "../schemas/index.js";
+import { createFileStore } from "../store/index.js";
+import { createHandler } from "../server/handler.js";
+import { runDaily } from "./daily.js";
+import { createModel, readConfig, readLimits, readUserId, type CliDeps } from "./run.js";
+
+const REPORT_ID = /^\d{4}-\d{2}-\d{2}-ai$/;
+const ERROR_CHARS = 500;
+
+function isEnoent(error: unknown): boolean {
+  return typeof error === "object" && error !== null && "code" in error && error.code === "ENOENT";
+}
+
+function clip(text: string, max: number): string {
+  return Array.from(text).slice(0, max).join("");
+}
+
+function redact(text: string, secrets: readonly string[]): string {
+  let out = text;
+  for (const secret of secrets) {
+    if (secret.length === 0) continue;
+    out = out.split(secret).join("***");
+  }
+  return out;
+}
+
+function errorText(error: unknown): string {
+  if (error instanceof Error && error.message.length > 0) return error.message;
+  return "未知错误";
+}
+
+function readPort(raw: string | undefined): number | null {
+  if (raw === undefined || raw.trim() === "") return 4173;
+  const text = raw.trim();
+  if (!/^[0-9]+$/.test(text)) return null;
+  const port = Number(text);
+  if (!Number.isInteger(port) || port < 1024 || port > 65535) return null;
+  return port;
+}
+
+function readText(deps: CliDeps, path: string): string | null {
+  if (deps.readFile !== undefined) return deps.readFile(path);
+  try {
+    return readFileSync(path, "utf8");
+  } catch (error) {
+    if (isEnoent(error)) return null;
+    throw error;
+  }
+}
+
+function waitForAbort(signal: AbortSignal): Promise<void> {
+  if (signal.aborted) return Promise.resolve();
+  return new Promise((resolve) => {
+    signal.addEventListener("abort", () => resolve(), { once: true });
+  });
+}
+
+export async function runServe(deps: CliDeps): Promise<number> {
+  const port = readPort(deps.env.LUMI_PORT);
+  if (port === null) {
+    deps.stderr("配置错误: LUMI_PORT 必须是 1024 到 65535 之间的整数\n");
+    return 2;
+  }
+  const configured = readConfig(deps.env);
+  if (!configured.ok) {
+    deps.stderr(`${configured.message}\n`);
+    return 2;
+  }
+  const limits = readLimits(deps.env);
+  if (!limits.ok) {
+    deps.stderr(`${limits.message}\n`);
+    return 2;
+  }
+  const user = readUserId(deps.env);
+  if (!user.ok) {
+    deps.stderr(`${user.message}\n`);
+    return 2;
+  }
+  if (deps.listen === undefined) {
+    deps.stderr("配置错误: 缺少监听实现\n");
+    return 2;
+  }
+
+  const { config } = configured;
+  const secrets = [config.LUMI_LLM_API_KEY, config.LUMI_SEARCH_API_KEY];
+  let model;
+  let search;
+  try {
+    model = deps.model ?? createModel(config, deps.fetchImpl);
+    search =
+      deps.searchProvider ??
+      createKimiSearchProvider({
+        baseUrl: config.LUMI_SEARCH_BASE_URL,
+        apiKey: config.LUMI_SEARCH_API_KEY,
+        fetchImpl: deps.fetchImpl,
+      });
+  } catch (error) {
+    if (error instanceof ModelConfigError) {
+      deps.stderr(`配置错误: ${redact(error.message, secrets)}\n`);
+      return 2;
+    }
+    throw error;
+  }
+
+  const store = createFileStore("data");
+  let clockOffset: number;
+  try {
+    clockOffset = store.read("clock", clockFileSchema, { version: 1, offsetMs: 0 }).offsetMs;
+  } catch (error) {
+    deps.stderr(`${redact(errorText(error), secrets)}\n`);
+    return 1;
+  }
+  const clock = createClock(deps.now, clockOffset);
+  const csrfToken = randomBytes(16).toString("hex");
+
+  const runBriefingJob = async (): Promise<BriefingJobResult> => {
+    const now = clock.now();
+    try {
+      await runDaily({
+        deps: { ...deps, now: () => clock.now() },
+        model,
+        search,
+        limits: limits.limits,
+        secrets,
+        userId: user.userId,
+      });
+    } catch (error) {
+      return { reportId: null, error: clip(redact(errorText(error), secrets), ERROR_CHARS) };
+    }
+    const reportId = `${localDate(now)}-ai`;
+    if (!REPORT_ID.test(reportId)) return { reportId: null, error: "晨会日期不合法" };
+    const text = readText(deps, `reports/${reportId}.json`);
+    if (text === null) return { reportId: null, error: "没有读到晨会报告" };
+    try {
+      const parsed = reportSchema.safeParse(JSON.parse(text));
+      if (!parsed.success) return { reportId: null, error: "晨会报告未通过校验" };
+    } catch (error) {
+      return { reportId: null, error: clip(redact(errorText(error), secrets), ERROR_CHARS) };
+    }
+    return { reportId };
+  };
+
+  const worker = createWorker({
+    store,
+    clock,
+    userId: user.userId,
+    random: Math.random,
+    redactSecrets: secrets,
+    runBriefingJob,
+  });
+  const handler = createHandler({
+    store,
+    clock,
+    userId: user.userId,
+    port,
+    csrfToken,
+    worker,
+    briefingJobState: () => worker.briefingJobState(),
+    readReport: (reportId) => {
+      if (!REPORT_ID.test(reportId)) return null;
+      const text = readText(deps, `reports/${reportId}.json`);
+      if (text === null) return null;
+      try {
+        const parsed = reportSchema.safeParse(JSON.parse(text));
+        return parsed.success ? parsed.data : null;
+      } catch {
+        return null;
+      }
+    },
+  });
+
+  let server: { close(): Promise<void> };
+  try {
+    server = await deps.listen({ host: "127.0.0.1", port, handler });
+  } catch (error) {
+    deps.stderr(`${redact(errorText(error), secrets)}\n`);
+    return 1;
+  }
+  deps.stdout(`Lumi 已启动:http://127.0.0.1:${port}(按 Ctrl+C 停止)\n`);
+  worker.start();
+  try {
+    await waitForAbort(deps.signal);
+  } finally {
+    worker.stop();
+    await server.close();
+  }
+  return 0;
+}

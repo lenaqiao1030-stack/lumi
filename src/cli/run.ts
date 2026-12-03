@@ -22,6 +22,7 @@ import {
 } from "../tools/index.js";
 import { z } from "zod";
 import { userIdSchema } from "../schemas/index.js";
+import type { AppRequest, AppResponse } from "../server/handler.js";
 import { runDaily } from "./daily.js";
 import { runEval } from "./eval.js";
 import { formatEventLine, statusReason } from "./output.js";
@@ -162,6 +163,9 @@ const USAGE = [
   "pnpm lumi eval",
   "  用固定材料跑写作评测并打分,结果写入 evals/results。",
   "",
+  "pnpm lumi serve",
+  "  只在 127.0.0.1 启动本机网页。端口用 LUMI_PORT,默认 4173。",
+  "",
   "pnpm lumi --help",
   "  显示本说明。",
   "",
@@ -201,6 +205,11 @@ export interface CliDeps {
   writeFile?: (path: string, content: string) => void;
   readFile?: (path: string) => string | null;
   listFiles?: (dir: string) => string[];
+  listen?: (opts: {
+    host: "127.0.0.1";
+    port: number;
+    handler: (req: AppRequest) => Promise<AppResponse>;
+  }) => Promise<{ close(): Promise<void> }>;
 }
 
 type ParsedArgs =
@@ -208,6 +217,7 @@ type ParsedArgs =
   | { kind: "question"; question: string }
   | { kind: "daily" }
   | { kind: "eval" }
+  | { kind: "serve" }
   | { kind: "invalid" };
 
 function charLength(text: string): number {
@@ -218,6 +228,7 @@ function parseArgs(argv: readonly string[]): ParsedArgs {
   if (argv.length === 1 && argv[0] === "--help") return { kind: "help" };
   if (argv[0] === "daily") return argv.length === 1 ? { kind: "daily" } : { kind: "invalid" };
   if (argv[0] === "eval") return argv.length === 1 ? { kind: "eval" } : { kind: "invalid" };
+  if (argv[0] === "serve") return argv.length === 1 ? { kind: "serve" } : { kind: "invalid" };
   if (argv.length !== 1) return { kind: "invalid" };
   const raw = argv[0];
   if (raw === undefined) return { kind: "invalid" };
@@ -241,7 +252,7 @@ function configIssue(name: string): string {
   return name;
 }
 
-function readUserId(
+export function readUserId(
   env: Record<string, string | undefined>,
 ): { ok: true; userId: string } | { ok: false; message: string } {
   const raw = env.LUMI_USER_ID;
@@ -253,7 +264,7 @@ function readUserId(
   return { ok: true, userId: trimmed };
 }
 
-function readConfig(
+export function readConfig(
   env: Record<string, string | undefined>,
 ): { ok: true; config: CliConfig } | { ok: false; message: string } {
   const missing = REQUIRED_VARS.filter((name) => isBlank(env[name]));
@@ -308,7 +319,7 @@ function exitCodeOf(status: RunStatus): number {
   return 1;
 }
 
-function createModel(config: CliConfig, fetchImpl: typeof fetch): ModelClient {
+export function createModel(config: CliConfig, fetchImpl: typeof fetch): ModelClient {
   const options: OpenAICompatibleConfig = {
     baseUrl: config.LUMI_LLM_BASE_URL,
     apiKey: config.LUMI_LLM_API_KEY,
@@ -348,6 +359,10 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
   if (parsed.kind === "invalid") {
     deps.stderr(`${USAGE}\n`);
     return 2;
+  }
+  if (parsed.kind === "serve") {
+    const { runServe } = await import("./serve.js");
+    return runServe(deps);
   }
 
   const configured = readConfig(deps.env);

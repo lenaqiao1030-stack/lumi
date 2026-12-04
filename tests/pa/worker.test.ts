@@ -197,6 +197,71 @@ describe("pa worker", () => {
     expect(JSON.stringify(events)).not.toContain(secret);
   });
 
+  it("AC-8: 入队 job_done 时 store.write 抛错不产生未处理拒绝,复位后仍可继续", async () => {
+    const secret = "secret-key-9f3c";
+    const memory = createMemoryStore();
+    const logs: string[] = [];
+    const rejections: unknown[] = [];
+    const onRejection = (reason: unknown): void => {
+      rejections.push(reason);
+    };
+    process.on("unhandledRejection", onRejection);
+    const store: Store = {
+      read(name, schema, empty) {
+        return memory.read(name, schema, empty);
+      },
+      write(name, schema, value) {
+        if (name === "events" && JSON.stringify(value).includes('"job_done"')) {
+          throw new Error(`写入失败 ${secret}`);
+        }
+        memory.write(name, schema, value);
+      },
+    };
+    try {
+      const worker = createWorker(
+        baseCtx({
+          store,
+          stderr: (text) => {
+            logs.push(text);
+          },
+          runBriefingJob: async () => ({ reportId: "2026-12-03-ai" }),
+        }),
+      );
+      const seeded = enqueue(emptyEvents(), { userId: USER, type: "generate_briefing", payload: {} }, NOW, () => 0);
+      store.write("events", eventsFileSchema, seeded.file);
+      await worker.runOnce();
+      expect(worker.briefingJobState().running).toBe(true);
+      await flushMicrotasks();
+      await flushMicrotasks();
+      await flushMicrotasks();
+
+      expect(worker.briefingJobState()).toEqual({ running: false, startedAt: null });
+      const logged = logs.join("");
+      expect(logged).toContain("晨会 job_done 入队失败");
+      expect(logged).toContain("***");
+      expect(logged).not.toContain(secret);
+      expect(rejections).toEqual([]);
+
+      const current = memory.read("events", eventsFileSchema, emptyEvents());
+      const follow = enqueue(
+        current,
+        { userId: USER, type: "delegate_text", payload: { text: "继续" } },
+        NOW,
+        () => 0.4,
+      );
+      memory.write("events", eventsFileSchema, follow.file);
+      expect(await worker.runOnce()).toBe(true);
+      const after = memory.read("events", eventsFileSchema, emptyEvents());
+      const continued = after.items.find((item) => item.type === "delegate_text");
+      expect(continued?.status).toBe("failed");
+      expect(continued?.error).toContain("暂不支持的事件类型:delegate_text");
+      await flushMicrotasks();
+      expect(rejections).toEqual([]);
+    } finally {
+      process.off("unhandledRejection", onRejection);
+    }
+  });
+
   it("AC-9: 未知类型标 failed;单条抛错不阻塞下一条", async () => {
     const store = createMemoryStore();
 

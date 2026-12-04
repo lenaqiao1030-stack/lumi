@@ -152,6 +152,9 @@ export async function runServe(deps: CliDeps): Promise<number> {
     userId: user.userId,
     random: Math.random,
     redactSecrets: secrets,
+    stderr: (text) => {
+      deps.stderr(text);
+    },
     runBriefingJob,
   });
   const handler = createHandler({

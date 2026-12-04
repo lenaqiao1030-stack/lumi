@@ -41,6 +41,7 @@ export interface WorkerContext {
   userId: string;
   random: () => number;
   redactSecrets?: readonly string[];
+  stderr?: (text: string) => void;
   runBriefingJob?: () => Promise<BriefingJobResult>;
   runDaily?: (input: {
     deps: CliDeps;
@@ -229,6 +230,22 @@ export function createWorker(ctx: WorkerContext): Worker {
     appendEvent({ userId: ctx.userId, type: "job_done", payload });
   }
 
+  function reportWatchError(error: unknown): void {
+    const message = clean(errorText(error));
+    const line = JSON.stringify({
+      level: "error",
+      run_id: null,
+      component: "pa.worker",
+      msg: "晨会 job_done 入队失败",
+      error: message,
+    });
+    try {
+      ctx.stderr?.(`${line}\n`);
+    } catch {
+      // 日志输出失败时不再抛,避免变成未处理拒绝。
+    }
+  }
+
   function watch(job: Promise<BriefingJobResult>): void {
     let chain = job.then(
       (result) => result,
@@ -240,17 +257,21 @@ export function createWorker(ctx: WorkerContext): Worker {
     for (let hop = 0; hop < hops; hop += 1) {
       chain = chain.then((result) => result);
     }
-    void chain.then((result) => {
-      jobState = { running: false, startedAt: null };
-      try {
-        commitJobDone(result);
-      } catch (error) {
+    void chain
+      .then((result) => {
         jobState = { running: false, startedAt: null };
+        try {
+          commitJobDone(result);
+        } catch (error) {
+          jobState = { running: false, startedAt: null };
+          reportWatchError(error);
+        }
         kick();
-        throw error;
-      }
-      kick();
-    });
+      })
+      .catch((error: unknown) => {
+        jobState = { running: false, startedAt: null };
+        reportWatchError(error);
+      });
   }
 
   function writeBriefing(reportId: string | null): void {

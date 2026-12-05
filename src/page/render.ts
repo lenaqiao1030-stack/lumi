@@ -63,7 +63,7 @@ footer {
 }
 `.trim();
 
-function escapeHtml(text: string): string {
+export function escapeHtml(text: string): string {
   return text
     .replaceAll("&", "&amp;")
     .replaceAll("<", "&lt;")
@@ -208,18 +208,24 @@ function renderDegradations(report: Report): string {
   return `<section class="degradations"><ul>${items}</ul></section>`;
 }
 
-export function renderReportPage(report: Report): string {
+export function renderReportSection(report: Report): string {
   const sources = sourceById(report.sources);
+  return [
+    `<p class="summary">${escapeHtml(report.summary)}</p>`,
+    renderDegradations(report),
+    ...report.cards.map((card) => renderCard(card, sources)),
+    renderSources(report.sources),
+  ].join("");
+}
+
+export function renderReportPage(report: Report): string {
   const body = [
     "<header>",
     `<p class="date">${escapeHtml(report.date)}</p>`,
     '<p class="domain">AI</p>',
     '<p><a href="index.html">往期</a></p>',
     "</header>",
-    `<p class="summary">${escapeHtml(report.summary)}</p>`,
-    renderDegradations(report),
-    ...report.cards.map((card) => renderCard(card, sources)),
-    renderSources(report.sources),
+    renderReportSection(report),
     `<footer>由 Lumi 生成 · ${escapeHtml(report.date)}</footer>`,
   ].join("");
   return documentPage(`Lumi AI 日报 ${report.date}`, body);

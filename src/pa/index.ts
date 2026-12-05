@@ -9,6 +9,13 @@ export {
   type EnqueueInput,
 } from "./inbox.js";
 export {
+  createWorker,
+  type BriefingJobResult,
+  type BriefingJobState,
+  type Worker,
+  type WorkerContext,
+} from "./worker.js";
+export {
   TaskTransitionError,
   closeTask,
   confirmTask,

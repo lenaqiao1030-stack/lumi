@@ -2,28 +2,25 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { clockFileSchema, tasksFileSchema } from "../../src/schemas/index.js";
+import { clockFileSchema, goalsFileSchema } from "../../src/schemas/index.js";
 import { createFileStore, createMemoryStore, StoreCorruptError, type FsLike, type Store } from "../../src/store/index.js";
 
 const ISO = "2026-12-10T01:02:03.000Z";
 const emptyClock = { version: 1 as const, offsetMs: -1 };
 const clockValue = { version: 1 as const, offsetMs: 12 };
-const taskValue = {
+const goalValue = {
   version: 1 as const,
   items: [
     {
-      id: "t_abc123def456",
+      id: "g_abc123def456",
       userId: "user_1",
-      kind: "remind" as const,
-      label: "提醒喝水",
-      query: "",
-      origin: { kind: "text" as const, text: "记得喝水" },
-      status: "proposed" as const,
-      nextCheckAt: ISO,
-      checksLeft: 1,
+      title: "提醒喝水",
+      deadline: null,
+      status: "active" as const,
+      context: [],
+      endedAt: null,
+      sourceMessageId: null,
       createdAt: ISO,
-      confirmedAt: null,
-      closedAt: null,
     },
   ],
 };
@@ -49,8 +46,8 @@ function expectStoreBehavior(store: Store, readRaw?: () => string): void {
 
   store.write("clock", clockFileSchema, clockValue);
   expect(store.read("clock", clockFileSchema, emptyClock)).toEqual(clockValue);
-  store.write("tasks", tasksFileSchema, taskValue);
-  expect(store.read("tasks", tasksFileSchema, { version: 1, items: [] })).toEqual(taskValue);
+  store.write("goals", goalsFileSchema, goalValue);
+  expect(store.read("goals", goalsFileSchema, { version: 1, items: [] })).toEqual(goalValue);
 
   const before = store.read("clock", clockFileSchema, emptyClock);
   expect(() => store.write("clock", clockFileSchema, { version: 2, offsetMs: 0 })).toThrow();
@@ -69,8 +66,8 @@ describe("store", () => {
     expectStoreBehavior(memoryStore);
     expectStoreBehavior(fileStore, () => readFileSync(join(dir, "clock.json"), "utf8"));
     expect(existsSync(join(dir, "clock.json"))).toBe(true);
-    expect(memoryStore.read("tasks", tasksFileSchema, { version: 1, items: [] })).toEqual(
-      fileStore.read("tasks", tasksFileSchema, { version: 1, items: [] }),
+    expect(memoryStore.read("goals", goalsFileSchema, { version: 1, items: [] })).toEqual(
+      fileStore.read("goals", goalsFileSchema, { version: 1, items: [] }),
     );
   });
 
@@ -111,29 +108,29 @@ describe("store", () => {
     const dir = tempDir();
     mkdirSync(dir, { recursive: true });
     const store = createFileStore(dir);
-    const broken = join(dir, "tasks.json");
+    const broken = join(dir, "goals.json");
 
     writeFileSync(broken, "{");
-    expect(() => store.read("tasks", tasksFileSchema, { version: 1, items: [] })).toThrow(StoreCorruptError);
+    expect(() => store.read("goals", goalsFileSchema, { version: 1, items: [] })).toThrow(StoreCorruptError);
     try {
-      store.read("tasks", tasksFileSchema, { version: 1, items: [] });
+      store.read("goals", goalsFileSchema, { version: 1, items: [] });
     } catch (error) {
       expect(error).toBeInstanceOf(StoreCorruptError);
       if (error instanceof StoreCorruptError) {
-        expect(error.fileName).toBe("tasks.json");
-        expect(error.message).toContain("tasks.json");
+        expect(error.fileName).toBe("goals.json");
+        expect(error.message).toContain("goals.json");
         expect(error.message).toContain("JSON");
       }
     }
 
     writeFileSync(broken, '{"items":[]}\n');
     try {
-      store.read("tasks", tasksFileSchema, { version: 1, items: [] });
+      store.read("goals", goalsFileSchema, { version: 1, items: [] });
       expect.fail("应该抛出 StoreCorruptError");
     } catch (error) {
       expect(error).toBeInstanceOf(StoreCorruptError);
       if (error instanceof StoreCorruptError) {
-        expect(error.message).toContain("tasks.json");
+        expect(error.message).toContain("goals.json");
         expect(error.reason).toMatch(/version/);
       }
     }

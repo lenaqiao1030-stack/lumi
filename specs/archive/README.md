@@ -5,3 +5,4 @@
 - 自动派活只读 specs/ 顶层的文件,这里的 spec 不会再被派活。
 - 收进来的条件:实现 PR 已合并,并且没有还没实现的 spec 依赖它。
 - 正在做和待做的 spec 在 specs/ 顶层;产品与技术设计见 docs/design/prd.md 和 docs/design/tech.md。
+- 例外:AUTO-01 与 AUTO-03 留在 specs/ 顶层,因为它们的附录是派活脚本在用的指令模板,tests/auto-loop 的测试会直接读取。

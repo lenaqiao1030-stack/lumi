@@ -1,7 +1,8 @@
 import { createClock, localDate } from "../../../src/pa/index.js";
 import { type Report, briefingsFileSchema, clockFileSchema, eventsFileSchema, type Briefing } from "../../../src/schemas/index.js";
 import { createMemoryStore, type Store } from "../../../src/store/index.js";
-import { createHandler, type AppRequest } from "../../../src/server/handler.js";
+import { createHandler, type AppRequest, type UndoState } from "../../../src/server/handler.js";
+import { DEFAULT_RULES, type Rules } from "../../../src/server/rules.js";
 import { createWorker, type WorkerContext } from "../../../src/pa/worker.js";
 
 export const DEFAULT_PORT = 4173;
@@ -38,6 +39,8 @@ export interface HarnessOptions {
     startedAt: string | null;
   };
   worker?: ReturnType<typeof createWorker>;
+  rules?: Rules;
+  undoState?: UndoState;
 }
 
 export interface TestHarness {
@@ -134,15 +137,13 @@ export function createHarness(options: HarnessOptions = {}): TestHarness {
     port,
     csrfToken,
     worker,
+    rules: options.rules ?? DEFAULT_RULES,
+    undoState: options.undoState,
     readReport: (reportId: string) => {
       if (!/^\d{4}-\d{2}-\d{2}-ai$/.test(reportId)) return null;
       return reports.get(reportId) ?? null;
     },
-    briefingJobState: () =>
-      options.briefingJob ?? {
-        running: false,
-        startedAt: null,
-      },
+    briefingJobState: () => options.briefingJob ?? worker.briefingJobState(),
   });
 
   return { store, clock, port, csrfToken, userId, handler, worker, date };

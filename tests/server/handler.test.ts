@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { clock } from "../../src/server/copy.js";
 import { renderReportSection } from "../../src/page/render.js";
 import { briefingsFileSchema, eventsFileSchema, type Report } from "../../src/schemas/index.js";
 import {
@@ -19,9 +20,9 @@ function layoutAssertions(html: string): void {
   expect(html).toContain('<html lang="zh-CN">');
   expect(html).toContain('<meta name="viewport" content="width=device-width, initial-scale=1">');
   expect(html).toContain(`<meta http-equiv="Content-Security-Policy" content="${CSP}">`);
-  expect(html).toContain("晨会");
-  expect(html).toContain("往期");
-  expect(html).toContain("关于");
+  expect(html).toContain("看板");
+  expect(html).toContain("追踪");
+  expect(html).toContain("关于 Lumi");
 }
 
 function sampleReport(date: string, summary = "晨会新闻摘要。"): Report {
@@ -60,15 +61,17 @@ function sampleReport(date: string, summary = "晨会新闻摘要。"): Report {
 }
 
 describe("server handler", () => {
-  it("AC-1: GET / 无晨会时含提示、csrf 表单与统一版式", async () => {
+  it("AC-1: GET / 无早报时含看板版式;生成按钮与 csrf 在 /demo", async () => {
     const { handler, port, csrfToken } = createHarness();
     const response = await handler(getRequest("/", {}, port));
     expect(response.status).toBe(200);
     layoutAssertions(response.body);
-    expect(response.body).toContain("还没有晨会");
-    expect(response.body).toContain('name="csrf"');
-    expect(response.body).toContain(csrfToken);
-    expect(response.body).toContain("生成今天的晨会");
+    expect(response.body).toContain("今天的早报还没生成。");
+    const demo = await handler(getRequest("/demo", {}, port));
+    expect(demo.status).toBe(200);
+    expect(demo.body).toContain('name="csrf"');
+    expect(demo.body).toContain(csrfToken);
+    expect(demo.body).toContain("现在生成早报");
   });
 
   it("AC-2: GET / 展示最新晨会且新闻栏等于 renderReportSection", async () => {
@@ -94,24 +97,25 @@ describe("server handler", () => {
     harness.store.write("briefings", briefingsFileSchema, { version: 1, items: [older, newer] });
     const response = await harness.handler(getRequest("/", {}, harness.port));
     expect(response.status).toBe(200);
-    expect(response.body).toContain(`晨会 · ${date}`);
-    expect(response.body).toContain("今天你该知道的");
+    expect(response.body).toContain("看板");
+    expect(response.body).toContain("AI 早报");
     expect(response.body).toContain("最新晨会摘要");
     expect(response.body).not.toContain("旧晨会摘要");
     const section = renderReportSection(sampleReport(date, "最新晨会摘要"));
     expect(response.body).toContain(section);
   });
 
-  it("AC-3: 长任务运行中首页显示生成中、refresh 且无按钮", async () => {
+  it("AC-3: 长任务运行中 /demo 显示生成中、refresh 且无按钮", async () => {
     const startedAt = "2026-12-03T08:00:00.000Z";
     const { handler, port } = createHarness({
       briefingJob: { running: true, startedAt },
     });
-    const response = await handler(getRequest("/", {}, port));
+    const response = await handler(getRequest("/demo", {}, port));
     expect(response.status).toBe(200);
-    expect(response.body).toContain("晨会生成中");
-    expect(response.body).toContain("约需 7 分钟");
+    expect(response.body).toContain("早报生成中，开始于");
+    expect(response.body).toContain(clock(new Date(startedAt)));
     expect(response.body).toContain('<meta http-equiv="refresh" content="15">');
+    expect(response.body).not.toContain("现在生成早报");
     expect(response.body).not.toContain("生成今天的晨会");
   });
 
@@ -225,24 +229,30 @@ describe("server handler", () => {
       createdAt: "2026-12-03T09:00:00.000Z",
     });
     store.write("briefings", briefingsFileSchema, { version: 1, items: [first, second] });
-    const list = await handler(getRequest("/briefings", {}, port));
+    const legacy = await handler(getRequest("/briefings", {}, port));
+    expect(legacy.status).toBe(301);
+    expect(legacy.headers.location).toBe("/news");
+    const list = await handler(getRequest("/news", {}, port));
     expect(list.status).toBe(200);
-    const newerIndex = list.body.indexOf("2026-12-03");
-    const olderIndex = list.body.indexOf("2026-12-01");
+    const newerIndex = list.body.indexOf("12月3日");
+    const olderIndex = list.body.indexOf("12月1日");
     expect(newerIndex).toBeGreaterThan(-1);
     expect(olderIndex).toBeGreaterThan(-1);
     expect(newerIndex).toBeLessThan(olderIndex);
 
-    const detail = await handler(getRequest("/briefings/b_2026-12-03_bbbb", {}, port));
+    const legacyDetail = await handler(getRequest("/briefings/b_2026-12-03_bbbb", {}, port));
+    expect(legacyDetail.status).toBe(301);
+    expect(legacyDetail.headers.location).toBe("/news/b_2026-12-03_bbbb");
+    const detail = await handler(getRequest("/news/b_2026-12-03_bbbb", {}, port));
     expect(detail.status).toBe(200);
-    expect(detail.body).toContain("今天你该知道的");
+    expect(detail.body).toContain(renderReportSection(sampleReport(date)));
     expect(detail.body).not.toContain("生成今天的晨会");
 
-    const missing = await handler(getRequest("/briefings/b_2099-01-01_zzzz", {}, port));
+    const missing = await handler(getRequest("/news/b_2099-01-01_zzzz", {}, port));
     expect(missing.status).toBe(404);
     expect(missing.body).toContain("没有这个页面");
 
-    const badId = await handler(getRequest("/briefings/not-an-id", {}, port));
+    const badId = await handler(getRequest("/news/not-an-id", {}, port));
     expect(badId.status).toBe(404);
 
     const unknown = await handler(getRequest("/nope", {}, port));
@@ -259,7 +269,8 @@ describe("server handler", () => {
     const about = await handler(getRequest("/about", {}, port));
     expect(about.status).toBe(200);
     expect(about.body).toContain("关于 Lumi");
-    expect(about.body).toContain("事件收件箱管可靠");
+    expect(about.body).toContain("还没有写。");
+    expect(about.body).not.toContain("事件收件箱管可靠");
   });
 
   it("AC-11: 报告标题转义且页面无脚本标签与事件属性;非法 reportId 不读文件", async () => {

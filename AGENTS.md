@@ -8,7 +8,7 @@ Lumi 是一个从「每日个性化报纸」切入、逐步成长为全面个人
 
 ## 2. 必读文档
 
-- 设计文档:`docs/design/lumi.md`(产品、架构、数据结构的唯一事实来源)
+- 产品需求:`docs/design/prd.md`(Lumi PRD v1);技术设计:`docs/design/tech.md`(Lumi 技术文档 v4)。两者是产品、架构、数据结构的唯一事实来源;`docs/design/lumi.md` 已下线
 - 当前任务的 spec:`specs/` 下对应文件,或 `docs/requests/REQ-xxx/spec.md`
 - 与设计文档冲突时,以 spec 为准并在 PR 回执的「偏离」一栏说明;spec 不清楚时停下来问,不要猜
 

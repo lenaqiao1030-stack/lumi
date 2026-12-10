@@ -130,9 +130,17 @@ function hasControl(value: string): boolean {
 }
 
 function safeRet(raw: string | null): string {
-  if (raw === null || !raw.startsWith("/") || raw.startsWith("//")) return "/";
+  if (raw === null || !raw.startsWith("/") || raw.startsWith("//") || raw.includes("\\")) return "/";
   if (hasControl(raw)) return "/";
-  return raw;
+  let url: URL;
+  try {
+    url = new URL(raw, "http://127.0.0.1");
+  } catch {
+    return "/";
+  }
+  if (url.origin !== "http://127.0.0.1") return "/";
+  if (!url.pathname.startsWith("/") || url.pathname.startsWith("//")) return "/";
+  return url.pathname + url.search;
 }
 
 function without(pathname: string, query: URLSearchParams, key: string): string {

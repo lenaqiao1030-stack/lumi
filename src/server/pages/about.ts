@@ -27,7 +27,7 @@ export function viewMemory(
 ): { aboutText: string; facts: ShownFact[] } {
   const facts = file.items.flatMap((item) => {
     if (item.text.length === 0) return [];
-    if (item.userId !== undefined && item.userId !== userId) return [];
+    if (item.userId !== userId) return [];
     const raw = item.updatedAt ?? item.createdAt;
     const parsed = raw === undefined ? null : new Date(raw);
     const on = parsed !== null && !Number.isNaN(parsed.getTime()) ? parsed : null;

@@ -169,6 +169,7 @@ describe("P-04 页面骨架", () => {
       items: [
         { userId: "me", text: "喜欢早起", updatedAt },
         { userId: "other", text: "不该看见", updatedAt },
+        { text: "没有主人", updatedAt },
       ],
     });
     const about = await tuned.handler(getRequest("/about", {}, tuned.port));
@@ -179,6 +180,7 @@ describe("P-04 页面骨架", () => {
     expect(about.body).toContain("喜欢早起");
     expect(about.body).toContain(dateLabel(new Date(updatedAt)) + " 更新 · 来自对话");
     expect(about.body).not.toContain("不该看见");
+    expect(about.body).not.toContain("没有主人");
     expect(about.body).not.toContain(COPY.aboutYouEmpty);
   });
 
@@ -266,6 +268,7 @@ describe("P-04 页面骨架", () => {
       expect((await send({ ret: "/watches" })).headers.location).toBe("/watches");
       expect((await send({ ret: "https://x.com" })).headers.location).toBe("/");
       expect((await send({ ret: "//x.com" })).headers.location).toBe("/");
+      expect((await send({ ret: "/\\x.com" })).headers.location).toBe("/");
       expect((await send({})).headers.location).toBe("/");
     } finally {
       harness.worker.stop();

@@ -13,8 +13,8 @@ function emptyFile(): EventsFile {
 function textInput(dedupeKey?: string) {
   return {
     userId: "u1",
-    type: "delegate_text" as const,
-    payload: { text: "记得买牛奶" },
+    type: "chat_send" as const,
+    payload: { text: "记得买牛奶", context: null },
     ...(dedupeKey === undefined ? {} : { dedupeKey }),
   };
 }
@@ -62,7 +62,7 @@ describe("inbox", () => {
     expect(otherUser.event).not.toBe(first.event);
     expect(otherUser.event.userId).toBe("u2");
     expect(otherUser.file.items[0]).toBe(first.event);
-    expect(otherUser.event.payload).toEqual({ text: "记得买牛奶" });
+    expect(otherUser.event.payload).toEqual({ text: "记得买牛奶", context: null });
 
     const withoutKey = enqueue(emptyFile(), { userId: "u1", type: "generate_briefing", payload: {} }, NOW, () => 0);
     const another = enqueue(withoutKey.file, { userId: "u1", type: "generate_briefing", payload: {} }, LATER, () => 0);
@@ -70,13 +70,13 @@ describe("inbox", () => {
     expect(another.file.items).toHaveLength(2);
 
     const snapshot = structuredClone(first.file);
-    expect(() => enqueue(first.file, { userId: "u1", type: "delegate_text", payload: { text: "" } }, NOW)).toThrow(
-      ZodError,
-    );
+    expect(() =>
+      enqueue(first.file, { userId: "u1", type: "chat_send", payload: { text: "", context: null } }, NOW),
+    ).toThrow(ZodError);
     expect(first.file).toEqual(snapshot);
-    expect(() => enqueue(first.file, { userId: "u1", type: "reject", payload: { text: "不匹配" } }, NOW)).toThrow(
-      ZodError,
-    );
+    expect(() =>
+      enqueue(first.file, { userId: "u1", type: "notice_dismiss", payload: { text: "不匹配", context: null } }, NOW),
+    ).toThrow(ZodError);
     expect(first.file.items).toHaveLength(1);
   });
 

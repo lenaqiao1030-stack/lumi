@@ -16,7 +16,9 @@ function suffix(length: number, random: () => number): string {
   return out;
 }
 
-export function newId(prefix: "t" | "r" | "e" | "n", random: () => number = Math.random): string {
+export type IdPrefix = "g" | "t" | "w" | "r" | "m" | "s" | "n" | "c" | "j" | "k" | "u" | "e";
+
+export function newId(prefix: IdPrefix, random: () => number = Math.random): string {
   return `${prefix}_${suffix(12, random)}`;
 }
 
@@ -30,6 +32,7 @@ export function nextFactId(memoryFile: MemoryFile): { id: string; file: MemoryFi
     file: {
       version: memoryFile.version,
       nextFactNumber: memoryFile.nextFactNumber + 1,
+      aboutYou: { ...memoryFile.aboutYou },
       items: [...memoryFile.items],
     },
   };

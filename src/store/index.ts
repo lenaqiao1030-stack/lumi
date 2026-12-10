@@ -2,7 +2,21 @@ import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { ZodError, ZodType } from "zod";
 
-export type StoreName = "tasks" | "runs" | "events" | "notices" | "briefings" | "memory" | "clock";
+export type StoreName =
+  | "goals"
+  | "todos"
+  | "watches"
+  | "runs"
+  | "materials"
+  | "suggestions"
+  | "notices"
+  | "messages"
+  | "jobs"
+  | "events"
+  | "briefings"
+  | "memory"
+  | "settings"
+  | "clock";
 
 export class StoreCorruptError extends Error {
   readonly fileName: string;

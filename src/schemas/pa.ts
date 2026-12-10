@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { dateSchema, idSchema, sourceSchema, taskKindSchema, userIdSchema } from "./report.js";
+import { dateSchema, idSchema, sourceSchema, userIdSchema } from "./report.js";
 
 function textOf(min: number, max: number) {
   return z.string().refine((value) => {
@@ -14,68 +14,380 @@ function isUtcIso(value: string): boolean {
 }
 
 const isoSchema = z.string().refine(isUtcIso, "必须是 UTC ISO 时间");
-const taskIdSchema = z.string().regex(/^t_[a-z0-9]{12}$/);
+const clockTimeSchema = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, "必须是 HH:MM");
+
+const goalIdSchema = z.string().regex(/^g_[a-z0-9]{12}$/);
+const todoIdSchema = z.string().regex(/^t_[a-z0-9]{12}$/);
+const watchIdSchema = z.string().regex(/^w_[a-z0-9]{12}$/);
 const runIdSchema = z.string().regex(/^r_[a-z0-9]{12}$/);
-const eventIdSchema = z.string().regex(/^e_[a-z0-9]{12}$/);
+const materialIdSchema = z.string().regex(/^m_[a-z0-9]{12}$/);
+const suggestionIdSchema = z.string().regex(/^s_[a-z0-9]{12}$/);
 const noticeIdSchema = z.string().regex(/^n_[a-z0-9]{12}$/);
+const messageIdSchema = z.string().regex(/^c_[a-z0-9]{12}$/);
+const jobIdSchema = z.string().regex(/^j_[a-z0-9]{12}$/);
+const contextEntryIdSchema = z.string().regex(/^k_[a-z0-9]{12}$/);
+const undoIdSchema = z.string().regex(/^u_[a-z0-9]{12}$/);
+const eventIdSchema = z.string().regex(/^e_[a-z0-9]{12}$/);
 const memoryFactIdSchema = z.string().regex(/^m[1-9]\d*$/);
-const offsetMsSchema = z.number().int();
+
+const remindSchema = z.enum(["same_day_0800", "hour_before", "prev_day_2000", "none"]);
+const repeatSchema = z
+  .strictObject({
+    everyMinutes: z.union([z.literal(30), z.literal(60), z.literal(120)]),
+    from: clockTimeSchema,
+    to: clockTimeSchema,
+    days: z.enum(["weekdays", "everyday", "weekends"]),
+  })
+  .refine((repeat) => repeat.from < repeat.to, "from 必须早于 to");
+
+const messageContextSchema = z.strictObject({
+  kind: z.enum(["todo", "goal", "news", "material", "watch"]),
+  id: textOf(1, 80),
+});
+
+const messageCardSchema = z.strictObject({
+  kind: textOf(1, 20),
+  status: z.enum(["pending", "confirmed", "declined"]),
+  data: z.unknown(),
+  resultIds: z.array(z.string()),
+});
 
 export const cardRefSchema = z.strictObject({
   reportId: idSchema,
   cardId: idSchema,
 });
 
-export const paKindSchema = taskKindSchema.extract(["track", "remind"]);
+const goalContextEntrySchema = z.strictObject({
+  id: contextEntryIdSchema,
+  label: textOf(1, 6),
+  text: textOf(1, 60),
+  sourceMessageId: messageIdSchema.nullable(),
+  updatedAt: isoSchema,
+});
 
-export const checkOutcomeSchema = z.enum(["no_change", "progress", "concluded"]);
-
-const taskOriginSchema = z.discriminatedUnion("kind", [
-  z.strictObject({
-    kind: z.literal("card"),
-    card: cardRefSchema,
-    taskIndex: z.number().int().min(0).max(1),
-  }),
-  z.strictObject({
-    kind: z.literal("text"),
-    text: textOf(1, 200),
-  }),
-]);
-
-export const taskSchema = z
+export const goalSchema = z
   .strictObject({
-    id: taskIdSchema,
+    id: goalIdSchema,
     userId: userIdSchema,
-    kind: paKindSchema,
-    label: textOf(1, 40),
-    query: textOf(0, 80),
-    origin: taskOriginSchema,
-    status: z.enum(["proposed", "active", "done", "rejected", "expired"]),
-    nextCheckAt: isoSchema.nullable(),
-    checksLeft: z.number().int().min(0).max(5),
+    title: textOf(1, 40),
+    deadline: dateSchema.nullable(),
+    status: z.enum(["active", "achieved", "abandoned"]),
+    context: z.array(goalContextEntrySchema).max(20),
+    endedAt: isoSchema.nullable(),
+    sourceMessageId: messageIdSchema.nullable(),
     createdAt: isoSchema,
-    confirmedAt: isoSchema.nullable(),
-    closedAt: isoSchema.nullable(),
   })
-  .refine((task) => task.kind !== "track" || Array.from(task.query).length >= 1, {
-    error: "track 的 query 至少 1 字",
-    path: ["query"],
+  .refine((goal) => (goal.status === "active" ? goal.endedAt === null : goal.endedAt !== null), {
+    error: "active 时 endedAt 必须为 null,否则必须非 null",
+    path: ["endedAt"],
   });
 
-export const runSchema = z.strictObject({
-  id: runIdSchema,
-  userId: userIdSchema,
-  taskId: taskIdSchema,
-  scheduledFor: isoSchema,
-  status: z.enum(["ok", "failed"]),
-  outcome: checkOutcomeSchema.nullable(),
-  body: textOf(1, 80).nullable(),
-  urgent: z.boolean(),
-  sources: z.array(sourceSchema),
-  startedAt: isoSchema,
-  finishedAt: isoSchema,
-  error: textOf(0, 500).optional(),
+export const todoSchema = z
+  .strictObject({
+    id: todoIdSchema,
+    userId: userIdSchema,
+    title: textOf(1, 60),
+    kind: z.enum(["once", "repeat"]),
+    date: dateSchema.nullable(),
+    time: clockTimeSchema.nullable(),
+    remind: remindSchema,
+    repeat: repeatSchema.nullable(),
+    repeatLog: z
+      .strictObject({
+        date: dateSchema,
+        count: z.number().int().min(0),
+      })
+      .nullable(),
+    goalId: goalIdSchema.nullable(),
+    order: z.number().int(),
+    status: z.enum(["open", "done", "deleted"]),
+    doneAt: isoSchema.nullable(),
+    deletedAt: isoSchema.nullable(),
+    lastTouchedAt: isoSchema,
+    trimAsked: z.boolean(),
+    sourceMessageId: messageIdSchema.nullable(),
+    createdAt: isoSchema,
+  })
+  .refine((todo) => todo.kind !== "once" || (todo.repeat === null && todo.repeatLog === null), {
+    error: "once 的 repeat 与 repeatLog 必须为 null",
+    path: ["repeat"],
+  })
+  .refine((todo) => todo.kind !== "once" || todo.time === null || todo.date !== null, {
+    error: "有 time 时 date 必须非 null",
+    path: ["date"],
+  })
+  .refine(
+    (todo) =>
+      todo.kind !== "repeat" ||
+      (todo.repeat !== null && todo.date === null && todo.time === null && todo.remind === "none"),
+    {
+      error: "repeat 必须有重复规则,且 date、time 为 null、remind 为 none",
+      path: ["repeat"],
+    },
+  )
+  .refine((todo) => todo.status !== "done" || todo.doneAt !== null, {
+    error: "done 时 doneAt 必须非 null",
+    path: ["doneAt"],
+  })
+  .refine((todo) => todo.status !== "deleted" || todo.deletedAt !== null, {
+    error: "deleted 时 deletedAt 必须非 null",
+    path: ["deletedAt"],
+  });
+
+export const watchSchema = z
+  .strictObject({
+    id: watchIdSchema,
+    userId: userIdSchema,
+    query: textOf(1, 80),
+    source: z.enum(["with_todo", "explicit", "with_goal", "auto"]),
+    todoId: todoIdSchema.nullable(),
+    goalId: goalIdSchema.nullable(),
+    reason: textOf(1, 30).nullable(),
+    until: dateSchema.nullable(),
+    nextCheckAt: isoSchema.nullable(),
+    status: z.enum(["active", "ended"]),
+    endReason: z.enum(["todo_done", "todo_deleted", "goal_ended", "expired", "stopped", "removed"]).nullable(),
+    endedAt: isoSchema.nullable(),
+    createdAt: isoSchema,
+  })
+  .refine((watch) => watch.todoId === null || watch.goalId === null, {
+    error: "todoId 与 goalId 至多一个非 null",
+    path: ["goalId"],
+  })
+  .refine((watch) => watch.source !== "with_todo" || watch.todoId !== null, {
+    error: "with_todo 时 todoId 必须非 null",
+    path: ["todoId"],
+  })
+  .refine((watch) => watch.source !== "with_goal" || watch.goalId !== null, {
+    error: "with_goal 时 goalId 必须非 null",
+    path: ["goalId"],
+  })
+  .refine((watch) => (watch.source === "auto") === (watch.reason !== null), {
+    error: "auto 时 reason 必须非 null,否则必须为 null",
+    path: ["reason"],
+  })
+  .refine((watch) => {
+    const closed = watch.endReason !== null && watch.endedAt !== null;
+    const open = watch.endReason === null && watch.endedAt === null;
+    return watch.status === "ended" ? closed : open;
+  }, {
+    error: "ended 时 endReason 与 endedAt 必须非 null,active 时两者必须为 null",
+    path: ["endReason"],
+  });
+
+export const runSchema = z
+  .strictObject({
+    id: runIdSchema,
+    userId: userIdSchema,
+    watchId: watchIdSchema,
+    scheduledFor: isoSchema,
+    status: z.enum(["ok", "failed"]),
+    outcome: z.enum(["no_change", "weak", "relevant"]).nullable(),
+    timeChange: z
+      .strictObject({
+        date: dateSchema,
+        time: clockTimeSchema.nullable(),
+      })
+      .nullable(),
+    body: textOf(1, 80).nullable(),
+    sources: z.array(sourceSchema),
+    retryOf: runIdSchema.nullable(),
+    jobId: jobIdSchema.nullable(),
+    createdAt: isoSchema,
+  })
+  .refine((run) => run.status !== "failed" || run.outcome === null, {
+    error: "failed 时 outcome 必须为 null",
+    path: ["outcome"],
+  });
+
+const briefContentSchema = z.strictObject({
+  type: z.literal("brief"),
+  recent: z
+    .array(
+      z.strictObject({
+        text: textOf(1, 60),
+        sourceIds: z.array(z.string()),
+        needsDecision: z.boolean(),
+      }),
+    )
+    .min(1)
+    .max(6),
+  questions: z.array(z.strictObject({ text: textOf(1, 40) })).max(5),
 });
+
+const listContentSchema = z.strictObject({
+  type: z.literal("list"),
+  items: z
+    .array(
+      z.strictObject({
+        title: textOf(1, 60),
+        meta: textOf(0, 40),
+        sourceId: z.string(),
+      }),
+    )
+    .max(10),
+});
+
+export const materialSchema = z
+  .strictObject({
+    id: materialIdSchema,
+    userId: userIdSchema,
+    todoId: todoIdSchema.nullable(),
+    goalId: goalIdSchema.nullable(),
+    type: z.enum(["brief", "list"]),
+    title: textOf(1, 40),
+    content: z.discriminatedUnion("type", [briefContentSchema, listContentSchema]),
+    sources: z.array(sourceSchema),
+    updatedAt: isoSchema,
+    createdAt: isoSchema,
+  })
+  .refine((material) => (material.todoId === null) !== (material.goalId === null), {
+    error: "todoId 与 goalId 恰好一个非 null",
+    path: ["goalId"],
+  })
+  .refine((material) => material.content.type === material.type, {
+    error: "content.type 必须等于 type",
+    path: ["content"],
+  });
+
+export const suggestionSchema = z
+  .strictObject({
+    id: suggestionIdSchema,
+    userId: userIdSchema,
+    kind: z.enum(["time_change", "overdue", "goal_due", "ready", "trim"]),
+    todoId: todoIdSchema.nullable(),
+    goalId: goalIdSchema.nullable(),
+    materialId: materialIdSchema.nullable(),
+    runId: runIdSchema.nullable(),
+    headline: textOf(1, 40),
+    proposedDate: dateSchema.nullable(),
+    proposedTime: clockTimeSchema.nullable(),
+    status: z.enum(["queued", "shown", "resolved", "expired"]),
+    queuedFor: dateSchema.nullable(),
+    resolution: z
+      .enum(["changed", "kept", "done", "deleted", "achieved", "ended", "viewed", "retained"])
+      .nullable(),
+    createdAt: isoSchema,
+    shownAt: isoSchema.nullable(),
+    resolvedAt: isoSchema.nullable(),
+  })
+  .refine((suggestion) => suggestion.status !== "queued" || suggestion.queuedFor !== null, {
+    error: "queued 时 queuedFor 必须非 null",
+    path: ["queuedFor"],
+  })
+  .refine(
+    (suggestion) =>
+      suggestion.status !== "resolved" || (suggestion.resolution !== null && suggestion.resolvedAt !== null),
+    {
+      error: "resolved 时 resolution 与 resolvedAt 必须非 null",
+      path: ["resolution"],
+    },
+  );
+
+export const noticeSchema = z.strictObject({
+  id: noticeIdSchema,
+  userId: userIdSchema,
+  kind: z.enum(["remind", "repeat"]),
+  todoId: todoIdSchema,
+  scheduledFor: isoSchema,
+  title: textOf(1, 60),
+  createdAt: isoSchema,
+  dismissedAt: isoSchema.nullable(),
+});
+
+export const messageSchema = z.strictObject({
+  id: messageIdSchema,
+  userId: userIdSchema,
+  role: z.enum(["user", "lumi"]),
+  text: textOf(1, 500),
+  context: messageContextSchema.nullable(),
+  card: messageCardSchema.nullable(),
+  jobId: jobIdSchema.nullable(),
+  createdAt: isoSchema,
+});
+
+export const jobSchema = z.strictObject({
+  id: jobIdSchema,
+  userId: userIdSchema,
+  kind: z.enum(["chat", "check", "material", "briefing"]),
+  status: z.enum(["running", "done", "failed"]),
+  progress: z.strictObject({
+    stage: z.enum(["search", "write", "verify", "done", "failed"]),
+    pagesRead: z.number().int().min(0),
+  }),
+  messageId: messageIdSchema.nullable(),
+  targetId: textOf(1, 80).nullable(),
+  attempt: z.union([z.literal(1), z.literal(2)]),
+  startedAt: isoSchema,
+  endedAt: isoSchema.nullable(),
+  tokens: z.number().int().min(0),
+});
+
+export const memoryFactSchema = z.strictObject({
+  id: memoryFactIdSchema,
+  userId: userIdSchema,
+  text: textOf(1, 60),
+  kind: z.enum(["fact", "preference", "correction"]),
+  source: z.strictObject({
+    messageId: messageIdSchema.nullable(),
+    at: isoSchema,
+  }),
+  createdAt: isoSchema,
+  updatedAt: isoSchema,
+});
+
+export const memoryFileSchema = z.strictObject({
+  version: z.literal(1),
+  nextFactNumber: z.number().int().min(1),
+  aboutYou: z.strictObject({
+    text: textOf(0, 300),
+    savedAt: isoSchema.nullable(),
+  }),
+  items: z.array(memoryFactSchema).max(100),
+});
+
+export const settingsFileSchema = z.strictObject({
+  version: z.literal(1),
+  briefing: z.strictObject({
+    domain: z.literal("ai"),
+    time: clockTimeSchema,
+    interests: textOf(0, 500),
+    relatedFirst: z.boolean(),
+  }),
+  onboardedAt: isoSchema.nullable(),
+});
+
+export const briefingSchema = z.strictObject({
+  id: z.string().regex(/^b_\d{4}-\d{2}-\d{2}_[a-z0-9]{4}$/),
+  userId: userIdSchema,
+  date: dateSchema,
+  reportId: idSchema.nullable(),
+  digestNoticeIds: z.array(z.string()),
+  askNoticeIds: z.array(z.string()),
+  createdAt: isoSchema,
+});
+
+export const clockStateSchema = z.strictObject({
+  offsetMs: z.number().int(),
+});
+
+export const clockFileSchema = z.strictObject({
+  version: z.literal(1),
+  offsetMs: z.number().int(),
+});
+
+export function defaultSettings(): SettingsFile {
+  return {
+    version: 1,
+    briefing: {
+      domain: "ai",
+      time: "08:00",
+      interests: "",
+      relatedFirst: true,
+    },
+    onboardedAt: null,
+  };
+}
 
 const eventBase = {
   id: eventIdSchema,
@@ -95,117 +407,208 @@ function eventOf<const TypeName extends string, Payload extends z.ZodType>(type:
   });
 }
 
-const cardPayload = z.strictObject({
-  card: cardRefSchema,
-  taskIndex: z.number().int().min(0).max(1),
+const cardEditsSchema = z.strictObject({
+  title: textOf(1, 60).optional(),
+  date: dateSchema.nullable().optional(),
+  time: clockTimeSchema.nullable().optional(),
+  remind: remindSchema.optional(),
+  query: textOf(1, 80).optional(),
+  until: dateSchema.nullable().optional(),
 });
 
-const jobDonePayload = z.discriminatedUnion("job", [
-  z.strictObject({
-    job: z.literal("briefing"),
-    reportId: idSchema.nullable(),
-    error: z.string().optional(),
-  }),
-  z.strictObject({
-    job: z.literal("followup"),
-    taskId: taskIdSchema,
-    runId: runIdSchema,
-  }),
-]);
+const todoEditFieldsSchema = z
+  .strictObject({
+    title: textOf(1, 60).optional(),
+    date: dateSchema.nullable().optional(),
+    time: clockTimeSchema.nullable().optional(),
+    remind: remindSchema.optional(),
+    repeat: repeatSchema.nullable().optional(),
+    goalId: goalIdSchema.nullable().optional(),
+  })
+  .refine((fields) => Object.keys(fields).length >= 1, "至少包含一个键");
 
-const memoryEditPayload = z.discriminatedUnion("action", [
-  z.strictObject({
-    action: z.literal("set_profile"),
-    text: textOf(0, 2000),
-  }),
-  z.strictObject({
-    action: z.literal("delete_fact"),
-    factId: memoryFactIdSchema,
-  }),
+const goalEditFieldsSchema = z
+  .strictObject({
+    title: textOf(1, 40).optional(),
+    deadline: dateSchema.nullable().optional(),
+    context: z
+      .array(
+        z.strictObject({
+          label: textOf(1, 6),
+          text: textOf(1, 60),
+        }),
+      )
+      .optional(),
+  })
+  .refine((fields) => Object.keys(fields).length >= 1, "至少包含一个键");
+
+const todoUndoPayload = z.strictObject({
+  todoId: todoIdSchema,
+  undoId: undoIdSchema.nullable(),
+});
+
+const watchUndoPayload = z.strictObject({
+  watchId: watchIdSchema,
+  undoId: undoIdSchema.nullable(),
+});
+
+const goalIdPayload = z.strictObject({
+  goalId: goalIdSchema,
+});
+
+function jobResult(job: "chat" | "check" | "material") {
+  return z.strictObject({
+    job: z.literal(job),
+    jobId: jobIdSchema,
+    ok: z.boolean(),
+    result: z.unknown(),
+    error: textOf(0, 500).nullable(),
+  });
+}
+
+const timerKindSchema = z.enum([
+  "remind",
+  "repeat",
+  "watch",
+  "brief",
+  "list",
+  "briefing",
+  "trim",
+  "overdue",
+  "goal_due",
 ]);
 
 export const eventSchema = z.discriminatedUnion("type", [
-  eventOf("delegate_card", cardPayload),
-  eventOf("delegate_text", z.strictObject({ text: textOf(1, 200) })),
   eventOf(
-    "confirm",
+    "chat_send",
     z.strictObject({
-      taskId: taskIdSchema,
-      checkDate: dateSchema.optional(),
+      text: textOf(1, 500),
+      context: messageContextSchema.nullable(),
     }),
   ),
-  eventOf("reject", z.strictObject({ taskId: taskIdSchema })),
   eventOf(
-    "timer_due",
+    "card_confirm",
     z.strictObject({
-      taskId: taskIdSchema,
-      scheduledFor: isoSchema,
+      messageId: messageIdSchema,
+      edits: cardEditsSchema.nullable(),
     }),
   ),
-  eventOf("job_done", jobDonePayload),
-  eventOf("generate_briefing", z.strictObject({})),
-  eventOf("not_interested", z.strictObject({ card: cardRefSchema })),
-  eventOf("memory_edit", memoryEditPayload),
+  eventOf("card_decline", z.strictObject({ messageId: messageIdSchema })),
+  eventOf("todo_done", todoUndoPayload),
+  eventOf("todo_delete", todoUndoPayload),
+  eventOf("todo_undo", z.strictObject({ todoId: todoIdSchema })),
+  eventOf(
+    "repeat_tick",
+    z.strictObject({
+      todoId: todoIdSchema,
+      noticeId: noticeIdSchema.nullable(),
+    }),
+  ),
+  eventOf(
+    "todo_edit",
+    z.strictObject({
+      todoId: todoIdSchema,
+      fields: todoEditFieldsSchema,
+    }),
+  ),
+  eventOf(
+    "todo_reorder",
+    z.strictObject({
+      todoId: todoIdSchema,
+      toIndex: z.number().int().min(0),
+    }),
+  ),
+  eventOf(
+    "date_change",
+    z.strictObject({
+      target: z.discriminatedUnion("kind", [
+        z.strictObject({ kind: z.literal("todo"), id: todoIdSchema }),
+        z.strictObject({ kind: z.literal("goal"), id: goalIdSchema }),
+      ]),
+      date: dateSchema,
+      time: clockTimeSchema.nullable(),
+    }),
+  ),
+  eventOf(
+    "goal_edit",
+    z.strictObject({
+      goalId: goalIdSchema,
+      fields: goalEditFieldsSchema,
+    }),
+  ),
+  eventOf("goal_achieve", goalIdPayload),
+  eventOf("goal_abandon", goalIdPayload),
+  eventOf(
+    "suggestion_act",
+    z.strictObject({
+      suggestionId: suggestionIdSchema,
+      action: z.enum(["keep", "done", "delete", "achieve", "end", "view", "retain"]),
+    }),
+  ),
+  eventOf("watch_stop", watchUndoPayload),
+  eventOf("watch_remove", watchUndoPayload),
   eventOf("notice_dismiss", z.strictObject({ noticeId: noticeIdSchema })),
+  eventOf("undo", z.strictObject({ undoId: undoIdSchema })),
+  eventOf(
+    "memory_edit",
+    z.discriminatedUnion("action", [
+      z.strictObject({ action: z.literal("set_about"), text: textOf(0, 300) }),
+      z.strictObject({ action: z.literal("delete_fact"), factId: memoryFactIdSchema }),
+    ]),
+  ),
+  eventOf(
+    "settings_save",
+    z.strictObject({
+      briefing: z.strictObject({
+        time: clockTimeSchema,
+        interests: textOf(0, 500),
+        relatedFirst: z.boolean(),
+      }),
+    }),
+  ),
+  eventOf("generate_briefing", z.strictObject({})),
   eventOf(
     "clock",
     z.strictObject({
       action: z.enum(["plus_day", "next_due", "reset"]),
     }),
   ),
+  eventOf(
+    "timer_due",
+    z.strictObject({
+      kind: timerKindSchema,
+      targetId: textOf(1, 80).nullable(),
+      scheduledFor: isoSchema,
+    }),
+  ),
+  eventOf(
+    "job_progress",
+    z.strictObject({
+      jobId: jobIdSchema,
+      stage: z.enum(["search", "write", "verify"]),
+      pagesRead: z.number().int().min(0),
+    }),
+  ),
+  eventOf(
+    "job_done",
+    z.discriminatedUnion("job", [
+      z.strictObject({
+        job: z.literal("briefing"),
+        reportId: idSchema.nullable(),
+        error: z.string().optional(),
+      }),
+      jobResult("chat"),
+      jobResult("check"),
+      jobResult("material"),
+    ]),
+  ),
 ]);
 
-const noticeOriginSchema = z.discriminatedUnion("kind", [
-  z.strictObject({
-    kind: z.literal("run"),
-    taskId: taskIdSchema,
-    runId: runIdSchema,
-  }),
-  z.strictObject({
-    kind: z.literal("task"),
-    taskId: taskIdSchema,
-  }),
-]);
+export type TimerKind = z.infer<typeof timerKindSchema>;
 
-export const noticeSchema = z.strictObject({
-  id: noticeIdSchema,
-  userId: userIdSchema,
-  origin: noticeOriginSchema,
-  route: z.enum(["silent", "digest", "notify", "ask"]),
-  title: textOf(1, 40),
-  body: textOf(1, 200),
-  createdAt: isoSchema,
-  briefingId: z.string().nullable(),
-  dismissedAt: isoSchema.nullable(),
-});
-
-export const briefingSchema = z.strictObject({
-  id: z.string().regex(/^b_\d{4}-\d{2}-\d{2}_[a-z0-9]{4}$/),
-  userId: userIdSchema,
-  date: dateSchema,
-  reportId: idSchema.nullable(),
-  digestNoticeIds: z.array(z.string()),
-  askNoticeIds: z.array(z.string()),
-  createdAt: isoSchema,
-});
-
-const memorySourceSchema = z.discriminatedUnion("kind", [
-  z.strictObject({ kind: z.literal("user") }),
-  z.strictObject({ kind: z.literal("feedback"), card: cardRefSchema }),
-  z.strictObject({ kind: z.literal("task"), taskId: taskIdSchema }),
-]);
-
-export const memoryFactSchema = z.strictObject({
-  id: memoryFactIdSchema,
-  userId: userIdSchema,
-  text: textOf(1, 60),
-  source: memorySourceSchema,
-  createdAt: isoSchema,
-});
-
-export const clockStateSchema = z.strictObject({
-  offsetMs: offsetMsSchema,
-});
+export function timerDedupeKey(kind: TimerKind, targetId: string | null, scheduledFor: string): string {
+  return `timer:${kind}:${targetId ?? "-"}:${scheduledFor}`;
+}
 
 function collectionOf<Item extends z.ZodType>(item: Item) {
   return z.strictObject({
@@ -214,37 +617,43 @@ function collectionOf<Item extends z.ZodType>(item: Item) {
   });
 }
 
-export const tasksFileSchema = collectionOf(taskSchema);
+export const goalsFileSchema = collectionOf(goalSchema);
+export const todosFileSchema = collectionOf(todoSchema);
+export const watchesFileSchema = collectionOf(watchSchema);
 export const runsFileSchema = collectionOf(runSchema);
-export const eventsFileSchema = collectionOf(eventSchema);
+export const materialsFileSchema = collectionOf(materialSchema);
+export const suggestionsFileSchema = collectionOf(suggestionSchema);
 export const noticesFileSchema = collectionOf(noticeSchema);
+export const messagesFileSchema = collectionOf(messageSchema);
+export const jobsFileSchema = collectionOf(jobSchema);
 export const briefingsFileSchema = collectionOf(briefingSchema);
-
-export const memoryFileSchema = z.strictObject({
-  version: z.literal(1),
-  nextFactNumber: z.number().int().min(1),
-  items: z.array(memoryFactSchema),
-});
-
-export const clockFileSchema = z.strictObject({
-  version: z.literal(1),
-  offsetMs: offsetMsSchema,
-});
+export const eventsFileSchema = collectionOf(eventSchema);
 
 export type CardRef = z.infer<typeof cardRefSchema>;
-export type PaKind = z.infer<typeof paKindSchema>;
-export type CheckOutcome = z.infer<typeof checkOutcomeSchema>;
-export type Task = z.infer<typeof taskSchema>;
+export type Goal = z.infer<typeof goalSchema>;
+export type Todo = z.infer<typeof todoSchema>;
+export type Watch = z.infer<typeof watchSchema>;
 export type Run = z.infer<typeof runSchema>;
-export type Event = z.infer<typeof eventSchema>;
+export type Material = z.infer<typeof materialSchema>;
+export type Suggestion = z.infer<typeof suggestionSchema>;
 export type Notice = z.infer<typeof noticeSchema>;
-export type Briefing = z.infer<typeof briefingSchema>;
+export type Message = z.infer<typeof messageSchema>;
+export type Job = z.infer<typeof jobSchema>;
 export type MemoryFact = z.infer<typeof memoryFactSchema>;
-export type ClockState = z.infer<typeof clockStateSchema>;
-export type TasksFile = z.infer<typeof tasksFileSchema>;
-export type RunsFile = z.infer<typeof runsFileSchema>;
-export type EventsFile = z.infer<typeof eventsFileSchema>;
-export type NoticesFile = z.infer<typeof noticesFileSchema>;
-export type BriefingsFile = z.infer<typeof briefingsFileSchema>;
 export type MemoryFile = z.infer<typeof memoryFileSchema>;
+export type SettingsFile = z.infer<typeof settingsFileSchema>;
+export type Briefing = z.infer<typeof briefingSchema>;
+export type ClockState = z.infer<typeof clockStateSchema>;
 export type ClockFile = z.infer<typeof clockFileSchema>;
+export type Event = z.infer<typeof eventSchema>;
+export type GoalsFile = z.infer<typeof goalsFileSchema>;
+export type TodosFile = z.infer<typeof todosFileSchema>;
+export type WatchesFile = z.infer<typeof watchesFileSchema>;
+export type RunsFile = z.infer<typeof runsFileSchema>;
+export type MaterialsFile = z.infer<typeof materialsFileSchema>;
+export type SuggestionsFile = z.infer<typeof suggestionsFileSchema>;
+export type NoticesFile = z.infer<typeof noticesFileSchema>;
+export type MessagesFile = z.infer<typeof messagesFileSchema>;
+export type JobsFile = z.infer<typeof jobsFileSchema>;
+export type BriefingsFile = z.infer<typeof briefingsFileSchema>;
+export type EventsFile = z.infer<typeof eventsFileSchema>;

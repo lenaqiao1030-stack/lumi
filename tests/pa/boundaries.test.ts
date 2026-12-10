@@ -2,7 +2,7 @@ import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { newId } from "../../src/pa/index.js";
-import { taskSchema } from "../../src/schemas/index.js";
+import { goalSchema } from "../../src/schemas/index.js";
 import { createMemoryStore } from "../../src/store/index.js";
 
 function sourceFiles(dir: string): string[] {
@@ -21,7 +21,7 @@ function sourceFiles(dir: string): string[] {
 describe("boundaries", () => {
   it("AC-12: 新增代码不调用模型、不发网络请求、不读环境变量", () => {
     expect(typeof newId).toBe("function");
-    expect(typeof taskSchema.safeParse).toBe("function");
+    expect(typeof goalSchema.safeParse).toBe("function");
     expect(typeof createMemoryStore).toBe("function");
     const files = [
       ...sourceFiles("src/pa"),

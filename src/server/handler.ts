@@ -1,13 +1,17 @@
 import { enqueue } from "../pa/index.js";
+import type { Rules } from "../pa/rules.js";
+import { renderReportSection } from "../page/render.js";
 import {
   briefingsFileSchema,
   eventsFileSchema,
+  memoryFileSchema,
   type Briefing,
+  type MemoryFile,
   type Report,
 } from "../schemas/index.js";
 import type { Store } from "../store/index.js";
 import { COPY } from "./copy.js";
-import { memoryViewSchema, renderAboutPage, viewMemory } from "./pages/about.js";
+import { renderAboutPage, viewMemory } from "./pages/about.js";
 import { renderBoardPage } from "./pages/board.js";
 import { renderChatPage } from "./pages/chat.js";
 import { renderDemoPage } from "./pages/demo.js";
@@ -15,8 +19,6 @@ import { renderNewsDetailPage, renderNewsListPage } from "./pages/news.js";
 import { dialog, postForm, toast } from "./pages/parts.js";
 import { renderStatusPage } from "./pages/status.js";
 import { renderWatchesPage } from "./pages/watches.js";
-import type { Rules } from "./rules.js";
-import { renderReportSection } from "../page/render.js";
 
 export interface AppRequest {
   method: string;
@@ -48,10 +50,16 @@ export interface HandlerContext {
   undoState?: UndoState;
 }
 
+const EMPTY_MEMORY: MemoryFile = {
+  version: 1,
+  nextFactNumber: 1,
+  aboutYou: { text: "", savedAt: null },
+  items: [],
+};
 const FORM_WAIT_MS = 1000;
 const BRIEFING_ID = /^b_\d{4}-\d{2}-\d{2}_[a-z0-9]{4}$/;
 const REPORT_ID = /^\d{4}-\d{2}-\d{2}-ai$/;
-const TEST_DIALOG = /^test:[A-Za-z0-9_-]+$/;
+const TEST_DIALOG = /^test(?::[A-Za-z0-9_-]+)?$/;
 
 type Route =
   | { kind: "board" }
@@ -272,7 +280,7 @@ export function createHandler(ctx: HandlerContext): (req: AppRequest) => Promise
     if (route.kind === "watches") return html(200, renderWatchesPage(frame));
     if (route.kind === "about") {
       const memory = viewMemory(
-        ctx.store.read("memory", memoryViewSchema, { items: [] }),
+        ctx.store.read("memory", memoryFileSchema, EMPTY_MEMORY),
         ctx.userId,
       );
       return html(

@@ -25,7 +25,7 @@ export function renderNewsListPage(input: Frame & { items: readonly { id: string
   const body = [backLink(), `<h1>${escapeHtml(COPY.newsTitle)}</h1>`, list].join("");
   return renderPage({
     title: COPY.newsTitle,
-    nav: "other",
+    nav: "board",
     body,
     bubble: true,
     dialog: input.dialog,
@@ -37,7 +37,7 @@ export function renderNewsDetailPage(input: Frame & { date: string; newsBody: st
   const body = [`<h1>${escapeHtml(dayLabel(input.date))}</h1>`, `<div class="news-body">${input.newsBody}</div>`].join("");
   return renderPage({
     title: COPY.newsTitle,
-    nav: "other",
+    nav: "board",
     body,
     bubble: true,
     dialog: input.dialog,

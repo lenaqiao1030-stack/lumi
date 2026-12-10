@@ -2,7 +2,7 @@ import { createClock, localDate } from "../../../src/pa/index.js";
 import { type Report, briefingsFileSchema, clockFileSchema, eventsFileSchema, type Briefing } from "../../../src/schemas/index.js";
 import { createMemoryStore, type Store } from "../../../src/store/index.js";
 import { createHandler, type AppRequest, type UndoState } from "../../../src/server/handler.js";
-import { DEFAULT_RULES, type Rules } from "../../../src/server/rules.js";
+import { DEFAULT_RULES, type Rules } from "../../../src/pa/rules.js";
 import { createWorker, type WorkerContext } from "../../../src/pa/worker.js";
 
 export const DEFAULT_PORT = 4173;

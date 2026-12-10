@@ -7,7 +7,7 @@ import { createWorker, type BriefingJobResult } from "../pa/worker.js";
 import { clockFileSchema, reportSchema } from "../schemas/index.js";
 import { createFileStore } from "../store/index.js";
 import { createHandler } from "../server/handler.js";
-import { parseRules } from "../server/rules.js";
+import { parseRules } from "../pa/rules.js";
 import { runDaily } from "./daily.js";
 import { createModel, readConfig, readLimits, readUserId, type CliDeps } from "./run.js";
 

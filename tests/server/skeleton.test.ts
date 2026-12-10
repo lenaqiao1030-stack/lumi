@@ -2,13 +2,13 @@ import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { renderReportSection } from "../../src/page/render.js";
-import { briefingsFileSchema, eventsFileSchema, type Report } from "../../src/schemas/index.js";
+import { requestPath } from "../../src/cli/main.js";
+import { DEFAULT_RULES, parseRules } from "../../src/pa/rules.js";
+import { briefingsFileSchema, eventsFileSchema, memoryFileSchema, type MemoryFile, type Report } from "../../src/schemas/index.js";
 import { COPY, dateLabel } from "../../src/server/copy.js";
+import { renderGoals, renderReminders, renderSuggestions, renderTodos } from "../../src/server/pages/board.js";
 import { renderPage } from "../../src/server/pages/layout.js";
 import { dialog } from "../../src/server/pages/parts.js";
-import { memoryViewSchema } from "../../src/server/pages/about.js";
-import { renderGoals, renderReminders, renderSuggestions, renderTodos } from "../../src/server/pages/board.js";
-import { DEFAULT_RULES, parseRules } from "../../src/server/rules.js";
 import { themeCss } from "../../src/server/theme.js";
 import {
   briefingRecord,
@@ -79,7 +79,7 @@ describe("P-04 页面骨架", () => {
     expect(newsNav).toContain("看板");
     expect(newsNav).toContain("追踪");
     expect(newsNav).toContain("关于 Lumi");
-    expect(newsNav).not.toContain("aria-current");
+    expect(news.body).toContain('<a href="/" aria-current="page">看板</a>');
     expect(watches.body).toContain(COPY.watchesEmpty);
     expect(chat.body).not.toContain("<nav>");
     expect(demo.body).not.toContain("<nav>");
@@ -144,6 +144,8 @@ describe("P-04 页面骨架", () => {
     const section = renderReportSection(report);
     expect(page.body).toContain(`<div class="news-body">${section}</div>`);
     expect(page.body).not.toContain(COPY.newsEmpty);
+    const detail = await ready.handler(getRequest("/news/b_2026-12-03_bbbb", {}, ready.port));
+    expect(detail.body).toContain('<a href="/" aria-current="page">看板</a>');
   });
 
   it("AC-4: 没有记忆时显示空状态和五条原则;dailyMax 与记忆日期来自数据和规则", async () => {
@@ -164,14 +166,32 @@ describe("P-04 页面骨架", () => {
     expect(parsed.invalidKeys).toEqual([]);
     const tuned = createHarness({ rules: parsed.rules });
     const updatedAt = "2026-12-16T03:00:00.000Z";
-    tuned.store.write("memory", memoryViewSchema, {
-      aboutYou: { text: "住在<上海>" },
+    const memory: MemoryFile = {
+      version: 1,
+      nextFactNumber: 3,
+      aboutYou: { text: "住在<上海>", savedAt: null },
       items: [
-        { userId: "me", text: "喜欢早起", updatedAt },
-        { userId: "other", text: "不该看见", updatedAt },
-        { text: "没有主人", updatedAt },
+        {
+          id: "m1",
+          userId: "me",
+          text: "喜欢早起",
+          kind: "preference",
+          source: { messageId: null, at: updatedAt },
+          createdAt: updatedAt,
+          updatedAt,
+        },
+        {
+          id: "m2",
+          userId: "other",
+          text: "不该看见",
+          kind: "fact",
+          source: { messageId: null, at: updatedAt },
+          createdAt: updatedAt,
+          updatedAt,
+        },
       ],
-    });
+    };
+    tuned.store.write("memory", memoryFileSchema, memory);
     const about = await tuned.handler(getRequest("/about", {}, tuned.port));
     expect(about.body).toContain("每天最多 7 件");
     expect(about.body).not.toContain("每天最多 10 件");
@@ -180,7 +200,6 @@ describe("P-04 页面骨架", () => {
     expect(about.body).toContain("喜欢早起");
     expect(about.body).toContain(dateLabel(new Date(updatedAt)) + " 更新 · 来自对话");
     expect(about.body).not.toContain("不该看见");
-    expect(about.body).not.toContain("没有主人");
     expect(about.body).not.toContain(COPY.aboutYouEmpty);
   });
 
@@ -297,6 +316,13 @@ describe("P-04 页面骨架", () => {
     expect(page.body).toContain('aria-labelledby="preview-title"');
     expect(page.body).toContain('href="/watches?x=1">取消</a>');
     expect(page.body).not.toContain("dialog=");
+
+    const realPath = requestPath("/?dialog=test");
+    expect(realPath).toBe("/?dialog=test");
+    const entered = await handler(getRequest(realPath, {}, port));
+    expect(entered.status).toBe(200);
+    expect(entered.body).toContain('role="dialog"');
+    expect(entered.body).toContain("测试");
   });
 
   it("AC-10: undo 仍有效时输出提示条和撤销表单;无效或不提供时不输出", async () => {

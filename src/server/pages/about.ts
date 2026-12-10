@@ -1,39 +1,22 @@
-import { z } from "zod";
 import { escapeHtml } from "../../page/render.js";
+import type { MemoryFile } from "../../schemas/index.js";
 import { COPY, dateLabel } from "../copy.js";
 import { renderPage, type PageInput } from "./layout.js";
 import { hint } from "./parts.js";
-
-export const memoryViewSchema = z.object({
-  aboutYou: z.object({ text: z.string() }).optional(),
-  items: z.array(
-    z.object({
-      userId: z.string().optional(),
-      text: z.string(),
-      updatedAt: z.string().optional(),
-      createdAt: z.string().optional(),
-    }),
-  ),
-});
 
 export interface ShownFact {
   text: string;
   on: Date | null;
 }
 
-export function viewMemory(
-  file: z.infer<typeof memoryViewSchema>,
-  userId: string,
-): { aboutText: string; facts: ShownFact[] } {
+export function viewMemory(file: MemoryFile, userId: string): { aboutText: string; facts: ShownFact[] } {
   const facts = file.items.flatMap((item) => {
-    if (item.text.length === 0) return [];
     if (item.userId !== userId) return [];
-    const raw = item.updatedAt ?? item.createdAt;
-    const parsed = raw === undefined ? null : new Date(raw);
-    const on = parsed !== null && !Number.isNaN(parsed.getTime()) ? parsed : null;
+    const parsed = new Date(item.updatedAt);
+    const on = Number.isNaN(parsed.getTime()) ? null : parsed;
     return [{ text: item.text, on }];
   });
-  return { aboutText: file.aboutYou?.text ?? "", facts };
+  return { aboutText: file.aboutYou.text, facts };
 }
 
 export function renderAboutPage(

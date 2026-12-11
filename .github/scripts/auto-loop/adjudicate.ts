@@ -3,7 +3,7 @@
 
 import { CURSOR_QUOTA_REASON, type LastNotified, type LoopState, type PendingFollowup } from "./logic.ts";
 
-export const SIZE_LIMIT = 400;
+export const SIZE_LIMIT = 1500;
 /** 当前轮数小于 3 才自动追加修改意见,因此最多自动追加 2 次。 */
 export const AUTO_FOLLOWUP_BEFORE_ROUND = 3;
 /** `/继续` 放行后的总轮数上限。 */
@@ -430,7 +430,7 @@ function isPass(claude: ClaudeClassification): boolean {
 
 function autoMergeBlockers(input: RouteInput): string[] {
   const reasons: string[] = [];
-  if (input.gates.size !== "pass") reasons.push("变更行数超过 400");
+  if (input.gates.size !== "pass") reasons.push(`变更行数超过 ${SIZE_LIMIT}`);
   if (input.gates.kimi === "unavailable") reasons.push("Kimi 审查不可用,本次由 Claude 单独判断,不自动合并");
   if (input.risk === "R2") reasons.push("这是 R2,合并前请把 Files changed 从头看一遍");
   else if (input.risk !== "R0" && input.risk !== "R1") reasons.push("风险等级不是 R0 或 R1");

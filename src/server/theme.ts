@@ -57,7 +57,8 @@ h2 { font-size: var(--font-size); }
 .label-plain { color: var(--color-muted); }
 .lumi-dot { display: inline-block; width: 0.5em; height: 0.5em; border-radius: 50%; background: var(--color-text); vertical-align: middle; }
 .todo-head { display: flex; justify-content: space-between; align-items: baseline; gap: var(--space-md); }
-.todo-row { display: flex; flex-wrap: wrap; gap: var(--space-sm); align-items: center; }
+.todo-row, .reminder { display: flex; flex-wrap: wrap; gap: var(--space-sm); align-items: center; }
+.reminders { margin-bottom: var(--space-md); }
 .goal-row { display: flex; gap: var(--space-sm); align-items: baseline; text-decoration: none; }
 .goal-row span:last-child { margin-left: auto; }
 .goal-stats { display: flex; gap: var(--space-lg); }

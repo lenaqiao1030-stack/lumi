@@ -124,6 +124,28 @@ describe("pnpm lumi serve", () => {
     expect(harness.stderrLines.join("")).not.toContain("不合法");
   });
 
+  it("AC-13: serve 的 /demo 有快进、跳到下一个到点、回到现在和现在生成早报", async () => {
+    const harness = createDeps({
+      signal: AbortSignal.abort(),
+      listen: async (opts) => {
+        const page = await opts.handler({
+          method: "GET",
+          path: "/demo",
+          headers: { host: `127.0.0.1:${opts.port}` },
+          body: "",
+        });
+        expect(page.status).toBe(200);
+        expect(page.body).toContain("快进 1 天");
+        expect(page.body).toContain("跳到下一个到点");
+        expect(page.body).toContain("回到现在");
+        expect(page.body).toContain("现在生成早报");
+        return { close: async () => {} };
+      },
+    });
+    const code = await runServe(harness);
+    expect(code).toBe(0);
+  });
+
   it("AC-13: --help 含 pnpm lumi serve 一行", async () => {
     const harness = createDeps({ env: {} });
     const code = await runCli(["--help"], harness);

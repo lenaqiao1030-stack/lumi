@@ -2,10 +2,19 @@ import { randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { createKimiSearchProvider } from "../tools/index.js";
 import { ModelConfigError } from "../model/index.js";
-import { createClock, localDate } from "../pa/clock.js";
+import { createAdjustableClock, createClockOffset, localDate } from "../pa/clock.js";
+import { createScanner, reminderSources, type TimerData } from "../pa/timers.js";
 import { createUndoRegistry } from "../pa/undo.js";
 import { createWorker, type BriefingJobResult } from "../pa/worker.js";
-import { clockFileSchema, reportSchema } from "../schemas/index.js";
+import {
+  clockFileSchema,
+  defaultSettings,
+  goalsFileSchema,
+  reportSchema,
+  settingsFileSchema,
+  todosFileSchema,
+  watchesFileSchema,
+} from "../schemas/index.js";
 import { createFileStore } from "../store/index.js";
 import { createHandler } from "../server/handler.js";
 import { parseRules } from "../pa/rules.js";
@@ -130,7 +139,18 @@ export async function runServe(deps: CliDeps): Promise<number> {
     deps.stderr(`${redact(errorText(error), secrets)}\n`);
     return 1;
   }
-  const clock = createClock(deps.now, clockOffset);
+  const offset = createClockOffset(clockOffset);
+  const clock = createAdjustableClock(deps.now, offset);
+  const readTimerData = (): TimerData => {
+    const own = <T extends { userId: string }>(items: readonly T[]): T[] => items.filter((item) => item.userId === user.userId);
+    return {
+      todos: own(store.read("todos", todosFileSchema, { version: 1, items: [] }).items),
+      goals: own(store.read("goals", goalsFileSchema, { version: 1, items: [] }).items),
+      watches: own(store.read("watches", watchesFileSchema, { version: 1, items: [] }).items),
+      settings: store.read("settings", settingsFileSchema, defaultSettings()),
+    };
+  };
+  const cursor = { ms: null as number | null };
   const csrfToken = randomBytes(16).toString("hex");
 
   const runBriefingJob = async (): Promise<BriefingJobResult> => {
@@ -173,6 +193,29 @@ export async function runServe(deps: CliDeps): Promise<number> {
     },
     runBriefingJob,
     undo,
+    clockDrive: {
+      realNow: deps.now,
+      offset,
+      rules: parsedRules.rules,
+      sources: reminderSources,
+      readData: readTimerData,
+      setLastScanMs(ms) {
+        cursor.ms = ms;
+      },
+    },
+  });
+  const scanner = createScanner({
+    sources: reminderSources,
+    readData: readTimerData,
+    rules: parsedRules.rules,
+    nowMs: () => clock.now().getTime(),
+    enqueue: (point) => {
+      worker.enqueueTimer(point);
+    },
+    kick: () => {
+      worker.kick();
+    },
+    cursor,
   });
   const handler = createHandler({
     store,
@@ -210,9 +253,11 @@ export async function runServe(deps: CliDeps): Promise<number> {
   }
   deps.stdout(`Lumi 已启动:http://127.0.0.1:${port}(按 Ctrl+C 停止)\n`);
   worker.start();
+  scanner.start();
   try {
     await waitForAbort(deps.signal);
   } finally {
+    scanner.stop();
     worker.stop();
     await server.close();
   }

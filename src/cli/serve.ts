@@ -7,6 +7,7 @@ import { createWorker, type BriefingJobResult } from "../pa/worker.js";
 import { clockFileSchema, reportSchema } from "../schemas/index.js";
 import { createFileStore } from "../store/index.js";
 import { createHandler } from "../server/handler.js";
+import { parseRules } from "../pa/rules.js";
 import { runDaily } from "./daily.js";
 import { createModel, readConfig, readLimits, readUserId, type CliDeps } from "./run.js";
 
@@ -109,6 +110,18 @@ export async function runServe(deps: CliDeps): Promise<number> {
   }
 
   const store = createFileStore("data");
+  let rulesText: string | null;
+  try {
+    rulesText = readText(deps, "data/rules.json");
+  } catch (error) {
+    deps.stderr(`${redact(errorText(error), secrets)}\n`);
+    return 1;
+  }
+  const parsedRules = parseRules(rulesText);
+  if (parsedRules.invalidKeys.length > 0) {
+    const names = parsedRules.invalidKeys.join("，");
+    deps.stderr(`rules.json 里这些项不合法，已用默认值：${names}\n`);
+  }
   let clockOffset: number;
   try {
     clockOffset = store.read("clock", clockFileSchema, { version: 1, offsetMs: 0 }).offsetMs;
@@ -151,6 +164,7 @@ export async function runServe(deps: CliDeps): Promise<number> {
     clock,
     userId: user.userId,
     random: Math.random,
+    rules: parsedRules.rules,
     redactSecrets: secrets,
     stderr: (text) => {
       deps.stderr(text);
@@ -163,6 +177,7 @@ export async function runServe(deps: CliDeps): Promise<number> {
     userId: user.userId,
     port,
     csrfToken,
+    rules: parsedRules.rules,
     worker,
     briefingJobState: () => worker.briefingJobState(),
     readReport: (reportId) => {

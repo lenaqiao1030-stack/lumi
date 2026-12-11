@@ -35,6 +35,11 @@ export interface BriefingJobState {
   startedAt: string | null;
 }
 
+export interface WorkerRules {
+  decide: { dailyMax: number };
+  undo: { seconds: number };
+}
+
 export interface WorkerContext {
   store: Store;
   clock: { now(): Date };
@@ -42,6 +47,8 @@ export interface WorkerContext {
   random: () => number;
   redactSecrets?: readonly string[];
   stderr?: (text: string) => void;
+  /** P-04 把规则交给工作循环。本文件只接收,具体使用在后续 spec。 */
+  rules?: WorkerRules;
   runBriefingJob?: () => Promise<BriefingJobResult>;
   runDaily?: (input: {
     deps: CliDeps;
@@ -56,6 +63,7 @@ export interface WorkerContext {
 export interface Worker {
   runOnce(): Promise<boolean>;
   kick(): void;
+  waitFor(eventId: string, timeoutMs: number): Promise<void>;
   start(): void;
   stop(): void;
   briefingJobState(): BriefingJobState;
@@ -361,6 +369,26 @@ export function createWorker(ctx: WorkerContext): Worker {
     void pump();
   }
 
+  function waitFor(eventId: string, timeoutMs: number): Promise<void> {
+    const deadline = Date.now() + timeoutMs;
+    return new Promise((resolve) => {
+      const check = (): void => {
+        const event = readEvents().items.find((item) => item.id === eventId);
+        if (event !== undefined && event.status !== "pending") {
+          resolve();
+          return;
+        }
+        const left = deadline - Date.now();
+        if (left <= 0) {
+          resolve();
+          return;
+        }
+        setTimeout(check, Math.min(20, left));
+      };
+      check();
+    });
+  }
+
   function start(): void {
     if (started) return;
     started = true;
@@ -381,6 +409,7 @@ export function createWorker(ctx: WorkerContext): Worker {
   return {
     runOnce,
     kick,
+    waitFor,
     start,
     stop,
     briefingJobState: () => ({ ...jobState }),

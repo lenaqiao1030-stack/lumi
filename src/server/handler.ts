@@ -1,18 +1,24 @@
 import { enqueue } from "../pa/index.js";
+import type { Rules } from "../pa/rules.js";
+import { renderReportSection } from "../page/render.js";
 import {
   briefingsFileSchema,
   eventsFileSchema,
+  memoryFileSchema,
   type Briefing,
+  type MemoryFile,
   type Report,
 } from "../schemas/index.js";
 import type { Store } from "../store/index.js";
-import {
-  renderAboutPage,
-  renderBriefingDetail,
-  renderBriefingList,
-  renderHomePage,
-  renderStatusPage,
-} from "./pages.js";
+import { COPY } from "./copy.js";
+import { renderAboutPage, viewMemory } from "./pages/about.js";
+import { renderBoardPage } from "./pages/board.js";
+import { renderChatPage } from "./pages/chat.js";
+import { renderDemoPage } from "./pages/demo.js";
+import { renderNewsDetailPage, renderNewsListPage } from "./pages/news.js";
+import { dialog, postForm, toast } from "./pages/parts.js";
+import { renderStatusPage } from "./pages/status.js";
+import { renderWatchesPage } from "./pages/watches.js";
 
 export interface AppRequest {
   method: string;
@@ -27,19 +33,46 @@ export interface AppResponse {
   body: string;
 }
 
+export interface UndoState {
+  isActive(undoId: string, now: Date): { text: string } | null;
+}
+
 export interface HandlerContext {
   store: Store;
   clock: { now(): Date };
   userId: string;
   port: number;
   csrfToken: string;
-  worker: { kick(): void };
+  rules: Rules;
+  worker: { kick(): void; waitFor(eventId: string, timeoutMs: number): Promise<void> };
   readReport: (reportId: string) => Report | null;
   briefingJobState: () => { running: boolean; startedAt: string | null };
+  undoState?: UndoState;
 }
 
+const EMPTY_MEMORY: MemoryFile = {
+  version: 1,
+  nextFactNumber: 1,
+  aboutYou: { text: "", savedAt: null },
+  items: [],
+};
+const FORM_WAIT_MS = 1000;
 const BRIEFING_ID = /^b_\d{4}-\d{2}-\d{2}_[a-z0-9]{4}$/;
 const REPORT_ID = /^\d{4}-\d{2}-\d{2}-ai$/;
+const TEST_DIALOG = /^test(?::[A-Za-z0-9_-]+)?$/;
+
+type Route =
+  | { kind: "board" }
+  | { kind: "watches" }
+  | { kind: "about" }
+  | { kind: "chat" }
+  | { kind: "news" }
+  | { kind: "news-detail"; id: string }
+  | { kind: "demo" }
+  | { kind: "briefings" }
+  | { kind: "briefings-detail"; id: string }
+  | { kind: "generate" }
+  | { kind: "unknown" };
 
 function header(headers: Record<string, string | undefined>, name: string): string | undefined {
   const direct = headers[name];
@@ -52,11 +85,11 @@ function header(headers: Record<string, string | undefined>, name: string): stri
 }
 
 function html(status: number, body: string, extra: Record<string, string> = {}): AppResponse {
-  return {
-    status,
-    headers: { "content-type": "text/html; charset=utf-8", ...extra },
-    body,
-  };
+  return { status, headers: { "content-type": "text/html; charset=utf-8", ...extra }, body };
+}
+
+function redirect(status: number, location: string): AppResponse {
+  return { status, headers: { location }, body: "" };
 }
 
 function allowedHost(host: string | undefined, port: number): boolean {
@@ -67,24 +100,62 @@ function allowedOrigin(origin: string | undefined, port: number): boolean {
   return origin === `http://127.0.0.1:${port}` || origin === `http://localhost:${port}`;
 }
 
-type Route =
-  | { kind: "home" }
-  | { kind: "list" }
-  | { kind: "about" }
-  | { kind: "generate" }
-  | { kind: "detail"; id: string }
-  | { kind: "unknown" };
+function splitTarget(path: string): { pathname: string; query: URLSearchParams } {
+  const index = path.indexOf("?");
+  if (index === -1) return { pathname: path, query: new URLSearchParams() };
+  return { pathname: path.slice(0, index), query: new URLSearchParams(path.slice(index + 1)) };
+}
 
-function routeOf(path: string): Route {
-  if (path === "/") return { kind: "home" };
-  if (path === "/briefings") return { kind: "list" };
-  if (path === "/about") return { kind: "about" };
-  if (path === "/briefings/generate") return { kind: "generate" };
-  if (path.startsWith("/briefings/")) {
-    const id = path.slice("/briefings/".length);
-    if (id.length > 0 && !id.includes("/")) return { kind: "detail", id };
-  }
+function tail(path: string, prefix: string): string | null {
+  if (!path.startsWith(prefix)) return null;
+  const id = path.slice(prefix.length);
+  if (id.length === 0 || id.includes("/")) return null;
+  return id;
+}
+
+function routeOf(pathname: string): Route {
+  if (pathname === "/") return { kind: "board" };
+  if (pathname === "/watches") return { kind: "watches" };
+  if (pathname === "/about") return { kind: "about" };
+  if (pathname === "/chat") return { kind: "chat" };
+  if (pathname === "/news") return { kind: "news" };
+  if (pathname === "/demo") return { kind: "demo" };
+  if (pathname === "/briefings") return { kind: "briefings" };
+  if (pathname === "/briefings/generate") return { kind: "generate" };
+  const newsId = tail(pathname, "/news/");
+  if (newsId !== null) return { kind: "news-detail", id: newsId };
+  const briefingId = tail(pathname, "/briefings/");
+  if (briefingId !== null) return { kind: "briefings-detail", id: briefingId };
   return { kind: "unknown" };
+}
+
+function hasControl(value: string): boolean {
+  for (const char of value) {
+    const code = char.charCodeAt(0);
+    if (code <= 31 || code === 127) return true;
+  }
+  return false;
+}
+
+function safeRet(raw: string | null): string {
+  if (raw === null || !raw.startsWith("/") || raw.startsWith("//") || raw.includes("\\")) return "/";
+  if (hasControl(raw)) return "/";
+  let url: URL;
+  try {
+    url = new URL(raw, "http://127.0.0.1");
+  } catch {
+    return "/";
+  }
+  if (url.origin !== "http://127.0.0.1") return "/";
+  if (!url.pathname.startsWith("/") || url.pathname.startsWith("//")) return "/";
+  return url.pathname + url.search;
+}
+
+function without(pathname: string, query: URLSearchParams, key: string): string {
+  const next = new URLSearchParams(query);
+  next.delete(key);
+  const text = next.toString();
+  return text.length === 0 ? pathname : pathname + "?" + text;
 }
 
 function ownBriefings(items: readonly Briefing[], userId: string): Briefing[] {
@@ -93,8 +164,8 @@ function ownBriefings(items: readonly Briefing[], userId: string): Briefing[] {
 
 function byNewest(items: readonly Briefing[]): Briefing[] {
   return [...items].sort((left, right) => {
-    if (left.createdAt < right.createdAt) return 1;
-    if (left.createdAt > right.createdAt) return -1;
+    if (left.date !== right.date) return left.date < right.date ? 1 : -1;
+    if (left.createdAt !== right.createdAt) return left.createdAt < right.createdAt ? 1 : -1;
     return 0;
   });
 }
@@ -110,109 +181,144 @@ export function createHandler(ctx: HandlerContext): (req: AppRequest) => Promise
     return ctx.readReport(reportId);
   }
 
+  function newsParagraph(text: string): string {
+    return `<p>${text}</p>`;
+  }
+
   function forbidden(): AppResponse {
-    return html(403, renderStatusPage("请求被拒绝", "请求被拒绝"));
+    return html(403, renderStatusPage(COPY.forbidden, "other"));
   }
 
   function notFound(): AppResponse {
-    return html(404, renderStatusPage("没有这个页面", "没有这个页面"));
+    return html(404, renderStatusPage(COPY.notFound, "other"));
   }
 
   function methodNotAllowed(allow: string): AppResponse {
-    return html(405, renderStatusPage("方法不被允许", "方法不被允许"), { allow });
+    return html(405, renderStatusPage(COPY.methodNotAllowed, "other"), { allow });
   }
 
-  function home(): AppResponse {
-    const job = ctx.briefingJobState();
-    const latest = readBriefings()[0];
-    if (latest === undefined) {
-      return html(
-        200,
-        renderHomePage({
-          csrfToken: ctx.csrfToken,
-          running: job.running,
-          startedAt: job.startedAt,
-          date: null,
-          report: null,
-          failed: false,
-          empty: true,
-        }),
-      );
+  function frameFor(pathname: string, query: URLSearchParams): { dialog?: string; toast?: string } {
+    const frame: { dialog?: string; toast?: string } = {};
+    const rawDialog = query.get("dialog");
+    if (rawDialog !== null && TEST_DIALOG.test(rawDialog)) {
+      frame.dialog = dialog({
+        id: "preview",
+        title: COPY.dialogTitle,
+        body: "",
+        actions: "",
+        closeHref: without(pathname, query, "dialog"),
+      });
     }
-    const report = loadReport(latest.reportId);
-    return html(
-      200,
-      renderHomePage({
-        csrfToken: ctx.csrfToken,
-        running: job.running,
-        startedAt: job.startedAt,
-        date: latest.date,
-        report,
-        failed: report === null,
-        empty: false,
-      }),
-    );
+    const undoId = query.get("undo");
+    if (undoId !== null && ctx.undoState !== undefined) {
+      const active = ctx.undoState.isActive(undoId, ctx.clock.now());
+      if (active !== null) {
+        frame.toast = toast({
+          text: active.text,
+          undoId,
+          seconds: ctx.rules.undo.seconds,
+          form: postForm({
+            action: "/undo/" + encodeURIComponent(undoId),
+            csrf: ctx.csrfToken,
+            fields: { ret: without(pathname, query, "undo") },
+            buttons: [{ label: COPY.undo, role: "secondary" }],
+          }),
+        });
+      }
+    }
+    return frame;
   }
 
-  function detail(id: string): AppResponse {
-    if (!BRIEFING_ID.test(id)) return notFound();
-    const found = readBriefings().find((item) => item.id === id);
-    if (found === undefined) return notFound();
-    const report = loadReport(found.reportId);
-    return html(
-      200,
-      renderBriefingDetail({
-        date: found.date,
-        report,
-        failed: report === null,
-      }),
-    );
-  }
-
-  function enqueueGenerate(): AppResponse {
+  async function enqueueGenerate(fields: URLSearchParams): Promise<AppResponse> {
     const file = ctx.store.read("events", eventsFileSchema, { version: 1, items: [] });
+    const nonce = fields.get("nonce");
+    const dedupeKey = nonce === null || nonce.length === 0 ? null : "form:" + nonce;
     const next = enqueue(
       file,
-      { userId: ctx.userId, type: "generate_briefing", payload: {} },
+      { userId: ctx.userId, type: "generate_briefing", payload: {}, dedupeKey },
       ctx.clock.now(),
     );
     if (next.created) ctx.store.write("events", eventsFileSchema, next.file);
     ctx.worker.kick();
-    return { status: 303, headers: { location: "/" }, body: "" };
+    await ctx.worker.waitFor(next.event.id, FORM_WAIT_MS);
+    return redirect(303, safeRet(fields.get("ret")));
   }
 
   return async (req) => {
     const method = req.method.toUpperCase();
-    const host = header(req.headers, "host");
-    if (!allowedHost(host, ctx.port)) return forbidden();
+    if (!allowedHost(header(req.headers, "host"), ctx.port)) return forbidden();
+    const target = splitTarget(req.path);
+    const route = routeOf(target.pathname);
 
-    const route = routeOf(req.path);
     if (method === "POST") {
-      const origin = header(req.headers, "origin");
-      if (!allowedOrigin(origin, ctx.port)) return forbidden();
-      const csrf = new URLSearchParams(req.body).get("csrf");
+      if (!allowedOrigin(header(req.headers, "origin"), ctx.port)) return forbidden();
+      const fields = new URLSearchParams(req.body);
+      const csrf = fields.get("csrf");
       if (csrf === null || csrf !== ctx.csrfToken) return forbidden();
-      if (route.kind === "generate") return enqueueGenerate();
+      if (route.kind === "generate") return enqueueGenerate(fields);
       if (route.kind === "unknown") return notFound();
-      return methodNotAllowed(route.kind === "home" || route.kind === "list" || route.kind === "about" || route.kind === "detail" ? "GET" : "POST");
+      return methodNotAllowed("GET");
     }
 
     if (route.kind === "unknown") return notFound();
-    if (method !== "GET") {
-      const allow = route.kind === "generate" ? "POST" : "GET";
-      return methodNotAllowed(allow);
+    if (method !== "GET") return methodNotAllowed(route.kind === "generate" ? "POST" : "GET");
+    if (route.kind === "briefings") return redirect(301, "/news");
+    if (route.kind === "briefings-detail") return redirect(301, "/news/" + encodeURIComponent(route.id));
+
+    const frame = frameFor(target.pathname, target.query);
+    if (route.kind === "board") {
+      const latest = readBriefings()[0];
+      const report = latest === undefined ? null : loadReport(latest.reportId);
+      const newsBody =
+        latest === undefined
+          ? newsParagraph(COPY.newsEmpty)
+          : report === null
+            ? newsParagraph(COPY.newsFailed)
+            : renderReportSection(report);
+      return html(200, renderBoardPage({ ...frame, newsBody }));
     }
-    if (route.kind === "home") return home();
-    if (route.kind === "list") {
-      const items = readBriefings().map((item) => ({
-        id: item.id,
-        date: item.date,
-        createdAt: item.createdAt,
-      }));
-      return html(200, renderBriefingList(items));
+    if (route.kind === "watches") return html(200, renderWatchesPage(frame));
+    if (route.kind === "about") {
+      const memory = viewMemory(
+        ctx.store.read("memory", memoryFileSchema, EMPTY_MEMORY),
+        ctx.userId,
+      );
+      return html(
+        200,
+        renderAboutPage({
+          ...frame,
+          aboutText: memory.aboutText,
+          facts: memory.facts,
+          dailyMax: ctx.rules.decide.dailyMax,
+        }),
+      );
     }
-    if (route.kind === "about") return html(200, renderAboutPage());
-    if (route.kind === "detail") return detail(route.id);
+    if (route.kind === "chat") return html(200, renderChatPage(frame));
+    if (route.kind === "news") {
+      const items = readBriefings().map((item) => ({ id: item.id, date: item.date }));
+      return html(200, renderNewsListPage({ ...frame, items }));
+    }
+    if (route.kind === "news-detail") {
+      if (!BRIEFING_ID.test(route.id)) return notFound();
+      const found = readBriefings().find((item) => item.id === route.id);
+      if (found === undefined) return notFound();
+      const report = loadReport(found.reportId);
+      const newsBody = report === null ? newsParagraph(COPY.newsFailed) : renderReportSection(report);
+      return html(200, renderNewsDetailPage({ ...frame, date: found.date, newsBody }));
+    }
+    if (route.kind === "demo") {
+      const job = ctx.briefingJobState();
+      return html(
+        200,
+        renderDemoPage({
+          ...frame,
+          now: ctx.clock.now(),
+          running: job.running,
+          startedAt: job.startedAt,
+          csrf: ctx.csrfToken,
+        }),
+      );
+    }
     return methodNotAllowed("POST");
   };
 }

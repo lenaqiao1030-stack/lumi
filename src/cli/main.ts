@@ -2,6 +2,7 @@ import { lookup } from "node:dns/promises";
 import { appendFileSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { dirname } from "node:path";
+import { pathToFileURL } from "node:url";
 import type { AppRequest, AppResponse } from "../server/handler.js";
 import { runCli } from "./run.js";
 
@@ -58,10 +59,11 @@ function headersOf(req: IncomingMessage): Record<string, string | undefined> {
   return headers;
 }
 
-function requestPath(url: string | undefined): string {
+export function requestPath(url: string | undefined): string {
   if (url === undefined || url.length === 0) return "/";
   try {
-    return new URL(url, "http://127.0.0.1").pathname;
+    const parsed = new URL(url, "http://127.0.0.1");
+    return parsed.pathname + parsed.search;
   } catch {
     return "/";
   }
@@ -141,7 +143,10 @@ function listen(opts: {
   });
 }
 
-const code = await runCli(process.argv.slice(2), {
+const entry = process.argv[1];
+const launched = entry !== undefined && import.meta.url === pathToFileURL(entry).href;
+const code = launched
+  ? await runCli(process.argv.slice(2), {
   env: process.env,
   stdout: (text) => {
     process.stdout.write(text);
@@ -161,6 +166,7 @@ const code = await runCli(process.argv.slice(2), {
   writeFile,
   listFiles,
   listen,
-});
+})
+  : 0;
 
-process.exitCode = code;
+if (launched) process.exitCode = code;

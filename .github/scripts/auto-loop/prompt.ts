@@ -1,6 +1,6 @@
 // 发给 Claude 的材料、发给 Cursor 的返工文字、裁决评论。纯函数。
 
-import type { AcResult, GateSnapshot, RouteResult, ScopeGate, SizeGate } from "./adjudicate.ts";
+import { SIZE_LIMIT, type AcResult, type GateSnapshot, type RouteResult, type ScopeGate, type SizeGate } from "./adjudicate.ts";
 import { buildCursorPrompt, type SpecInfo } from "./logic.ts";
 
 export const REVIEW_DATA_SENTENCE =
@@ -98,7 +98,7 @@ export function failedGateLines(facts: GateFacts): string[] {
   }
   if (!facts.size.pass) {
     const counted = facts.size.countedLines === null ? "无法统计" : String(facts.size.countedLines);
-    lines.push(`- 规模:计入的新增与删除共 ${counted} 行,超过 400`);
+    lines.push(`- 规模:计入的新增与删除共 ${counted} 行,超过 ${SIZE_LIMIT}`);
   }
   if (facts.kimi.kind === "fail") lines.push(`- Kimi:${kimiFailureReason(facts.kimi)}`);
   return lines;

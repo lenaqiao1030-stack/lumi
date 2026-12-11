@@ -19,7 +19,13 @@ button { font: inherit; padding: 8px 16px; }
 .summary { font-size: 1.25rem; }
 .card { margin: 28px 0; padding-left: 16px; }
 .card-lead { border-left: 4px solid var(--lead); }
-.tier, .attribution, .boundary { color: var(--muted); }
+.tier, .attribution, .boundary, .muted, .label-plain { color: var(--muted); }
+.lumi-dot { display: inline-block; width: 0.5em; height: 0.5em; border-radius: 50%; background: var(--lead); vertical-align: middle; }
+.label-soon, .label-overdue, .menu-item-danger { color: var(--lead); }
+.todo-head { display: flex; justify-content: space-between; align-items: baseline; gap: 1rem; }
+.backdrop { position: fixed; inset: 0; }
+[role="dialog"] { position: fixed; top: 12vh; left: 1rem; right: 1rem; max-width: 36rem; margin: 0 auto; background: var(--bg); border: 1px solid var(--line); padding: 1rem; }
+.toast { position: fixed; bottom: 1rem; left: 1rem; right: 1rem; background: var(--bg); border: 1px solid var(--line); padding: 0.5rem 1rem; }
 `.trim();
 
 const ABOUT_PARAS = [
@@ -89,6 +95,10 @@ function newsColumn(report: Report | null, failed: boolean): string {
   return `<h2>今天你该知道的</h2>${renderReportSection(report)}`;
 }
 
+export function renderDocument(title: string, body: string): string {
+  return layout(title, body, false);
+}
+
 export function renderHomePage(input: {
   csrfToken: string;
   running: boolean;
@@ -97,6 +107,7 @@ export function renderHomePage(input: {
   report: Report | null;
   failed: boolean;
   empty: boolean;
+  todosHtml?: string;
 }): string {
   const parts: string[] = [];
   if (input.running) {
@@ -106,6 +117,7 @@ export function renderHomePage(input: {
   }
   if (input.empty) parts.push("<p>还没有晨会</p>");
   else parts.push(`<h1>晨会 · ${escapeHtml(input.date ?? "")}</h1>`, newsColumn(input.report, input.failed));
+  if (input.todosHtml !== undefined && input.todosHtml.length > 0) parts.push(input.todosHtml);
   if (!input.running) parts.push(generateForm(input.csrfToken));
   const title = input.date === null ? "晨会" : `晨会 · ${input.date}`;
   return layout(title, parts.join(""), input.running);

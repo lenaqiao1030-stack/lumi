@@ -59,6 +59,8 @@ export type LoopState = {
   // AUTO-03 可选字段。缺省不补进对象:phase 按 impl 读,testBranch 按 null 读。
   phase?: LoopPhase;
   testBranch?: string | null;
+  // AUTO-06 可选字段。缺省不补进对象,读取方按 0 读。
+  retryCount?: number;
 };
 
 export type DecodeResult = { ok: true; state: LoopState; humanText: string } | { ok: false; error: string };
@@ -329,9 +331,21 @@ function renderHumanText(state: LoopState): string {
   return lines.join("\n");
 }
 
+/** 只把大于 0 的连续重试次数留在对象里。0 与缺省都不写出,已有往返断言保持不变。 */
+export function withRetryCount(state: LoopState, count: number | null): LoopState {
+  const copy: LoopState = { ...state };
+  if (count !== null && Number.isSafeInteger(count) && count > 0) {
+    copy.retryCount = count;
+    return copy;
+  }
+  delete copy.retryCount;
+  return copy;
+}
+
 export function encodeState(humanText: string, state: LoopState): string {
   const prose = humanText.replace(/\n+$/, "");
-  return `${prose}\n<!-- auto-loop-state ${JSON.stringify(state)} -->\n`;
+  const stored = withRetryCount(state, state.retryCount ?? null);
+  return `${prose}\n<!-- auto-loop-state ${JSON.stringify(stored)} -->\n`;
 }
 
 export function renderIssueBody(state: LoopState): string {
@@ -420,7 +434,17 @@ function readAdjudicateExtras(value: Record<string, unknown>, state: LoopState):
     if (!parsed.ok) return "跟踪状态字段无效:testBranch";
     state.testBranch = parsed.value;
   }
+  if ("retryCount" in value) {
+    const parsed = readRetryCountField(value.retryCount);
+    if (!parsed.ok) return "跟踪状态字段无效:retryCount";
+    if (parsed.value > 0) state.retryCount = parsed.value;
+  }
   return null;
+}
+
+function readRetryCountField(value: unknown): { ok: true; value: number } | { ok: false } {
+  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0) return { ok: false };
+  return { ok: true, value };
 }
 
 function readPhase(value: unknown): { ok: true; value: LoopPhase } | { ok: false } {

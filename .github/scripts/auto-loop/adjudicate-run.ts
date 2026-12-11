@@ -32,9 +32,11 @@ import {
   parseSpec,
   planBodyWrite,
   redactSecrets,
+  withRetryCount,
   type LoopState,
   type NotifyEvent,
 } from "./logic.ts";
+import { BLIND_RETRY_MINUTES, manualRetryLine, planCountedRetry, readRetryCount } from "./retry-timer.ts";
 import { runProcess as defaultRunProcess, type ProcessResult, type ProcessRunner } from "./process.ts";
 import { deliverWecom, notificationReason, wecomContent } from "./notify.ts";
 import {
@@ -383,6 +385,30 @@ export async function runAdjudicate(io: AdjudicateIO): Promise<{ exitCode: numbe
   if (targets === "auth") return halt("GitHub 令牌失效或权限不足,本次不裁决");
   if (targets === "fail") return halt("读取 PR 失败,本次不裁决");
 
+  const pendingTimers: { pullNumber: number; minutes: number }[] = [];
+  const rememberTimer = (pullNumber: number, minutes: number): void => {
+    const found = pendingTimers.find((item) => item.pullNumber === pullNumber);
+    if (found === undefined) pendingTimers.push({ pullNumber, minutes });
+    else if (minutes < found.minutes) found.minutes = minutes;
+  };
+  const dispatchPendingTimers = async (): Promise<void> => {
+    if (pendingTimers.length === 0) return;
+    let minutes = pendingTimers[0]?.minutes ?? 0;
+    for (const item of pendingTimers) {
+      if (item.minutes < minutes) minutes = item.minutes;
+    }
+    const posted = await github("POST", `/repos/${repo}/actions/workflows/auto-loop-retry-timer.yml/dispatches`, {
+      ref: "main",
+      inputs: { delay_minutes: String(minutes) },
+    });
+    if (posted.kind === "ok") return;
+    warn("触发自动重试计时失败");
+    const line = manualRetryLine();
+    for (const item of pendingTimers) {
+      if ((await commentOn(item.pullNumber, line)) === "auth") return;
+    }
+  };
+
   for (const pull of targets) {
     if (!pull.open || !pull.sameRepo) continue;
     const specPath = specPathFromPullBody(pull.body);
@@ -396,6 +422,7 @@ export async function runAdjudicate(io: AdjudicateIO): Promise<{ exitCode: numbe
     const outcome = await handlePull(pull, issue, specPath);
     if (outcome === "auth") return halt("GitHub 令牌失效或权限不足,本次不裁决");
   }
+  await dispatchPendingTimers();
   return { exitCode: 0 };
 
   async function handlePull(pull: Pull, issue: Tracked, specPath: string): Promise<"auth" | "ok"> {
@@ -586,21 +613,28 @@ export async function runAdjudicate(io: AdjudicateIO): Promise<{ exitCode: numbe
     const text = shield(buildFollowupPrompt({ specPath, developerPrompt: null, ownerNote: note, facts }));
     const sent = await deliver(text, state);
     if (sent.kind === "retry") {
+      const plan = planCountedRetry(readRetryCount(state), sent.reason);
+      if (plan.kind === "human") {
+        return finish(pull, issue, needsHumanRoute(plan.reason), facts, [], state.round, {
+          pendingFollowup: { sha: pull.sha, text },
+        });
+      }
       const saved = scrub({
-        ...state,
+        ...withRetryCount(state, plan.retryCount),
         pendingFollowup: { sha: pull.sha, text },
         lastError: sent.reason,
         updatedAt: io.now(),
       });
       if ((await persist(issue, saved)) === "auth") return "auth";
       if ((await addLabel(pull.number, "auto-loop-retry", pull.labels)) === "auth") return "auth";
+      rememberTimer(pull.number, plan.minutes);
       const announced = await announceCursorRetry(pull, state.spec, sent.reason);
       if (announced === "auth") return "auth";
       const noted = await commentOn(
         pull.number,
         announced
-          ? "已收到 /继续。修改意见仍未发出。"
-          : `已收到 /继续。${shield(sent.reason)}\n${cursorFallbackMark(pull.sha)}`,
+          ? `已收到 /继续。修改意见仍未发出。\n${plan.note}`
+          : `已收到 /继续。${shield(sent.reason)}\n${plan.note}\n${cursorFallbackMark(pull.sha)}`,
       );
       return noted === "auth" ? "auth" : "ok";
     }
@@ -616,7 +650,7 @@ export async function runAdjudicate(io: AdjudicateIO): Promise<{ exitCode: numbe
     const state = issue.state;
     if (state === null) return "ok";
     const next = scrub({
-      ...state,
+      ...withRetryCount(state, null),
       status: "in_review",
       round,
       pendingFollowup: null,
@@ -637,11 +671,25 @@ export async function runAdjudicate(io: AdjudicateIO): Promise<{ exitCode: numbe
     if (state === null) return "ok";
     const sent = await deliver(text, state);
     if (sent.kind === "retry") {
-      const saved = scrub({ ...state, pendingFollowup: { sha: pull.sha, text }, lastError: sent.reason, updatedAt: io.now() });
+      const plan = planCountedRetry(readRetryCount(state), sent.reason);
+      if (plan.kind === "human") {
+        return finish(pull, issue, needsHumanRoute(plan.reason), PASSING_FACTS, [], state.round, {
+          pendingFollowup: { sha: pull.sha, text },
+        });
+      }
+      const saved = scrub({
+        ...withRetryCount(state, plan.retryCount),
+        pendingFollowup: { sha: pull.sha, text },
+        lastError: sent.reason,
+        updatedAt: io.now(),
+      });
       if ((await persist(issue, saved)) === "auth") return "auth";
       if ((await addLabel(pull.number, "auto-loop-retry", pull.labels)) === "auth") return "auth";
+      rememberTimer(pull.number, plan.minutes);
       const announced = await announceCursorRetry(pull, state.spec, sent.reason, true);
-      return announced === "auth" ? "auth" : "ok";
+      if (announced === "auth") return "auth";
+      const noted = await commentOn(pull.number, plan.note);
+      return noted === "auth" ? "auth" : "ok";
     }
     if (sent.kind === "human") return markHuman(pull, issue, sent.reason);
     if (state.status === "needs_human") {
@@ -811,48 +859,63 @@ export async function runAdjudicate(io: AdjudicateIO): Promise<{ exitCode: numbe
     patch: { round?: number; pendingFollowup?: { sha: string; text: string } | null; merged?: boolean } = {},
   ): Promise<"auth" | "ok"> {
     const state = issue.state;
-    if (state === null) return "ok";
+    if (state === null) {
+      if (routed.action === "retry") rememberTimer(pull.number, BLIND_RETRY_MINUTES);
+      return "ok";
+    }
+    let decision = routed;
+    let scheduleNote: string | null = null;
+    let retryCount: number | null = null;
+    if (routed.action === "retry") {
+      const plan = planCountedRetry(readRetryCount(state), routed.reason);
+      if (plan.kind === "human") decision = needsHumanRoute(plan.reason);
+      else {
+        scheduleNote = plan.note;
+        retryCount = plan.retryCount;
+        rememberTimer(pull.number, plan.minutes);
+      }
+    }
     const carried =
       state.pendingFollowup != null && state.pendingFollowup.sha !== pull.sha ? state.pendingFollowup : null;
     const pending = patch.pendingFollowup === undefined ? carried : patch.pendingFollowup;
     const next = scrub({
-      ...state,
-      status: routed.issueStatus ?? state.status,
+      ...withRetryCount(state, retryCount),
+      status: decision.issueStatus ?? state.status,
       round: patch.round ?? state.round,
       pendingFollowup: pending,
-      lastVerdictSha: routed.action === "retry" ? null : pull.sha,
-      lastError: routed.action === "needs_human" || routed.action === "retry" ? routed.reason : null,
+      lastVerdictSha: decision.action === "retry" ? null : pull.sha,
+      lastError: decision.action === "needs_human" || decision.action === "retry" ? decision.reason : null,
       updatedAt: io.now(),
     });
     if ((await persist(issue, next)) === "auth") return "auth";
-    if ((await applyPrLabels(pull, routed)) === "auth") return "auth";
-    if (routed.action === "needs_human") {
+    if ((await applyPrLabels(pull, decision)) === "auth") return "auth";
+    if (decision.action === "needs_human") {
       if ((await addLabel(issue.number, "needs-human", issue.labels)) === "auth") return "auth";
       const human = await commentOn(
         issue.number,
-        `${needsHumanComment(owner, shield(routed.reason))}\n可用指令:在对应 PR 上评论 /继续 <说明> 或 /重审`,
+        `${needsHumanComment(owner, shield(decision.reason))}\n可用指令:在对应 PR 上评论 /继续 <说明> 或 /重审`,
       );
       if (human === "auth") return "auth";
-    } else if (routed.action !== "retry") {
+    } else if (decision.action !== "retry") {
       if ((await removeLabel(issue.number, "needs-human", issue.labels)) === "auth") return "auth";
     }
     let fallbackMark = "";
-    if (routed.action === "retry" && isCursorRetryReason(routed.reason)) {
-      const announced = await announceCursorRetry(pull, next.spec, routed.reason, false);
+    if (decision.action === "retry" && isCursorRetryReason(decision.reason)) {
+      const announced = await announceCursorRetry(pull, next.spec, decision.reason, false);
       if (announced === "auth") return "auth";
       if (announced === true) return "ok";
       fallbackMark = `\n${cursorFallbackMark(pull.sha)}`;
     }
-    const reason = shield(routed.reason);
+    const reason = shield(decision.reason);
     const unavailable = facts.kimi.kind === "unavailable" && !reason.includes("Kimi 审查不可用");
     const body = buildVerdictComment({
       sha: pull.sha,
       round: judgedRound,
-      status: routed.action,
+      status: decision.action,
       reason,
       facts,
       acResults: ac.map((item) => ({ id: shield(item.id), verdict: item.verdict, evidence: shield(item.evidence) })),
-      nextStep: shield(nextStepText(routed.action, owner)),
+      nextStep: shield(nextStepText(decision.action, owner, scheduleNote)),
       kimiUnavailableNote: unavailable,
     });
     const noted = await commentOn(pull.number, `${body}${fallbackMark}`);
@@ -867,7 +930,7 @@ export async function runAdjudicate(io: AdjudicateIO): Promise<{ exitCode: numbe
         warn(`已自动合并,但触发 auto-loop-dispatch 失败,状态码 ${status}`);
       }
     }
-    const event = verdictEvent(routed.action, patch.merged === true);
+    const event = verdictEvent(decision.action, patch.merged === true);
     if (event !== null) {
       const told = await deliverWecom({
         fetch: io.fetch,
@@ -881,7 +944,7 @@ export async function runAdjudicate(io: AdjudicateIO): Promise<{ exitCode: numbe
           prTitle: pull.title,
           link: `https://github.com/${repo}/pull/${pull.number}`,
           linkKind: "pr",
-          reason: notificationReason(routed.action, reason),
+          reason: notificationReason(decision.action, reason),
         }),
       });
       if (told.kind === "warn") warn(told.detail);
@@ -939,6 +1002,7 @@ export async function runAdjudicate(io: AdjudicateIO): Promise<{ exitCode: numbe
 
   async function quietRetry(pull: Pull, message: string): Promise<"auth" | "ok"> {
     warn(message);
+    rememberTimer(pull.number, BLIND_RETRY_MINUTES);
     return markRetry(pull);
   }
 

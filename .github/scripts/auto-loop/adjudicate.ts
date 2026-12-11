@@ -170,7 +170,7 @@ export function classifyClaudeOutput(run: ClaudeRun): ClaudeClassification {
 }
 
 export function routeVerdict(input: RouteInput): RouteResult {
-  if (input.claude.kind === "quota") return retry("Claude 额度或限流,等待之后的裁决运行重试");
+  if (input.claude.kind === "quota") return retry("Claude 额度或限流");
   if (input.claude.kind === "invalid") return needsHuman("Claude 输出无法解析");
   if (input.claude.kind === "decision" && input.claude.decision.status === "human") {
     return needsHuman(input.claude.decision.humanQuestion ?? "");

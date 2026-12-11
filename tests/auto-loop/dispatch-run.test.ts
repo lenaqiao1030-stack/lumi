@@ -837,7 +837,7 @@ describe("AUTO-01 workflow 与入口", () => {
     expect(permissions).toContain("contents: read");
     expect(permissions).toContain("issues: write");
     expect(permissions).toContain("pull-requests: read");
-    expect([...permissions.matchAll(/^ {2}([a-z-]+):/gm)].map((match) => match[1])).toEqual(["contents", "issues", "pull-requests"]);
+    expect([...permissions.matchAll(/^ {2}([a-z-]+):/gm)].map((match) => match[1])).toEqual(["contents", "issues", "pull-requests", "actions"]);
     expect(permissions).not.toContain("write-all");
 
     const uses = lines.filter((line) => line.includes("uses:"));

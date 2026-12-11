@@ -74,7 +74,7 @@ describe("AUTO-06 裁决重试不依赖定时运行", () => {
     expect(triggers).not.toContain("schedule:");
     expect(yaml).toContain("actions: write");
     expect(yaml).toContain("contents: read");
-    expect(yaml).toContain("group: auto-loop-retry-timer");
+    expect(yaml).toContain("group: auto-loop-retry-timer-${{ inputs.workflow || 'auto-loop-adjudicate.yml' }}");
     expect(yaml).toContain("cancel-in-progress: true");
     expect(yaml).toMatch(/timeout-minutes:\s*31[0-9]/);
     expect(yaml).toContain("vars.AUTO_LOOP_ENABLED == 'true'");

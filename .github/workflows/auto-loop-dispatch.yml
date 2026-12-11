@@ -14,6 +14,7 @@ permissions:
   contents: read
   issues: write
   pull-requests: read
+  actions: write
 
 concurrency:
   group: auto-loop

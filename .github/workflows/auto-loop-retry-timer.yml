@@ -6,11 +6,19 @@ on:
         description: "等待分钟数(1 到 300)"
         required: true
         type: number
+      workflow:
+        description: "等完后触发哪个 workflow"
+        required: false
+        type: choice
+        options:
+          - auto-loop-adjudicate.yml
+          - auto-loop-dispatch.yml
+        default: auto-loop-adjudicate.yml
 permissions:
   actions: write
   contents: read
 concurrency:
-  group: auto-loop-retry-timer
+  group: auto-loop-retry-timer-${{ inputs.workflow || 'auto-loop-adjudicate.yml' }}
   cancel-in-progress: true
 jobs:
   wait-then-adjudicate:
@@ -23,6 +31,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           DELAY: ${{ inputs.delay_minutes }}
           REPO: ${{ github.repository }}
+          TARGET: ${{ inputs.workflow }}
         run: |
           set -eu
           case "$DELAY" in
@@ -33,5 +42,12 @@ jobs:
           if [ "$DELAY" -lt 1 ] || [ "$DELAY" -gt 300 ]; then
             exit 1
           fi
+          case "$TARGET" in
+            auto-loop-adjudicate.yml|auto-loop-dispatch.yml)
+              ;;
+            *)
+              exit 1
+              ;;
+          esac
           sleep "$((DELAY * 60))"
-          gh workflow run auto-loop-adjudicate.yml -R "$REPO" --ref main
+          gh workflow run "$TARGET" -R "$REPO" --ref main

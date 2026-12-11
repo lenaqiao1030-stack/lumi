@@ -12,13 +12,22 @@ export type CountedRetryPlan =
   | { kind: "schedule"; retryCount: number; minutes: number; note: string }
   | { kind: "human"; reason: string };
 
+const TIMER_WORKFLOWS = new Set<string>(["auto-loop-adjudicate.yml", "auto-loop-dispatch.yml"]);
+
 export type RetryTimerRun = {
   repo: string;
   token: string;
   delay: string;
+  /** 缺省触发裁决。空串和其他名字都拒绝。 */
+  workflow?: string;
   sleep: (seconds: number) => Promise<void>;
   runGh: (args: readonly string[]) => Promise<number>;
 };
+
+function timerWorkflow(workflow: string | undefined): string | null {
+  if (workflow === undefined) return "auto-loop-adjudicate.yml";
+  return TIMER_WORKFLOWS.has(workflow) ? workflow : null;
+}
 
 export function readRetryCount(state: { retryCount?: number }): number {
   const count = state.retryCount;
@@ -61,8 +70,10 @@ export function parseDelayMinutes(raw: string): number | null {
 }
 
 export async function runRetryTimer(input: RetryTimerRun): Promise<number> {
+  const target = timerWorkflow(input.workflow);
+  if (target === null) return 1;
   const minutes = parseDelayMinutes(input.delay);
   if (minutes === null) return 1;
   await input.sleep(minutes * 60);
-  return input.runGh(["workflow", "run", "auto-loop-adjudicate.yml", "-R", input.repo, "--ref", "main"]);
+  return input.runGh(["workflow", "run", target, "-R", input.repo, "--ref", "main"]);
 }

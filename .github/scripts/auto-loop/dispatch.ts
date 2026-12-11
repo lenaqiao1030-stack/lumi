@@ -41,7 +41,15 @@ import { deliverWecom, notificationReason, wecomContent } from "./notify.ts";
 
 export const REQUEST_TIMEOUT_MS = 30_000;
 
+export const DISPATCH_POLL_MINUTES = 10;
+
+const SHA40 = /^[0-9a-f]{40}$/;
 const MISSING_KEY_WARNING = "缺少 CURSOR_API_KEY,不派活";
+const POLL_WARNING = "安排 10 分钟后的派活失败";
+
+export function needsDispatchPoll(states: LoopState[]): boolean {
+  return states.some((state) => state.status === "running" || state.status === "waiting_quota");
+}
 
 export type SpecFile = { path: string; text: string };
 
@@ -53,6 +61,7 @@ export type DispatchEnv = {
   CURSOR_MODEL?: string | undefined;
   CURSOR_TEST_MODEL?: string | undefined;
   WECOM_WEBHOOK_URL?: string | undefined;
+  GITHUB_SHA?: string | undefined;
 };
 
 export type DispatchIO = {
@@ -449,9 +458,10 @@ export async function runDispatch(io: DispatchIO): Promise<{ exitCode: number }>
     return [placeholder(specPathFromTitle(issue.title) ?? "", "needs_human", now)];
   });
   const picked = selectNext(specs, loopsForSelection(specs, openStates, humanInProgress), implemented);
-  if (picked === null) return { exitCode: 0 };
+  if (picked === null) return finish();
 
-  const launch = planCursorLaunch(picked, repo, io.env.CURSOR_MODEL ?? null, io.env.CURSOR_TEST_MODEL ?? null);
+  const startingRef = await resolveStartingRef();
+  const launch = planCursorLaunch(picked, repo, io.env.CURSOR_MODEL ?? null, io.env.CURSOR_TEST_MODEL ?? null, startingRef);
   const target = issues.find((issue) => !issue.closed && issue.state?.spec === picked.path && issue.state.status === "queued");
   if (!target?.state) return halt("选中的 spec 没有可更新的排队 Issue,不派活");
   if (!launch.ok) {
@@ -459,7 +469,7 @@ export async function runDispatch(io: DispatchIO): Promise<{ exitCode: number }>
       if ((await persist(target, holdForHuman(target.state, now, launch.reason))) === "auth") {
         return halt("GitHub 令牌失效或权限不足,本次不派活");
       }
-      return { exitCode: 0 };
+      return finish();
     }
     return halt(launch.warning);
   }
@@ -468,7 +478,7 @@ export async function runDispatch(io: DispatchIO): Promise<{ exitCode: number }>
     if ((await persist(target, holdForHuman(target.state, now, "spec 路径无法作为 test-first 分支名,不派第一步"))) === "auth") {
       return halt("GitHub 令牌失效或权限不足,本次不派活");
     }
-    return { exitCode: 0 };
+    return finish();
   }
   const queuedSnapshot = branch === null ? target.state : { ...target.state, phase: "tests" as const, testBranch: branch };
   const claim: AdvanceEffect = {
@@ -500,9 +510,49 @@ export async function runDispatch(io: DispatchIO): Promise<{ exitCode: number }>
   if (written === "fail" && result.ok) {
     warn(`Cursor 任务已创建(${result.agentId} / ${result.runId}),跟踪 Issue 没有写回。下次运行转为需要你决定,不会再次派活。`);
   }
-  return { exitCode: 0 };
+  return finish();
 
   // 函数声明会提升到 runDispatch 顶部,供上面的推进循环调用。
+  async function resolveStartingRef(): Promise<string> {
+    const fromMain = await readMainSha();
+    if (fromMain !== null) return fromMain;
+    const fromEnv = (io.env.GITHUB_SHA ?? "").trim();
+    if (SHA40.test(fromEnv)) return fromEnv;
+    warn("读不到 main 最新提交,GITHUB_SHA 也不是 40 位小写十六进制,startingRef 退回 main");
+    return "main";
+  }
+
+  async function readMainSha(): Promise<string | null> {
+    try {
+      const loaded = await github("GET", `/repos/${repo}/git/ref/heads/main`);
+      if (loaded.kind !== "ok" || !isRecord(loaded.body)) return null;
+      const object = loaded.body.object;
+      if (!isRecord(object) || typeof object.sha !== "string" || !SHA40.test(object.sha)) return null;
+      return object.sha;
+    } catch {
+      return null;
+    }
+  }
+
+  async function finish(): Promise<{ exitCode: number }> {
+    const states: LoopState[] = [];
+    for (const issue of issues) {
+      if (issue.closed || issue.state === null) continue;
+      states.push(issue.state);
+    }
+    if (!needsDispatchPoll(states)) return { exitCode: 0 };
+    try {
+      const posted = await github("POST", `/repos/${repo}/actions/workflows/auto-loop-retry-timer.yml/dispatches`, {
+        ref: "main",
+        inputs: { delay_minutes: String(DISPATCH_POLL_MINUTES), workflow: "auto-loop-dispatch.yml" },
+      });
+      if (posted.kind !== "ok") warn(POLL_WARNING);
+    } catch {
+      warn(POLL_WARNING);
+    }
+    return { exitCode: 0 };
+  }
+
   async function notifyNeedsHuman(issue: LiveIssue, reason: string, mode: "steady" | "transition"): Promise<"auth" | "ok"> {
     const state = issue.state;
     if (state === null) return "ok";
@@ -720,6 +770,7 @@ function defaultIO(): DispatchIO {
       CURSOR_MODEL: process.env.CURSOR_MODEL,
       CURSOR_TEST_MODEL: process.env.CURSOR_TEST_MODEL,
       WECOM_WEBHOOK_URL: process.env.WECOM_WEBHOOK_URL,
+      GITHUB_SHA: process.env.GITHUB_SHA,
     },
     now: () => new Date().toISOString(),
     readSpecs: () => readSpecFiles(process.cwd()),

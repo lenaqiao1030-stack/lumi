@@ -213,6 +213,19 @@ describe("AUTO-06 裁决重试不依赖定时运行", () => {
     expect(payload.inputs.delay_minutes).toBe("60");
   });
 
+  it("AC-9: 计时触发失败时手动命令接在同一条重试评论末尾", async () => {
+    const box = world();
+    box.timerDispatchStatus = 500;
+    box.claude.push(quota());
+    const result = await adjudicate(box, { type: "workflow_run", headSha: SHA1 }, { risk: "R1", merge: true });
+    expect(result.exitCode).toBe(0);
+    const comments = prComments(box).filter((body) => body.includes(MANUAL_ADJUDICATE_CMD));
+    expect(comments).toHaveLength(1);
+    const verdict = comments[0] ?? "";
+    expect(verdict.includes("已安排 20 分钟后自动重试(第 1 / 4 次)")).toBe(true);
+    expect(verdict.indexOf("已安排 20 分钟后自动重试(第 1 / 4 次)")).toBeLessThan(verdict.indexOf(MANUAL_ADJUDICATE_CMD));
+  });
+
   it("AC-9: timer dispatches 返回 500 时本次运行不失败且评论含手动命令", async () => {
     const box = world();
     box.timerDispatchStatus = 500;

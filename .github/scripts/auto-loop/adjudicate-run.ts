@@ -386,26 +386,40 @@ export async function runAdjudicate(io: AdjudicateIO): Promise<{ exitCode: numbe
   if (targets === "fail") return halt("读取 PR 失败,本次不裁决");
 
   const pendingTimers: { pullNumber: number; minutes: number }[] = [];
+  const retryNotes: { pullNumber: number; body: string }[] = [];
   const rememberTimer = (pullNumber: number, minutes: number): void => {
     const found = pendingTimers.find((item) => item.pullNumber === pullNumber);
     if (found === undefined) pendingTimers.push({ pullNumber, minutes });
     else if (minutes < found.minutes) found.minutes = minutes;
   };
+  const queueRetryNote = (pullNumber: number, body: string): void => {
+    retryNotes.push({ pullNumber, body });
+  };
   const dispatchPendingTimers = async (): Promise<void> => {
-    if (pendingTimers.length === 0) return;
-    let minutes = pendingTimers[0]?.minutes ?? 0;
-    for (const item of pendingTimers) {
-      if (item.minutes < minutes) minutes = item.minutes;
+    let failed = false;
+    if (pendingTimers.length > 0) {
+      let minutes = pendingTimers[0]?.minutes ?? 0;
+      for (const item of pendingTimers) {
+        if (item.minutes < minutes) minutes = item.minutes;
+      }
+      const posted = await github("POST", `/repos/${repo}/actions/workflows/auto-loop-retry-timer.yml/dispatches`, {
+        ref: "main",
+        inputs: { delay_minutes: String(minutes) },
+      });
+      failed = posted.kind !== "ok";
+      if (failed) warn("触发自动重试计时失败");
     }
-    const posted = await github("POST", `/repos/${repo}/actions/workflows/auto-loop-retry-timer.yml/dispatches`, {
-      ref: "main",
-      inputs: { delay_minutes: String(minutes) },
-    });
-    if (posted.kind === "ok") return;
-    warn("触发自动重试计时失败");
-    const line = manualRetryLine();
+    const suffix = failed ? `\n${manualRetryLine()}` : "";
+    const covered = new Set<number>();
+    for (const note of retryNotes) {
+      covered.add(note.pullNumber);
+      if ((await commentOn(note.pullNumber, `${note.body}${suffix}`)) === "auth") return;
+    }
+    if (!failed) return;
     for (const item of pendingTimers) {
-      if ((await commentOn(item.pullNumber, line)) === "auth") return;
+      if (covered.has(item.pullNumber)) continue;
+      const body = `已安排 ${item.minutes} 分钟后自动重试。\n${manualRetryLine()}`;
+      if ((await commentOn(item.pullNumber, body)) === "auth") return;
     }
   };
 
@@ -630,13 +644,13 @@ export async function runAdjudicate(io: AdjudicateIO): Promise<{ exitCode: numbe
       rememberTimer(pull.number, plan.minutes);
       const announced = await announceCursorRetry(pull, state.spec, sent.reason);
       if (announced === "auth") return "auth";
-      const noted = await commentOn(
+      queueRetryNote(
         pull.number,
         announced
           ? `已收到 /继续。修改意见仍未发出。\n${plan.note}`
           : `已收到 /继续。${shield(sent.reason)}\n${plan.note}\n${cursorFallbackMark(pull.sha)}`,
       );
-      return noted === "auth" ? "auth" : "ok";
+      return "ok";
     }
     if (sent.kind === "human") {
       const noted = await commentOn(pull.number, `已收到 /继续,但没有发出:${shield(sent.reason)}`);
@@ -688,8 +702,8 @@ export async function runAdjudicate(io: AdjudicateIO): Promise<{ exitCode: numbe
       rememberTimer(pull.number, plan.minutes);
       const announced = await announceCursorRetry(pull, state.spec, sent.reason, true);
       if (announced === "auth") return "auth";
-      const noted = await commentOn(pull.number, plan.note);
-      return noted === "auth" ? "auth" : "ok";
+      queueRetryNote(pull.number, plan.note);
+      return "ok";
     }
     if (sent.kind === "human") return markHuman(pull, issue, sent.reason);
     if (state.status === "needs_human") {
@@ -918,8 +932,9 @@ export async function runAdjudicate(io: AdjudicateIO): Promise<{ exitCode: numbe
       nextStep: shield(nextStepText(decision.action, owner, scheduleNote)),
       kimiUnavailableNote: unavailable,
     });
-    const noted = await commentOn(pull.number, `${body}${fallbackMark}`);
-    if (noted === "auth") return "auth";
+    const verdict = `${body}${fallbackMark}`;
+    if (decision.action === "retry") queueRetryNote(pull.number, verdict);
+    else if ((await commentOn(pull.number, verdict)) === "auth") return "auth";
     if (patch.merged === true) {
       const dispatched = await github("POST", `/repos/${repo}/actions/workflows/auto-loop-dispatch.yml/dispatches`, {
         ref: "main",

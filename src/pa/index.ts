@@ -1,4 +1,12 @@
-export { createClock, localDate, localNineAm, type Clock } from "./clock.js";
+export {
+  createAdjustableClock,
+  createClock,
+  createClockOffset,
+  localDate,
+  localNineAm,
+  type Clock,
+  type ClockOffset,
+} from "./clock.js";
 export { newBriefingId, newId, nextFactId, type IdPrefix } from "./ids.js";
 export {
   enqueue,
@@ -31,3 +39,15 @@ export {
 } from "./todos.js";
 export { createUndoRegistry, type RestoreItem, type UndoEntry, type UndoRegistry } from "./undo.js";
 export { timerDedupeKey, type TimerKind } from "../schemas/pa.js";
+export {
+  createScanner,
+  duePoints,
+  reminderSources,
+  remindSource,
+  repeatSource,
+  type DuePoint,
+  type ScanCursor,
+  type ScannerContext,
+  type TimerData,
+  type TimerSource,
+} from "./timers.js";

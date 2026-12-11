@@ -13,6 +13,22 @@ export function renderDemoPage(
 ): string {
   const started = input.startedAt === null ? null : new Date(input.startedAt);
   const when = started !== null && !Number.isNaN(started.getTime()) ? clock(started) : "";
+  const clocks = (
+    [
+      ["plus_day", COPY.demoPlusDay],
+      ["next_due", COPY.demoNextDue],
+      ["reset", COPY.demoReset],
+    ] as const
+  )
+    .map(([action, label]) =>
+      postForm({
+        action: "/clock",
+        csrf: input.csrf,
+        fields: { action, ret: "/demo" },
+        buttons: [{ label, role: "secondary" }],
+      }),
+    )
+    .join("");
   const action = input.running
     ? `<p>${escapeHtml(COPY.demoRunning(when))}</p>`
     : postForm({
@@ -24,6 +40,7 @@ export function renderDemoPage(
   const body = [
     `<h1>${escapeHtml(COPY.demoTitle)}</h1>`,
     `<p>${escapeHtml(demoStamp(input.now))}</p>`,
+    clocks,
     action,
   ].join("");
   return renderPage({

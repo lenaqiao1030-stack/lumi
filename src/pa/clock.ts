@@ -2,10 +2,36 @@ export interface Clock {
   now(): Date;
 }
 
+export interface ClockOffset {
+  get(): number;
+  set(offsetMs: number): void;
+}
+
 export function createClock(realNow: () => Date, offsetMs: number): Clock {
   return {
     now() {
       return new Date(realNow().getTime() + offsetMs);
+    },
+  };
+}
+
+export function createClockOffset(initialMs: number): ClockOffset {
+  let offsetMs = initialMs;
+  return {
+    get() {
+      return offsetMs;
+    },
+    set(next: number) {
+      offsetMs = next;
+    },
+  };
+}
+
+/** 偏移可改的演示时钟。createClock 的固定偏移行为不变。 */
+export function createAdjustableClock(realNow: () => Date, offset: ClockOffset): Clock {
+  return {
+    now() {
+      return new Date(realNow().getTime() + offset.get());
     },
   };
 }

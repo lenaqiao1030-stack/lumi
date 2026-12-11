@@ -3,6 +3,7 @@ import type { Limits, ModelClient } from "../agent/index.js";
 import type { CliDeps } from "../cli/run.js";
 import {
   briefingsFileSchema,
+  clockFileSchema,
   eventsFileSchema,
   goalSchema,
   goalsFileSchema,
@@ -10,9 +11,12 @@ import {
   materialsFileSchema,
   memoryFactSchema,
   memoryFileSchema,
+  noticeSchema,
+  noticesFileSchema,
   reportSchema,
   suggestionSchema,
   suggestionsFileSchema,
+  timerDedupeKey,
   todoSchema,
   todosFileSchema,
   watchSchema,
@@ -22,6 +26,8 @@ import {
   type EventsFile,
   type Material,
   type MemoryFile,
+  type Notice,
+  type NoticesFile,
   type Suggestion,
   type Todo,
   type TodosFile,
@@ -29,10 +35,13 @@ import {
 } from "../schemas/index.js";
 import type { Store } from "../store/index.js";
 import type { SearchProvider } from "../tools/index.js";
+import type { ClockOffset } from "./clock.js";
 import { localDate } from "./clock.js";
 import { newBriefingId, newId } from "./ids.js";
 import { enqueue, markDone, markFailed, type EnqueueInput } from "./inbox.js";
-import { DEFAULT_RULES } from "./rules.js";
+import { repeatToday } from "./repeat.js";
+import { DEFAULT_RULES, type Rules } from "./rules.js";
+import { duePoints, type DuePoint, type TimerData, type TimerSource } from "./timers.js";
 import {
   TodoTransitionError,
   completeTodo,
@@ -40,6 +49,7 @@ import {
   editTodo,
   moveTodo,
   setTodoDate,
+  timeLabel,
   undoDone,
   type TodoEditFields,
 } from "./todos.js";
@@ -93,6 +103,15 @@ export interface WorkerRules {
   undo: { seconds: number };
 }
 
+export interface ClockDrive {
+  realNow: () => Date;
+  offset: ClockOffset;
+  rules: Rules;
+  sources: readonly TimerSource[];
+  readData: () => TimerData;
+  setLastScanMs: (ms: number) => void;
+}
+
 export interface WorkerContext {
   store: Store;
   clock: { now(): Date };
@@ -103,6 +122,7 @@ export interface WorkerContext {
   undo?: UndoRegistry;
   /** P-04 传入规则。撤销有效期用 undo.seconds。 */
   rules?: WorkerRules;
+  clockDrive?: ClockDrive;
   runBriefingJob?: () => Promise<BriefingJobResult>;
   runDaily?: (input: {
     deps: CliDeps;
@@ -120,8 +140,8 @@ export interface Worker {
   waitFor(eventId: string, timeoutMs: number): Promise<void>;
   start(): void;
   stop(): void;
-  waitFor(eventId: string, timeoutMs: number): Promise<void>;
   briefingJobState(): BriefingJobState;
+  enqueueTimer(point: DuePoint): void;
 }
 
 function isEnoent(error: unknown): boolean {
@@ -557,8 +577,184 @@ export function createWorker(ctx: WorkerContext): Worker {
     return false;
   }
 
+  function readNotices(): NoticesFile {
+    return ctx.store.read("notices", noticesFileSchema, { version: 1, items: [] });
+  }
+
+  function findOwnTodo(todoId: string | null): Todo | null {
+    if (todoId === null) return null;
+    const todo = readTodos().items.find((item) => item.id === todoId && item.userId === ctx.userId);
+    return todo ?? null;
+  }
+
+  function hhmm(date: Date): string {
+    return `${String(date.getHours()).padStart(2, "0")}:${String(date.getMinutes()).padStart(2, "0")}`;
+  }
+
+  function freshNotice(partial: Omit<Notice, "id">, taken: readonly string[]): Notice {
+    const used = new Set(taken);
+    for (let attempt = 0; attempt < 64; attempt += 1) {
+      let step = attempt + used.size * 64;
+      const id = newId("n", () => {
+        step += 1;
+        const raw = ctx.random();
+        const base = Number.isFinite(raw) ? raw : 0;
+        const mixed = base + step * 0.173;
+        return mixed - Math.floor(mixed);
+      });
+      if (used.has(id)) continue;
+      const parsed = noticeSchema.safeParse({ ...partial, id });
+      if (!parsed.success) throw new Error("提醒未通过校验");
+      return parsed.data;
+    }
+    throw new Error("提醒编号冲突");
+  }
+
+  function applyDue(point: DuePoint): void {
+    const todo = findOwnTodo(point.targetId);
+    if (todo === null || todo.status !== "open") return;
+    const nowIso = ctx.clock.now().toISOString();
+    if (point.kind === "remind") {
+      if (todo.kind !== "once") return;
+      const at = new Date(point.scheduledFor);
+      const label = timeLabel(todo, localDate(at), hhmm(at));
+      const title = clip(label === null ? `「${todo.title}」` : `「${todo.title}」 · ${label.text}`, 60);
+      const file = readNotices();
+      const notice = freshNotice(
+        {
+          userId: ctx.userId,
+          kind: "remind",
+          todoId: todo.id,
+          scheduledFor: point.scheduledFor,
+          title,
+          createdAt: nowIso,
+          dismissedAt: null,
+        },
+        file.items.map((item) => item.id),
+      );
+      ctx.store.write("notices", noticesFileSchema, { version: file.version, items: [...file.items, notice] });
+      return;
+    }
+    if (point.kind !== "repeat" || todo.kind !== "repeat" || todo.repeat === null) return;
+    const file = readNotices();
+    const items = file.items.map((item) => {
+      if (item.userId !== ctx.userId || item.todoId !== todo.id || item.kind !== "repeat" || item.dismissedAt !== null) {
+        return item;
+      }
+      return { ...item, dismissedAt: point.scheduledFor };
+    });
+    if (repeatToday(todo, localDate(ctx.clock.now())).state === "achieved") {
+      ctx.store.write("notices", noticesFileSchema, { version: file.version, items });
+      return;
+    }
+    const notice = freshNotice(
+      {
+        userId: ctx.userId,
+        kind: "repeat",
+        todoId: todo.id,
+        scheduledFor: point.scheduledFor,
+        title: clip(`该做「${todo.title}」了`, 60),
+        createdAt: nowIso,
+        dismissedAt: null,
+      },
+      items.map((item) => item.id),
+    );
+    ctx.store.write("notices", noticesFileSchema, { version: file.version, items: [...items, notice] });
+  }
+
+  function moveClock(targetMs: number): void {
+    const drive = ctx.clockDrive;
+    if (drive === undefined) return;
+    const offsetMs = Math.trunc(targetMs - drive.realNow().getTime());
+    drive.offset.set(offsetMs);
+    ctx.store.write("clock", clockFileSchema, { version: 1, offsetMs });
+  }
+
+  function handleClock(action: "plus_day" | "next_due" | "reset"): void {
+    const drive = ctx.clockDrive;
+    if (drive === undefined) return;
+    const nowMs = ctx.clock.now().getTime();
+    if (action === "reset") {
+      moveClock(drive.realNow().getTime());
+      drive.setLastScanMs(ctx.clock.now().getTime());
+      return;
+    }
+    if (action === "next_due") {
+      const next = duePoints(drive.sources, drive.readData(), nowMs, nowMs + 30 * 86_400_000, drive.rules)[0];
+      if (next === undefined) return;
+      const at = new Date(next.scheduledFor).getTime();
+      moveClock(at);
+      applyDue(next);
+      drive.setLastScanMs(at);
+      return;
+    }
+    const nextMs = nowMs + 86_400_000;
+    const points = duePoints(drive.sources, drive.readData(), nowMs, nextMs, drive.rules);
+    for (const point of points) {
+      moveClock(new Date(point.scheduledFor).getTime());
+      applyDue(point);
+    }
+    moveClock(nextMs);
+    drive.setLastScanMs(nextMs);
+  }
+
+  function dismissNotice(noticeId: string, at: string): void {
+    const file = readNotices();
+    const notice = file.items.find((item) => item.id === noticeId && item.userId === ctx.userId);
+    if (notice === undefined) throw new Error("没有这条提醒");
+    ctx.store.write("notices", noticesFileSchema, {
+      version: file.version,
+      items: file.items.map((item) => (item.id === notice.id ? { ...item, dismissedAt: at } : item)),
+    });
+  }
+
+  function handleReminder(event: Event): boolean {
+    if (event.type === "timer_due") {
+      if (event.payload.kind === "remind" || event.payload.kind === "repeat") applyDue(event.payload);
+      succeed(event.id);
+      return true;
+    }
+    if (event.type === "repeat_tick") {
+      const { file, todo } = ownTodo(event.payload.todoId);
+      if (todo.kind !== "repeat" || todo.status !== "open" || todo.repeat === null) {
+        throw new TodoTransitionError("这条待办不能计次");
+      }
+      const today = localDate(ctx.clock.now());
+      const count = todo.repeatLog !== null && todo.repeatLog.date === today ? todo.repeatLog.count + 1 : 1;
+      const next: Todo = { ...todo, repeatLog: { date: today, count }, lastTouchedAt: ctx.clock.now().toISOString() };
+      ctx.store.write("todos", todosFileSchema, {
+        version: file.version,
+        items: file.items.map((item) => (item.id === todo.id ? next : item)),
+      });
+      if (event.payload.noticeId !== null) dismissNotice(event.payload.noticeId, ctx.clock.now().toISOString());
+      succeed(event.id);
+      return true;
+    }
+    if (event.type === "notice_dismiss") {
+      dismissNotice(event.payload.noticeId, ctx.clock.now().toISOString());
+      succeed(event.id);
+      return true;
+    }
+    if (event.type === "clock") {
+      handleClock(event.payload.action);
+      succeed(event.id);
+      return true;
+    }
+    return false;
+  }
+
+  function enqueueTimer(point: DuePoint): void {
+    appendEvent({
+      userId: ctx.userId,
+      type: "timer_due",
+      payload: { kind: point.kind, targetId: point.targetId, scheduledFor: point.scheduledFor },
+      dedupeKey: timerDedupeKey(point.kind, point.targetId, point.scheduledFor),
+    });
+  }
+
   function handle(event: Event): void {
     if (handleTodo(event)) return;
+    if (handleReminder(event)) return;
     if (event.type === "generate_briefing") {
       if (jobState.running) {
         succeed(event.id);
@@ -662,5 +858,6 @@ export function createWorker(ctx: WorkerContext): Worker {
     start,
     stop,
     briefingJobState: () => ({ ...jobState }),
+    enqueueTimer,
   };
 }

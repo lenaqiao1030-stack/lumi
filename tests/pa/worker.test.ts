@@ -1,15 +1,26 @@
 import { describe, expect, it } from "vitest";
-import { enqueue, localDate } from "../../src/pa/index.js";
+import {
+  createAdjustableClock,
+  createClockOffset,
+  enqueue,
+  localDate,
+  reminderSources,
+} from "../../src/pa/index.js";
+import { DEFAULT_RULES } from "../../src/pa/rules.js";
 import { runDaily } from "../../src/cli/daily.js";
 import { createWorker, type WorkerContext } from "../../src/pa/worker.js";
 import { createUndoRegistry, type UndoRegistry } from "../../src/pa/undo.js";
 import {
   briefingsFileSchema,
   clockFileSchema,
+  defaultSettings,
   eventsFileSchema,
+  noticeSchema,
+  noticesFileSchema,
   goalsFileSchema,
   materialsFileSchema,
   suggestionsFileSchema,
+  todoSchema,
   todosFileSchema,
   watchesFileSchema,
   type Event,
@@ -614,5 +625,229 @@ describe("todo worker", () => {
     expect(items.find((item) => item.id === "s_cccccccccccc")?.resolution).toBe("changed");
     expect(items.find((item) => item.id === KEPT_SUGGESTION)?.status).toBe("shown");
     expect(live.store.read("todos", todosFileSchema, { version: 1, items: [] }).items[0]?.date).toBe("2026-12-20");
+  });
+
+  function localIso(year: number, month: number, day: number, hour: number, minute: number): string {
+    return new Date(year, month - 1, day, hour, minute, 0, 0).toISOString();
+  }
+
+  function reminderTodo(fields: Partial<Todo>): Todo {
+    return todoSchema.parse({
+      id: "t_reminder0001",
+      userId: USER,
+      title: "Northwind 面试",
+      kind: "once",
+      date: "2026-12-16",
+      time: "10:00",
+      remind: "same_day_0800",
+      repeat: null,
+      repeatLog: null,
+      goalId: null,
+      order: 1,
+      status: "open",
+      doneAt: null,
+      deletedAt: null,
+      lastTouchedAt: ISO,
+      trimAsked: false,
+      sourceMessageId: null,
+      createdAt: ISO,
+      ...fields,
+    });
+  }
+
+  function repeatTodo(title = "起来活动、喝水"): Todo {
+    return reminderTodo({
+      id: "t_repeat000001",
+      title,
+      kind: "repeat",
+      date: null,
+      time: null,
+      remind: "none",
+      repeat: { everyMinutes: 60, from: "09:00", to: "18:00", days: "weekdays" },
+    });
+  }
+
+  function clockHarness(real: Date) {
+    const offset = createClockOffset(0);
+    const clock = createAdjustableClock(() => real, offset);
+    const store = createMemoryStore();
+    const cursor = { ms: null as number | null };
+    let serial = 0;
+    const worker = createWorker(
+      baseCtx({
+        store,
+        clock,
+        clockDrive: {
+          realNow: () => real,
+          offset,
+          rules: DEFAULT_RULES,
+          sources: reminderSources,
+          readData: () => ({
+            todos: store.read("todos", todosFileSchema, { version: 1, items: [] }).items,
+            goals: [],
+            watches: [],
+            settings: defaultSettings(),
+          }),
+          setLastScanMs(ms: number) {
+            cursor.ms = ms;
+          },
+        },
+      }),
+    );
+    function push(type: Event["type"], payload: Event["payload"]): void {
+      serial += 1;
+      const file = store.read("events", eventsFileSchema, emptyEvents());
+      const next = enqueue(file, { userId: USER, type, payload }, clock.now(), () => serial / 36);
+      store.write("events", eventsFileSchema, next.file);
+    }
+    return { store, clock, worker, cursor, offset, push };
+  }
+
+  function noticesOf(store: Store) {
+    return store.read("notices", noticesFileSchema, { version: 1, items: [] }).items;
+  }
+
+  it("AC-6: remind 到点生成「「Northwind 面试」 · 今天 10:00」;待办已完成时不生成", async () => {
+    const live = clockHarness(new Date(2026, 11, 16, 8, 0, 0, 0));
+    live.store.write("todos", todosFileSchema, { version: 1, items: [reminderTodo({})] });
+    live.push("timer_due", {
+      kind: "remind",
+      targetId: "t_reminder0001",
+      scheduledFor: localIso(2026, 12, 16, 8, 0),
+    });
+    await live.worker.runOnce();
+    expect(noticesOf(live.store).map((item) => item.title)).toEqual(["「Northwind 面试」 · 今天 10:00"]);
+
+    const done = reminderTodo({ status: "done", doneAt: localIso(2026, 12, 16, 8, 0) });
+    live.store.write("todos", todosFileSchema, { version: 1, items: [done] });
+    live.push("timer_due", {
+      kind: "remind",
+      targetId: "t_reminder0001",
+      scheduledFor: localIso(2026, 12, 16, 8, 1),
+    });
+    await live.worker.runOnce();
+    expect(noticesOf(live.store)).toHaveLength(1);
+  });
+
+  it("AC-7: repeat 到点生成「该做「起来活动、喝水」了」,并关闭上一条;今天已达成时不生成", async () => {
+    const live = clockHarness(new Date(2026, 11, 14, 9, 0, 0, 0));
+    live.store.write("todos", todosFileSchema, { version: 1, items: [repeatTodo()] });
+    live.push("timer_due", { kind: "repeat", targetId: "t_repeat000001", scheduledFor: localIso(2026, 12, 14, 9, 0) });
+    await live.worker.runOnce();
+    live.push("timer_due", { kind: "repeat", targetId: "t_repeat000001", scheduledFor: localIso(2026, 12, 14, 10, 0) });
+    await live.worker.runOnce();
+    const afterSecond = noticesOf(live.store);
+    expect(afterSecond.map((item) => item.title)).toEqual(["该做「起来活动、喝水」了", "该做「起来活动、喝水」了"]);
+    expect(afterSecond[0]?.dismissedAt).toBe(localIso(2026, 12, 14, 10, 0));
+    expect(afterSecond[1]?.dismissedAt).toBeNull();
+
+    const todo = live.store.read("todos", todosFileSchema, { version: 1, items: [] }).items[0];
+    if (todo === undefined) throw new Error("缺少重复待办");
+    live.store.write("todos", todosFileSchema, {
+      version: 1,
+      items: [{ ...todo, repeatLog: { date: "2026-12-14", count: 9 } }],
+    });
+    live.push("timer_due", { kind: "repeat", targetId: "t_repeat000001", scheduledFor: localIso(2026, 12, 14, 11, 0) });
+    await live.worker.runOnce();
+    const afterAchieved = noticesOf(live.store);
+    expect(afterAchieved).toHaveLength(2);
+    expect(afterAchieved[1]?.dismissedAt).toBe(localIso(2026, 12, 14, 11, 0));
+  });
+
+  it("AC-8: repeat_tick 让今天的 count + 1,跨天后从 1 开始;带 noticeId 时那条提醒被关闭", async () => {
+    const live = clockHarness(new Date(2026, 11, 14, 10, 0, 0, 0));
+    live.store.write("todos", todosFileSchema, { version: 1, items: [repeatTodo()] });
+    const notice = noticeSchema.parse({
+      id: "n_ticknotice01",
+      userId: USER,
+      kind: "repeat",
+      todoId: "t_repeat000001",
+      scheduledFor: localIso(2026, 12, 14, 10, 0),
+      title: "该做「起来活动、喝水」了",
+      createdAt: localIso(2026, 12, 14, 10, 0),
+      dismissedAt: null,
+    });
+    live.store.write("notices", noticesFileSchema, { version: 1, items: [notice] });
+    live.push("repeat_tick", { todoId: "t_repeat000001", noticeId: null });
+    await live.worker.runOnce();
+    live.push("repeat_tick", { todoId: "t_repeat000001", noticeId: null });
+    await live.worker.runOnce();
+    const twice = live.store.read("todos", todosFileSchema, { version: 1, items: [] }).items[0];
+    expect(twice?.repeatLog).toEqual({ date: "2026-12-14", count: 2 });
+    expect(twice?.lastTouchedAt).toBe(live.clock.now().toISOString());
+
+    live.offset.set(86_400_000);
+    live.push("repeat_tick", { todoId: "t_repeat000001", noticeId: "n_ticknotice01" });
+    await live.worker.runOnce();
+    const nextDay = live.store.read("todos", todosFileSchema, { version: 1, items: [] }).items[0];
+    expect(nextDay?.repeatLog).toEqual({ date: "2026-12-15", count: 1 });
+    expect(noticesOf(live.store)[0]?.dismissedAt).toBe(live.clock.now().toISOString());
+  });
+
+  it("AC-10: 从周五 12:00 连按 3 次快进到周一 12:00,生成 9 条提醒且只有周一 12:00 未关闭", async () => {
+    const live = clockHarness(new Date(2026, 11, 11, 12, 0, 0, 0));
+    live.store.write("todos", todosFileSchema, { version: 1, items: [repeatTodo()] });
+    for (let step = 0; step < 3; step += 1) {
+      live.push("clock", { action: "plus_day" });
+      await live.worker.runOnce();
+    }
+    expect(localDate(live.clock.now())).toBe("2026-12-14");
+    expect(live.clock.now().getHours()).toBe(12);
+    const items = [...noticesOf(live.store)].sort((left, right) => left.scheduledFor.localeCompare(right.scheduledFor));
+    const expected = [13, 14, 15, 16, 17].map((hour) => localIso(2026, 12, 11, hour, 0));
+    expected.push(...[9, 10, 11, 12].map((hour) => localIso(2026, 12, 14, hour, 0)));
+    expect(items.map((item) => item.scheduledFor)).toEqual(expected);
+    expect(items.map((item) => item.title)).toEqual(Array.from({ length: 9 }, () => "该做「起来活动、喝水」了"));
+    const open = items.filter((item) => item.dismissedAt === null);
+    expect(open).toHaveLength(1);
+    expect(open[0]?.scheduledFor).toBe(localIso(2026, 12, 14, 12, 0));
+    expect(live.cursor.ms).toBe(live.clock.now().getTime());
+  });
+
+  it("AC-11: next_due 跳到最近的到点并处理它;30 天内没有到点时时间不变", async () => {
+    const live = clockHarness(new Date(2026, 11, 11, 12, 0, 0, 0));
+    live.store.write("todos", todosFileSchema, { version: 1, items: [repeatTodo()] });
+    const before = live.clock.now().getTime();
+    live.push("clock", { action: "next_due" });
+    await live.worker.runOnce();
+    expect(live.clock.now().toISOString()).toBe(localIso(2026, 12, 11, 13, 0));
+    expect(noticesOf(live.store)).toHaveLength(1);
+    expect(live.cursor.ms).toBe(live.clock.now().getTime());
+
+    const quiet = clockHarness(new Date(2026, 11, 11, 12, 0, 0, 0));
+    quiet.store.write("todos", todosFileSchema, {
+      version: 1,
+      items: [reminderTodo({ date: "2027-02-01", time: "08:00", remind: "same_day_0800" })],
+    });
+    quiet.push("clock", { action: "next_due" });
+    await quiet.worker.runOnce();
+    expect(quiet.clock.now().getTime()).toBe(before);
+    expect(noticesOf(quiet.store)).toEqual([]);
+  });
+
+  it("AC-12: reset 后演示时间等于真实时间,不处理任何到点", async () => {
+    const real = new Date(2026, 11, 11, 12, 0, 0, 0);
+    const live = clockHarness(real);
+    live.offset.set(86_400_000);
+    live.store.write("todos", todosFileSchema, { version: 1, items: [repeatTodo()] });
+    live.push("clock", { action: "reset" });
+    await live.worker.runOnce();
+    expect(live.clock.now().toISOString()).toBe(real.toISOString());
+    expect(noticesOf(live.store)).toEqual([]);
+    expect(live.cursor.ms).toBe(real.getTime());
+    const saved = live.store.read("clock", clockFileSchema, { version: 1, offsetMs: -1 });
+    expect(saved.offsetMs).toBe(0);
+  });
+
+  it("AC-14: 后续种类在登记前收到的 timer_due 被标 done,数据不变", async () => {
+    const live = clockHarness(new Date(2026, 11, 16, 10, 0, 0, 0));
+    const todo = repeatTodo();
+    live.store.write("todos", todosFileSchema, { version: 1, items: [todo] });
+    live.push("timer_due", { kind: "watch", targetId: "w_watch0000001", scheduledFor: localIso(2026, 12, 16, 10, 0) });
+    await live.worker.runOnce();
+    const event = live.store.read("events", eventsFileSchema, emptyEvents()).items[0];
+    expect(event?.status).toBe("done");
+    expect(live.store.read("todos", todosFileSchema, { version: 1, items: [] }).items).toEqual([todo]);
+    expect(noticesOf(live.store)).toEqual([]);
   });
 });

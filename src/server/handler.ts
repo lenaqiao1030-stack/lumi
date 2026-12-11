@@ -5,6 +5,7 @@ import {
   briefingsFileSchema,
   eventsFileSchema,
   memoryFileSchema,
+  noticesFileSchema,
   type Briefing,
   type MemoryFile,
   type Report,
@@ -12,7 +13,7 @@ import {
 import type { Store } from "../store/index.js";
 import { COPY } from "./copy.js";
 import { renderAboutPage, viewMemory } from "./pages/about.js";
-import { renderBoardPage } from "./pages/board.js";
+import { boardReminders, renderBoardPage, renderReminders } from "./pages/board.js";
 import { renderChatPage } from "./pages/chat.js";
 import { renderDemoPage } from "./pages/demo.js";
 import { renderNewsDetailPage, renderNewsListPage } from "./pages/news.js";
@@ -311,6 +312,11 @@ export function createHandler(ctx: HandlerContext): (req: AppRequest) => Promise
     });
   }
 
+  function remindersHtml(): string {
+    const file = ctx.store.read("notices", noticesFileSchema, { version: 1, items: [] });
+    return renderReminders(boardReminders(file.items, ctx.userId, ctx.clock.now()), ctx.csrfToken);
+  }
+
   function boardResponse(query: URLSearchParams, override: TodoDialogState | null, status = 200): AppResponse {
     const data = loadTodoPage(ctx.store, ctx.userId, ctx.clock.now());
     const frame = frameFor("/", query);
@@ -318,6 +324,7 @@ export function createHandler(ctx: HandlerContext): (req: AppRequest) => Promise
     return html(status, renderBoardPage({
       newsBody: newsBody(),
       todos: renderTodoBlock(data, ctx.csrfToken),
+      reminders: remindersHtml(),
       dialog: custom ?? frame.dialog,
       toast: frame.toast,
     }));
@@ -383,6 +390,12 @@ export function createHandler(ctx: HandlerContext): (req: AppRequest) => Promise
     if (action === "delete") {
       return submit({ type: "todo_delete", payload: { todoId: id, undoId: newId("u") }, dedupeKey: key }, "/", true);
     }
+    if (action === "tick") {
+      const raw = fields.get("noticeId");
+      if (raw !== null && raw.length > 0 && !/^n_[a-z0-9]{12}$/.test(raw)) return badForm();
+      const noticeId = raw === null || raw.length === 0 ? null : raw;
+      return submit({ type: "repeat_tick", payload: { todoId: id, noticeId }, dedupeKey: key }, ret, false);
+    }
     if (action === "reorder") {
       const dir = fields.get("dir");
       const index = data.open.findIndex((item) => item.id === id);
@@ -411,16 +424,18 @@ export function createHandler(ctx: HandlerContext): (req: AppRequest) => Promise
     const target = splitTarget(req.path);
     const route = routeOf(target.pathname);
 
-    const todoPost = /^\/todos\/(t_[a-z0-9]{12})\/(done|undo-done|edit|reorder|delete|date)$/.exec(target.pathname);
+    const todoPost = /^\/todos\/(t_[a-z0-9]{12})\/(done|undo-done|tick|edit|reorder|delete|date)$/.exec(target.pathname);
     const todoGet = /^\/todos\/(t_[a-z0-9]{12})$/.exec(target.pathname);
     const undoPost = /^\/undo\/(u_[a-z0-9]{12})$/.exec(target.pathname);
+    const noticePost = /^\/notices\/(n_[a-z0-9]{12})\/dismiss$/.exec(target.pathname);
+    const clockPost = target.pathname === "/clock";
 
     if (method === "POST") {
       if (!allowedOrigin(header(req.headers, "origin"), ctx.port)) return forbidden();
       const fields = new URLSearchParams(req.body);
       const csrf = fields.get("csrf");
       if (csrf === null || csrf !== ctx.csrfToken) return forbidden();
-      if (todoPost !== null || undoPost !== null) {
+      if (todoPost !== null || undoPost !== null || noticePost !== null || clockPost) {
         const nonce = fields.get("nonce");
         if (nonce === null || !FORM_NONCE.test(nonce)) return badForm();
       }
@@ -435,12 +450,34 @@ export function createHandler(ctx: HandlerContext): (req: AppRequest) => Promise
         if (id === undefined) return notFound();
         return submit({ type: "undo", payload: { undoId: id }, dedupeKey: "form:" + fields.get("nonce") }, safeRet(fields.get("ret")), false);
       }
+      if (noticePost !== null) {
+        const id = noticePost[1];
+        if (id === undefined) return notFound();
+        const notices = ctx.store.read("notices", noticesFileSchema, { version: 1, items: [] });
+        const found = notices.items.some((item) => item.id === id && item.userId === ctx.userId);
+        if (!found) return notFound();
+        return submit(
+          { type: "notice_dismiss", payload: { noticeId: id }, dedupeKey: "form:" + fields.get("nonce") },
+          safeRet(fields.get("ret")),
+          false,
+        );
+      }
+      if (clockPost) {
+        const action = fields.get("action");
+        if (action !== "plus_day" && action !== "next_due" && action !== "reset") return badForm();
+        const ret = fields.get("ret");
+        return submit(
+          { type: "clock", payload: { action }, dedupeKey: "form:" + fields.get("nonce") },
+          ret === null || ret.length === 0 ? "/demo" : safeRet(ret),
+          false,
+        );
+      }
       if (route.kind === "generate") return enqueueGenerate(fields);
       if (route.kind === "unknown") return notFound();
       return methodNotAllowed("GET");
     }
 
-    if (todoPost !== null || undoPost !== null) return methodNotAllowed("POST");
+    if (todoPost !== null || undoPost !== null || noticePost !== null || clockPost) return methodNotAllowed("POST");
     if (todoGet !== null) {
       if (method !== "GET") return methodNotAllowed("GET");
       const id = todoGet[1];
@@ -468,6 +505,7 @@ export function createHandler(ctx: HandlerContext): (req: AppRequest) => Promise
         ...frame,
         newsBody,
         todos: renderTodoBlock(data, ctx.csrfToken),
+        reminders: remindersHtml(),
         dialog: custom ?? frame.dialog,
       }));
     }

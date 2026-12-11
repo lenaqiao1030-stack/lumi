@@ -19,6 +19,16 @@ import { renderNewsDetailPage, renderNewsListPage } from "./pages/news.js";
 import { dialog, postForm, toast } from "./pages/parts.js";
 import { renderStatusPage } from "./pages/status.js";
 import {
+  loadGoals,
+  readGoalDate,
+  readGoalEdit,
+  renderGoalBlock,
+  renderGoalDetailPage,
+  renderGoalDialog,
+  renderGoalTodoSection,
+  type GoalDialogState,
+} from "./pages/goals.js";
+import {
   loadTodoPage,
   readDateChange,
   readOnceEdit,
@@ -301,7 +311,7 @@ export function createHandler(ctx: HandlerContext): (req: AppRequest) => Promise
   function dialogHtml(data: TodoPageData, pathname: string, query: URLSearchParams, override: TodoDialogState | null): string | undefined {
     const state = override ?? dialogFromQuery(data, query);
     if (state === null) return undefined;
-    const ret = pathname.startsWith("/todos/") ? pathname : "/";
+    const ret = pathname.startsWith("/todos/") || pathname.startsWith("/goals/") ? pathname : "/";
     return renderTodoDialog({
       state,
       csrf: ctx.csrfToken,
@@ -311,14 +321,62 @@ export function createHandler(ctx: HandlerContext): (req: AppRequest) => Promise
     });
   }
 
-  function boardResponse(query: URLSearchParams, override: TodoDialogState | null, status = 200): AppResponse {
-    const data = loadTodoPage(ctx.store, ctx.userId, ctx.clock.now());
+  function goalDialog(pathname: string, query: URLSearchParams, override: GoalDialogState | null): string | undefined {
+    const page = pathname.startsWith("/goals/") ? pathname : "/";
+    return renderGoalDialog({
+      views: loadGoals(ctx.store, ctx.userId, ctx.clock.now()),
+      csrf: ctx.csrfToken,
+      ret: page,
+      closeHref: without(page, override === null ? query : new URLSearchParams(), "dialog"),
+      raw: override === null ? query.get("dialog") : null,
+      override,
+    });
+  }
+
+  function boardResponse(
+    query: URLSearchParams,
+    override: TodoDialogState | null,
+    status = 200,
+    goalOverride: GoalDialogState | null = null,
+  ): AppResponse {
+    const now = ctx.clock.now();
+    const data = loadTodoPage(ctx.store, ctx.userId, now);
     const frame = frameFor("/", query);
-    const custom = dialogHtml(data, "/", query, override);
+    const todoDialog = dialogHtml(data, "/", query, override);
+    const goals = goalDialog("/", goalOverride === null ? query : new URLSearchParams(), goalOverride);
     return html(status, renderBoardPage({
       newsBody: newsBody(),
       todos: renderTodoBlock(data, ctx.csrfToken),
-      dialog: custom ?? frame.dialog,
+      goals: renderGoalBlock(loadGoals(ctx.store, ctx.userId, now)),
+      dialog: todoDialog ?? goals ?? frame.dialog,
+      toast: frame.toast,
+    }));
+  }
+
+  function goalDetailResponse(
+    id: string,
+    query: URLSearchParams,
+    todoOverride: TodoDialogState | null,
+    goalOverride: GoalDialogState | null,
+    status = 200,
+  ): AppResponse {
+    const now = ctx.clock.now();
+    const views = loadGoals(ctx.store, ctx.userId, now);
+    const shown = views.find((item) => item.goal.id === id);
+    if (shown === undefined) return notFound();
+    const path = "/goals/" + id;
+    const data = loadTodoPage(ctx.store, ctx.userId, now);
+    const frame = frameFor(path, query);
+    const todoDialog = todoOverride === null
+      ? dialogHtml(data, path, query, null)
+      : renderTodoDialog({ state: todoOverride, csrf: ctx.csrfToken, ret: path, closeHref: path, goals: data.goals });
+    const customGoal = goalDialog(path, query, goalOverride);
+    const picked = todoOverride !== null ? todoDialog : goalOverride !== null ? customGoal : todoDialog ?? customGoal ?? frame.dialog;
+    return html(status, renderGoalDetailPage({
+      shown,
+      todoHtml: renderGoalTodoSection(data, id, ctx.csrfToken, path),
+      csrf: ctx.csrfToken,
+      dialog: picked,
       toast: frame.toast,
     }));
   }
@@ -340,11 +398,13 @@ export function createHandler(ctx: HandlerContext): (req: AppRequest) => Promise
 
   function invalidDialog(kind: "edit" | "date", row: TodoRow, ret: string, query: URLSearchParams, values: EditValues, errors: FieldErrors): AppResponse {
     const state: TodoDialogState = { kind, row, values, errors };
+    const goalId = /^\/goals\/(g_[a-z0-9]{12})$/.exec(ret)?.[1];
+    if (goalId !== undefined) return goalDetailResponse(goalId, new URLSearchParams(), state, null, 400);
     if (ret.startsWith("/todos/" + row.id)) return detailResponse(row.id, query, state, 400);
     return boardResponse(query, state, 400);
   }
 
-  async function submit(input: Omit<EnqueueInput, "userId">, ret: string, withUndoFlag: boolean): Promise<AppResponse> {
+  async function runEvent(input: Omit<EnqueueInput, "userId">) {
     const now = ctx.clock.now();
     let file = ctx.store.read("events", eventsFileSchema, { version: 1, items: [] });
     for (let attempt = 0; attempt < 8; attempt += 1) {
@@ -358,14 +418,51 @@ export function createHandler(ctx: HandlerContext): (req: AppRequest) => Promise
         if (next.created) ctx.store.write("events", eventsFileSchema, next.file);
         ctx.worker.kick();
         await ctx.worker.waitFor(next.event.id, FORM_WAIT_MS);
-        const undoId = withUndoFlag && (next.event.type === "todo_done" || next.event.type === "todo_delete")
-          ? next.event.payload.undoId
-          : null;
-        return redirect(303, withUndo(ret, undoId));
+        return ctx.store.read("events", eventsFileSchema, { version: 1, items: [] }).items.find((item) => item.id === next.event.id) ?? next.event;
       }
       file = ctx.store.read("events", eventsFileSchema, { version: 1, items: [] });
     }
-    return html(500, renderStatusPage(COPY.notFound, "other"));
+    return null;
+  }
+
+  async function submit(input: Omit<EnqueueInput, "userId">, ret: string, withUndoFlag: boolean): Promise<AppResponse> {
+    const event = await runEvent(input);
+    if (event === null) return html(500, renderStatusPage(COPY.notFound, "other"));
+    const undoId = withUndoFlag && (event.type === "todo_done" || event.type === "todo_delete") ? event.payload.undoId : null;
+    return redirect(303, withUndo(ret, undoId));
+  }
+
+  function goalInvalid(id: string, ret: string, state: GoalDialogState): AppResponse {
+    if (ret.startsWith("/goals/" + id)) return goalDetailResponse(id, new URLSearchParams(), null, state, 400);
+    return boardResponse(new URLSearchParams(), null, 400, state);
+  }
+
+  async function postGoal(id: string, action: string, fields: URLSearchParams): Promise<AppResponse> {
+    const shown = loadGoals(ctx.store, ctx.userId, ctx.clock.now()).find((item) => item.goal.id === id);
+    if (shown === undefined) return notFound();
+    const page = "/goals/" + id;
+    const ret = safeRet(fields.get("ret"));
+    const key = "form:" + (fields.get("nonce") ?? "");
+    if (action === "edit") {
+      const parsed = readGoalEdit(fields);
+      if (parsed.fields === null) return goalInvalid(id, ret, { kind: "edit", id, values: parsed.values, errors: parsed.errors });
+      return submit({ type: "goal_edit", payload: { goalId: id, fields: parsed.fields }, dedupeKey: key }, page, false);
+    }
+    if (action === "abandon") {
+      return submit({ type: "goal_abandon", payload: { goalId: id }, dedupeKey: key }, page, false);
+    }
+    if (action === "date") {
+      const parsed = readGoalDate(fields, shown.goal.deadline ?? "");
+      if (parsed.date === null) return goalInvalid(id, ret, { kind: "date", id, values: parsed.values, errors: parsed.errors });
+      return submit({
+        type: "date_change",
+        payload: { target: { kind: "goal", id }, date: parsed.date, time: null },
+        dedupeKey: key,
+      }, ret, false);
+    }
+    const event = await runEvent({ type: "goal_achieve", payload: { goalId: id }, dedupeKey: key });
+    if (event === null) return html(500, renderStatusPage(COPY.notFound, "other"));
+    return redirect(303, event.status === "done" ? `${page}?dialog=achieved:${id}` : page);
   }
 
   async function postTodo(id: string, action: string, fields: URLSearchParams, query: URLSearchParams): Promise<AppResponse> {
@@ -413,6 +510,8 @@ export function createHandler(ctx: HandlerContext): (req: AppRequest) => Promise
 
     const todoPost = /^\/todos\/(t_[a-z0-9]{12})\/(done|undo-done|edit|reorder|delete|date)$/.exec(target.pathname);
     const todoGet = /^\/todos\/(t_[a-z0-9]{12})$/.exec(target.pathname);
+    const goalPost = /^\/goals\/(g_[a-z0-9]{12})\/(edit|achieve|abandon|date)$/.exec(target.pathname);
+    const goalGet = /^\/goals\/(g_[a-z0-9]{12})$/.exec(target.pathname);
     const undoPost = /^\/undo\/(u_[a-z0-9]{12})$/.exec(target.pathname);
 
     if (method === "POST") {
@@ -420,7 +519,7 @@ export function createHandler(ctx: HandlerContext): (req: AppRequest) => Promise
       const fields = new URLSearchParams(req.body);
       const csrf = fields.get("csrf");
       if (csrf === null || csrf !== ctx.csrfToken) return forbidden();
-      if (todoPost !== null || undoPost !== null) {
+      if (todoPost !== null || undoPost !== null || goalPost !== null) {
         const nonce = fields.get("nonce");
         if (nonce === null || !FORM_NONCE.test(nonce)) return badForm();
       }
@@ -429,6 +528,12 @@ export function createHandler(ctx: HandlerContext): (req: AppRequest) => Promise
         const action = todoPost[2];
         if (id === undefined || action === undefined) return notFound();
         return postTodo(id, action, fields, target.query);
+      }
+      if (goalPost !== null) {
+        const id = goalPost[1];
+        const action = goalPost[2];
+        if (id === undefined || action === undefined) return notFound();
+        return postGoal(id, action, fields);
       }
       if (undoPost !== null) {
         const id = undoPost[1];
@@ -440,12 +545,18 @@ export function createHandler(ctx: HandlerContext): (req: AppRequest) => Promise
       return methodNotAllowed("GET");
     }
 
-    if (todoPost !== null || undoPost !== null) return methodNotAllowed("POST");
+    if (todoPost !== null || undoPost !== null || goalPost !== null) return methodNotAllowed("POST");
     if (todoGet !== null) {
       if (method !== "GET") return methodNotAllowed("GET");
       const id = todoGet[1];
       if (id === undefined) return notFound();
       return detailResponse(id, target.query, null);
+    }
+    if (goalGet !== null) {
+      if (method !== "GET") return methodNotAllowed("GET");
+      const id = goalGet[1];
+      if (id === undefined) return notFound();
+      return goalDetailResponse(id, target.query, null, null);
     }
     if (route.kind === "unknown") return notFound();
     if (method !== "GET") return methodNotAllowed(route.kind === "generate" ? "POST" : "GET");
@@ -453,24 +564,7 @@ export function createHandler(ctx: HandlerContext): (req: AppRequest) => Promise
     if (route.kind === "briefings-detail") return redirect(301, "/news/" + encodeURIComponent(route.id));
 
     const frame = frameFor(target.pathname, target.query);
-    if (route.kind === "board") {
-      const latest = readBriefings()[0];
-      const report = latest === undefined ? null : loadReport(latest.reportId);
-      const newsBody =
-        latest === undefined
-          ? newsParagraph(COPY.newsEmpty)
-          : report === null
-            ? newsParagraph(COPY.newsFailed)
-            : renderReportSection(report);
-      const data = loadTodoPage(ctx.store, ctx.userId, ctx.clock.now());
-      const custom = dialogHtml(data, "/", target.query, null);
-      return html(200, renderBoardPage({
-        ...frame,
-        newsBody,
-        todos: renderTodoBlock(data, ctx.csrfToken),
-        dialog: custom ?? frame.dialog,
-      }));
-    }
+    if (route.kind === "board") return boardResponse(target.query, null);
     if (route.kind === "watches") return html(200, renderWatchesPage(frame));
     if (route.kind === "about") {
       const memory = viewMemory(

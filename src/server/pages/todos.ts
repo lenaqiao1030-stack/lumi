@@ -262,12 +262,12 @@ function menu(row: TodoRow, csrf: string, ret: string, place: "board" | "detail"
   return `<details class="menu"><summary aria-label="${escapeHtml(COPY.todoMore)}">···</summary>${links.join("")}</details>`;
 }
 
-function rowHtml(row: TodoRow, csrf: string): string {
+function rowHtml(row: TodoRow, csrf: string, ret: string): string {
   const lead = row.kind === "once"
     ? postForm({
         action: `/todos/${row.id}/done`,
         csrf,
-        fields: { ret: "/" },
+        fields: { ret },
         buttons: [formButton(COPY.todoMark, "secondary", COPY.todoMarkDone(row.title))],
       })
     : `<span class="todo-progress">${escapeHtml(row.progress ?? "")}</span>`;
@@ -278,13 +278,18 @@ function rowHtml(row: TodoRow, csrf: string): string {
     : "";
   const label = row.label === null ? "" : `<span class="label-${row.label.tone}">${escapeHtml(row.label.text)}</span>`;
   const title = `<a href="/todos/${row.id}">${escapeHtml(row.title)}</a>${achieved}${off}`;
-  return `<li class="todo-row" id="todo-${row.id}">${lead}${title}${dot}${label}${menu(row, csrf, "/", "board")}</li>`;
+  return `<li class="todo-row" id="todo-${row.id}">${lead}${title}${dot}${label}${menu(row, csrf, ret, "board")}</li>`;
+}
+
+export function renderTodoList(rows: readonly TodoRow[], csrf: string, ret: string): string {
+  if (rows.length === 0) return "";
+  return `<ul>${rows.map((row) => rowHtml(row, csrf, ret)).join("")}</ul>`;
 }
 
 export function renderTodoBlock(data: TodoPageData, csrf: string): string {
   const open = data.open.length === 0
     ? `<p>${escapeHtml(COPY.todoEmpty)}</p>`
-    : `<ul>${data.open.map((row) => rowHtml(row, csrf)).join("")}</ul>`;
+    : renderTodoList(data.open, csrf, "/");
   const done = data.doneToday.length === 0
     ? ""
     : `<details><summary>${escapeHtml(COPY.todoDoneSummary(data.doneToday.length))}</summary><ul>${data.doneToday

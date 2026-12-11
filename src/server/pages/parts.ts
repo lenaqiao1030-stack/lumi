@@ -44,6 +44,7 @@ export function dialog(input: {
   body: string;
   actions: string;
   closeHref: string;
+  closeLabel?: string;
 }): string {
   const titleId = escapeHtml(input.id) + "-title";
   const href = escapeHtml(input.closeHref);
@@ -53,7 +54,7 @@ export function dialog(input: {
     `<h2 id="${titleId}">${escapeHtml(input.title)}</h2>`,
     input.body,
     input.actions,
-    `<a href="${href}">${escapeHtml(COPY.cancel)}</a>`,
+    `<a href="${href}">${escapeHtml(input.closeLabel ?? COPY.cancel)}</a>`,
     "</div>",
   ].join("");
 }

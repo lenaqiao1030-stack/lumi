@@ -6,6 +6,8 @@ import {
   eventsFileSchema,
   goalSchema,
   goalsFileSchema,
+  type Goal,
+  type GoalsFile,
   materialSchema,
   materialsFileSchema,
   memoryFactSchema,
@@ -33,6 +35,13 @@ import { localDate } from "./clock.js";
 import { newBriefingId, newId } from "./ids.js";
 import { enqueue, markDone, markFailed, type EnqueueInput } from "./inbox.js";
 import { DEFAULT_RULES } from "./rules.js";
+import {
+  GoalTransitionError,
+  achieveGoal,
+  abandonGoal,
+  editGoal,
+  setGoalDeadline,
+} from "./goals.js";
 import {
   TodoTransitionError,
   completeTodo,
@@ -557,8 +566,69 @@ export function createWorker(ctx: WorkerContext): Worker {
     return false;
   }
 
+  function readGoals(): GoalsFile {
+    return ctx.store.read("goals", goalsFileSchema, { version: 1, items: [] });
+  }
+
+  function ownGoal(goalId: string): { file: GoalsFile; goal: Goal } {
+    const file = readGoals();
+    const goal = file.items.find((item) => item.id === goalId && item.userId === ctx.userId);
+    if (goal === undefined) throw new GoalTransitionError("没有这个目标");
+    return { file, goal };
+  }
+
+  function endGoalWatches(goalId: string, iso: string): void {
+    const file = ctx.store.read("watches", watchesFileSchema, { version: 1, items: [] });
+    const items = file.items.map((watch) => {
+      if (watch.userId !== ctx.userId || watch.goalId !== goalId || watch.source !== "with_goal" || watch.status !== "active") {
+        return watch;
+      }
+      return { ...watch, status: "ended" as const, endReason: "goal_ended" as const, endedAt: iso };
+    });
+    ctx.store.write("watches", watchesFileSchema, { version: 1, items });
+  }
+
+  function resolveGoalSuggestions(goalId: string, resolution: "achieved" | "ended" | "changed", iso: string): void {
+    const file = ctx.store.read("suggestions", suggestionsFileSchema, { version: 1, items: [] });
+    const items = file.items.map((item) => {
+      if (item.userId !== ctx.userId || item.goalId !== goalId || item.kind !== "goal_due") return item;
+      if (item.status !== "queued" && item.status !== "shown") return item;
+      return { ...item, status: "resolved" as const, resolution, resolvedAt: iso };
+    });
+    ctx.store.write("suggestions", suggestionsFileSchema, { version: 1, items });
+  }
+
+  function handleGoal(event: Event): boolean {
+    const now = ctx.clock.now();
+    const iso = now.toISOString();
+    if (event.type === "goal_edit") {
+      const { file, goal } = ownGoal(event.payload.goalId);
+      ctx.store.write("goals", goalsFileSchema, editGoal(file, goal.id, event.payload.fields, now, ctx.random));
+      succeed(event.id);
+      return true;
+    }
+    if (event.type === "goal_achieve" || event.type === "goal_abandon") {
+      const { file, goal } = ownGoal(event.payload.goalId);
+      const next = event.type === "goal_achieve" ? achieveGoal(file, goal.id, now) : abandonGoal(file, goal.id, now);
+      ctx.store.write("goals", goalsFileSchema, next);
+      endGoalWatches(goal.id, iso);
+      resolveGoalSuggestions(goal.id, event.type === "goal_achieve" ? "achieved" : "ended", iso);
+      succeed(event.id);
+      return true;
+    }
+    if (event.type === "date_change" && event.payload.target.kind === "goal") {
+      const { file, goal } = ownGoal(event.payload.target.id);
+      ctx.store.write("goals", goalsFileSchema, setGoalDeadline(file, goal.id, event.payload.date, now));
+      resolveGoalSuggestions(goal.id, "changed", iso);
+      succeed(event.id);
+      return true;
+    }
+    return false;
+  }
+
   function handle(event: Event): void {
     if (handleTodo(event)) return;
+    if (handleGoal(event)) return;
     if (event.type === "generate_briefing") {
       if (jobState.running) {
         succeed(event.id);

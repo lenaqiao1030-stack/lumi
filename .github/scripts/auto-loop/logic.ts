@@ -628,6 +628,7 @@ export function planCursorLaunch(
   repo: string,
   cursorModel: string | null,
   testModel: string | null = null,
+  startingRef = "main",
 ): CursorLaunchPlan {
   if (!isQueueCandidate(spec)) return { ok: false, warning: "该 spec 不在派活队列中,不派活" };
   if (spec.risk === "R2") {
@@ -635,12 +636,12 @@ export function planCursorLaunch(
     if (model === "") return { ok: false, needsHuman: true, reason: "未设置 CURSOR_TEST_MODEL" };
     return {
       ok: true,
-      request: cursorRequest(buildTestPrompt(spec), model, repo, "main", false),
+      request: cursorRequest(buildTestPrompt(spec), model, repo, startingRef, false),
     };
   }
   const model = chosenModel(spec, cursorModel);
   if (model === null) return { ok: false, warning: "没有可用模型:spec 未写推荐模型,且 CURSOR_MODEL 为空,不派活" };
-  return { ok: true, request: cursorRequest(buildCursorPrompt(spec), model, repo, "main", true) };
+  return { ok: true, request: cursorRequest(buildCursorPrompt(spec), model, repo, startingRef, true) };
 }
 
 export function planImplLaunch(input: {

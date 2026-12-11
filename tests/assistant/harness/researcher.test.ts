@@ -43,6 +43,7 @@ describe("harness researcher", () => {
     ]);
     const deps = baseResearchDeps({
       model,
+      rules: testRules({ researcher: { maxTurns: 10, maxToolCalls: 8, maxDurationSec: 180, maxTokens: 200000 } }),
       hits: [
         { title: "标题甲", url: URL_A, snippet: "摘要" },
         { title: "标题乙", url: URL_B, snippet: "摘要" },
@@ -140,7 +141,7 @@ describe("harness researcher", () => {
       { query: "无读", today: FIXED_TODAY },
       baseResearchDeps({
         model: noPageModel,
-        rules: testRules({ researcher: { maxTurns: 2, maxToolCalls: 2, maxDurationSec: 180, maxTokens: 200000 } }),
+        rules: testRules({ researcher: { maxTurns: 4, maxToolCalls: 2, maxDurationSec: 180, maxTokens: 200000 } }),
       }),
     );
     expect(noPage.status).toBe("max_tool_calls");

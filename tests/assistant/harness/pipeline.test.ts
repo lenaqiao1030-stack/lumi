@@ -128,6 +128,7 @@ describe("harness pipeline", () => {
       fetchTool("f1", URL),
       textStep("研究结论"),
       textStep(JSON.stringify({ body: "" })),
+      textStep(JSON.stringify({ body: "" })),
     ]);
     const invalid = await runResearchPipeline(pipelineArgs(), defaultDeps(invalidModel));
     expect(invalid.ok).toBe(false);

@@ -839,6 +839,49 @@ describe("todo worker", () => {
     expect(saved.offsetMs).toBe(0);
   });
 
+  it("AC-12: realNow 每次调用前进 1 毫秒时,reset 后偏移严格为 0", async () => {
+    let ms = new Date(2026, 11, 11, 12, 0, 0, 0).getTime();
+    const realNow = (): Date => {
+      const current = new Date(ms);
+      ms += 1;
+      return current;
+    };
+    const offset = createClockOffset(86_400_000);
+    const clock = createAdjustableClock(realNow, offset);
+    const store = createMemoryStore();
+    const worker = createWorker(
+      baseCtx({
+        store,
+        clock,
+        clockDrive: {
+          realNow,
+          offset,
+          rules: DEFAULT_RULES,
+          sources: reminderSources,
+          readData: () => ({
+            todos: store.read("todos", todosFileSchema, { version: 1, items: [] }).items,
+            goals: [],
+            watches: [],
+            settings: defaultSettings(),
+          }),
+          setLastScanMs() {},
+        },
+      }),
+    );
+    store.write("todos", todosFileSchema, { version: 1, items: [repeatTodo()] });
+    const seeded = enqueue(
+      store.read("events", eventsFileSchema, emptyEvents()),
+      { userId: USER, type: "clock", payload: { action: "reset" } },
+      clock.now(),
+      () => 0.2,
+    );
+    store.write("events", eventsFileSchema, seeded.file);
+    await worker.runOnce();
+    expect(offset.get()).toBe(0);
+    expect(store.read("clock", clockFileSchema, { version: 1, offsetMs: -1 }).offsetMs).toBe(0);
+    expect(noticesOf(store)).toEqual([]);
+  });
+
   it("AC-14: 后续种类在登记前收到的 timer_due 被标 done,数据不变", async () => {
     const live = clockHarness(new Date(2026, 11, 16, 10, 0, 0, 0));
     const todo = repeatTodo();

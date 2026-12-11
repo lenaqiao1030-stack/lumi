@@ -684,8 +684,9 @@ export function createWorker(ctx: WorkerContext): Worker {
     if (drive === undefined) return;
     const nowMs = ctx.clock.now().getTime();
     if (action === "reset") {
-      moveClock(drive.realNow().getTime());
-      drive.setLastScanMs(ctx.clock.now().getTime());
+      drive.offset.set(0);
+      ctx.store.write("clock", clockFileSchema, { version: 1, offsetMs: 0 });
+      drive.setLastScanMs(drive.realNow().getTime());
       return;
     }
     if (action === "next_due") {

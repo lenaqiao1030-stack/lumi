@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { createKimiSearchProvider } from "../tools/index.js";
 import { ModelConfigError } from "../model/index.js";
 import { createClock, localDate } from "../pa/clock.js";
+import { createUndoRegistry } from "../pa/undo.js";
 import { createWorker, type BriefingJobResult } from "../pa/worker.js";
 import { clockFileSchema, reportSchema } from "../schemas/index.js";
 import { createFileStore } from "../store/index.js";
@@ -159,6 +160,7 @@ export async function runServe(deps: CliDeps): Promise<number> {
     return { reportId };
   };
 
+  const undo = createUndoRegistry();
   const worker = createWorker({
     store,
     clock,
@@ -170,6 +172,7 @@ export async function runServe(deps: CliDeps): Promise<number> {
       deps.stderr(text);
     },
     runBriefingJob,
+    undo,
   });
   const handler = createHandler({
     store,
@@ -179,6 +182,11 @@ export async function runServe(deps: CliDeps): Promise<number> {
     csrfToken,
     rules: parsedRules.rules,
     worker,
+    undoState: {
+      isActive(undoId, now) {
+        return undo.isActive(undoId, now.getTime());
+      },
+    },
     briefingJobState: () => worker.briefingJobState(),
     readReport: (reportId) => {
       if (!REPORT_ID.test(reportId)) return null;

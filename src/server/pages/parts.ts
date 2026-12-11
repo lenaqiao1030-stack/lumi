@@ -17,6 +17,8 @@ export type ButtonRole = keyof typeof BUTTON_CLASS;
 export interface FormButton {
   label: string;
   role: ButtonRole;
+  ariaLabel?: string;
+  pressed?: boolean;
 }
 
 function newNonce(): string {
@@ -66,6 +68,7 @@ export function postForm(input: {
   csrf: string;
   fields: Record<string, string>;
   buttons: readonly FormButton[];
+  body?: string;
 }): string {
   const buttons = [...input.buttons].sort((left, right) => {
     if (left.role === "primary" && right.role !== "primary") return -1;
@@ -78,7 +81,11 @@ export function postForm(input: {
     ...Object.entries(input.fields).map(([name, value]) => hidden(name, value)),
   ];
   const controls = buttons
-    .map((button) => `<button class="${BUTTON_CLASS[button.role]}" type="submit">${escapeHtml(button.label)}</button>`)
+    .map((button) => {
+      const aria = button.ariaLabel === undefined ? "" : ` aria-label="${escapeHtml(button.ariaLabel)}"`;
+      const pressed = button.pressed === true ? ' aria-pressed="true"' : "";
+      return `<button class="${BUTTON_CLASS[button.role]}" type="submit"${aria}${pressed}>${escapeHtml(button.label)}</button>`;
+    })
     .join("");
-  return `<form method="post" action="${escapeHtml(input.action)}">${fields.join("")}${controls}</form>`;
+  return `<form method="post" action="${escapeHtml(input.action)}">${fields.join("")}${input.body ?? ""}${controls}</form>`;
 }

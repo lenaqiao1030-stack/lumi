@@ -16,4 +16,18 @@ export {
   type WorkerContext,
 } from "./worker.js";
 export { DEFAULT_RULES, parseRules, type Rules } from "./rules.js";
+export { nextRepeatStart, repeatSlots, repeatSummary, repeatToday } from "./repeat.js";
+export {
+  TodoTransitionError,
+  completeTodo,
+  createTodo,
+  deleteTodo,
+  editTodo,
+  moveTodo,
+  setTodoDate,
+  sortedOpen,
+  timeLabel,
+  undoDone,
+} from "./todos.js";
+export { createUndoRegistry, type RestoreItem, type UndoEntry, type UndoRegistry } from "./undo.js";
 export { timerDedupeKey, type TimerKind } from "../schemas/pa.js";

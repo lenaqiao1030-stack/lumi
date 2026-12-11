@@ -276,7 +276,9 @@ function labelOps(box: World, number: number): string[] {
 }
 
 function merged(box: World): boolean {
-  return box.recorded.some((item) => item.url.includes("/merge") || item.url.includes("/dispatches") || item.method === "PUT");
+  return box.recorded.some(
+    (item) => item.url.includes("/merge") || item.url.includes("/actions/workflows/auto-loop-dispatch.yml/dispatches") || item.method === "PUT",
+  );
 }
 
 async function run(box: World, event: AdjudicateEvent, options: { risk: "R1" | "R2"; merge: boolean }): Promise<void> {
@@ -1167,7 +1169,7 @@ describe("AUTO-02 裁决流程", () => {
     const commentAt = box.recorded.findIndex(
       (item) => item.method === "POST" && item.url.includes(`/issues/${PR}/comments`) && item.body.includes("已自动合并"),
     );
-    const dispatchAt = box.recorded.findIndex((item) => item.url.includes("/dispatches"));
+    const dispatchAt = box.recorded.findIndex((item) => item.url.includes("/actions/workflows/auto-loop-dispatch.yml/dispatches"));
     expect(commentAt).toBeGreaterThan(-1);
     expect(dispatchAt).toBeGreaterThan(commentAt);
     expect(stateOf(box).status).toBe("in_review");
@@ -1319,7 +1321,7 @@ function mergeCalls(box: World): { method: string; url: string; body: string }[]
 }
 
 function dispatchCalls(box: World): { method: string; url: string; body: string }[] {
-  return box.recorded.filter((item) => item.url.includes("/dispatches"));
+  return box.recorded.filter((item) => item.url.includes("/actions/workflows/auto-loop-dispatch.yml/dispatches"));
 }
 
 function humanMergeComment(box: World): string {

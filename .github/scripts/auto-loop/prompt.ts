@@ -167,8 +167,8 @@ export function buildVerdictComment(input: {
   ].join("\n");
 }
 
-export function nextStepText(action: RouteResult["action"], owner: string): string {
-  if (action === "retry") return "等待之后的裁决运行重试";
+export function nextStepText(action: RouteResult["action"], owner: string, retrySchedule: string | null = null): string {
+  if (action === "retry") return retrySchedule ?? "已标记重试,将由计时任务再次裁决";
   if (action === "needs_human") return `@${owner} 需要你决定。可用指令:在本 PR 上评论 /继续 <说明> 或 /重审`;
   if (action === "auto_merge") return `@${owner} 已自动合并`;
   if (action === "ready_to_merge") return `@${owner} 可以合并,请人合并`;

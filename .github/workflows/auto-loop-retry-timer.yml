@@ -1,0 +1,37 @@
+name: Auto Loop Retry Timer
+on:
+  workflow_dispatch:
+    inputs:
+      delay_minutes:
+        description: "等待分钟数(1 到 300)"
+        required: true
+        type: number
+permissions:
+  actions: write
+  contents: read
+concurrency:
+  group: auto-loop-retry-timer
+  cancel-in-progress: true
+jobs:
+  wait-then-adjudicate:
+    if: vars.AUTO_LOOP_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 310
+    steps:
+      - name: Wait then trigger adjudicate
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          DELAY: ${{ inputs.delay_minutes }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -eu
+          case "$DELAY" in
+            ''|*[!0-9]*)
+              exit 1
+              ;;
+          esac
+          if [ "$DELAY" -lt 1 ] || [ "$DELAY" -gt 300 ]; then
+            exit 1
+          fi
+          sleep "$((DELAY * 60))"
+          gh workflow run auto-loop-adjudicate.yml -R "$REPO" --ref main

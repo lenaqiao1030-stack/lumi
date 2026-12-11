@@ -49,8 +49,8 @@ export function renderReminders(items: readonly ReminderView[] = [], csrf = ""):
   return `<section class="reminders">${rows.join("")}</section>`;
 }
 
-export function renderGoals(): string {
-  return "";
+export function renderGoals(section = ""): string {
+  return section;
 }
 
 export function renderTodos(section = ""): string {
@@ -74,11 +74,11 @@ export function renderNewsBlock(body: string): string {
   ].join("");
 }
 
-export function renderBoardPage(input: Frame & { newsBody: string; todos?: string; reminders?: string; bubble?: Bubble }): string {
+export function renderBoardPage(input: Frame & { newsBody: string; todos?: string; reminders?: string; goals?: string; bubble?: Bubble }): string {
   const body = [
     `<h1>${escapeHtml(COPY.boardTitle)}</h1>`,
     input.reminders ?? renderReminders(),
-    renderGoals(),
+    renderGoals(input.goals ?? ""),
     renderTodos(input.todos ?? ""),
     renderSuggestions(),
     renderNewsBlock(input.newsBody),

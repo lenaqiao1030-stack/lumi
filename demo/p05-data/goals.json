@@ -7,10 +7,36 @@
       "title": "拿到 AI 产品经理 offer",
       "deadline": "2026-12-31",
       "status": "active",
-      "context": [],
+      "context": [
+        {
+          "id": "k_p05ctx000001",
+          "label": "方向",
+          "text": "AI 产品经理，偏企业代理和模型平台",
+          "sourceMessageId": null,
+          "updatedAt": "2026-12-01T00:00:00.000Z"
+        },
+        {
+          "id": "k_p05ctx000002",
+          "label": "城市",
+          "text": "上海、杭州，或远程",
+          "sourceMessageId": null,
+          "updatedAt": "2026-12-01T00:00:00.000Z"
+        }
+      ],
       "endedAt": null,
       "sourceMessageId": null,
       "createdAt": "2026-12-01T00:00:00.000Z"
+    },
+    {
+      "id": "g_p05goal00002",
+      "userId": "me",
+      "title": "完成 AI 产品经理作品集",
+      "deadline": null,
+      "status": "achieved",
+      "context": [],
+      "endedAt": "2026-12-08T00:00:00.000Z",
+      "sourceMessageId": null,
+      "createdAt": "2026-11-20T00:00:00.000Z"
     }
   ]
 }

@@ -37,6 +37,16 @@ export {
   timeLabel,
   undoDone,
 } from "./todos.js";
+export {
+  GoalTransitionError,
+  abandonGoal,
+  achieveGoal,
+  createGoal,
+  editGoal,
+  goalStats,
+  parseContextLines,
+  setGoalDeadline,
+} from "./goals.js";
 export { createUndoRegistry, type RestoreItem, type UndoEntry, type UndoRegistry } from "./undo.js";
 export { timerDedupeKey, type TimerKind } from "../schemas/pa.js";
 export {

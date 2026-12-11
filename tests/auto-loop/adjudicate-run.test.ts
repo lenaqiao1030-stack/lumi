@@ -1104,12 +1104,12 @@ describe("AUTO-02 裁决流程", () => {
 
   it("AC-18: 规模超出时不合并、不返工,评论写明行数", async () => {
     const box = readyToMergeWorld();
-    pullOf(box).files = [{ filename: "src/a.ts", additions: 401, deletions: 0 }];
+    pullOf(box).files = [{ filename: "src/a.ts", additions: 1501, deletions: 0 }];
     await run(box, { type: "workflow_run", headSha: SHA1 }, { risk: "R1", merge: true });
     expect(mergeCalls(box)).toHaveLength(0);
     expect(cursorTexts(box)).toHaveLength(0);
     expect(stateOf(box).status).toBe("in_review");
-    expect(humanMergeComment(box)).toContain("变更行数超过 400");
+    expect(humanMergeComment(box)).toContain("变更行数超过 1500");
   });
 
   it("AC-18: Kimi 不可用时不合并,评论写明由 Claude 单独判断", async () => {

@@ -187,7 +187,7 @@ describe("AUTO-02 门禁与路由", () => {
     expect(legacy.patterns).toEqual(["src/**"]);
   });
 
-  it("AC-5: .env* 一律不允许,行数排除 pnpm-lock.yaml,超过 400 不通过", () => {
+  it("AC-5: .env* 一律不允许,行数排除 pnpm-lock.yaml,超过 1500 不通过", () => {
     const env = scopeGate([".env", ".env.local", "src/.env", "src/not.env"], allowSpec(["- `**`", "- `.env*`"]));
     expect(env.violations).toEqual([".env", ".env.local", "src/.env"]);
     expect(scopeGate(["src/not.env"], allowSpec(["- `**`"])).pass).toBe(true);
@@ -195,19 +195,19 @@ describe("AUTO-02 门禁与路由", () => {
 
     const atLimit = sizeGate([
       { path: "pnpm-lock.yaml", additions: 5000, deletions: 0 },
-      { path: "src/a.ts", additions: 250, deletions: 150 },
+      { path: "src/a.ts", additions: 900, deletions: 600 },
     ]);
     expect(atLimit.pass).toBe(true);
-    expect(atLimit.countedLines).toBe(400);
+    expect(atLimit.countedLines).toBe(1500);
     expect(atLimit.excluded).toEqual(["pnpm-lock.yaml"]);
 
     const over = sizeGate([
       { path: "pnpm-lock.yaml", additions: 1, deletions: 0 },
-      { path: "src/a.ts", additions: 250, deletions: 151 },
+      { path: "src/a.ts", additions: 750, deletions: 751 },
     ]);
     expect(over.pass).toBe(false);
-    expect(over.countedLines).toBe(401);
-    expect(sizeGate([{ path: "vendor/pnpm-lock.yaml", additions: 401, deletions: 0 }]).pass).toBe(false);
+    expect(over.countedLines).toBe(1501);
+    expect(sizeGate([{ path: "vendor/pnpm-lock.yaml", additions: 1501, deletions: 0 }]).pass).toBe(false);
     expect(sizeGate([{ path: "src/a.ts", additions: -1, deletions: 0 }])).toMatchObject({ pass: false, countedLines: null });
     expect(sizeGate([]).pass).toBe(true);
   });
@@ -518,18 +518,18 @@ describe("AUTO-02 门禁与路由", () => {
       { path: "pnpm-lock.yaml", additions: 9000, deletions: 0 },
       { path: "tests/auto-loop/a.test.ts", additions: 2000, deletions: 2000 },
       { path: "tests/nested/b.test.ts", additions: 10, deletions: 0 },
-      { path: "src/a.ts", additions: 400, deletions: 0 },
+      { path: "src/a.ts", additions: 1500, deletions: 0 },
     ]);
     expect(sized.pass).toBe(true);
-    expect(sized.countedLines).toBe(400);
+    expect(sized.countedLines).toBe(1500);
     expect(sized.excluded).toEqual([
       "pnpm-lock.yaml",
       "tests/auto-loop/a.test.ts",
       "tests/nested/b.test.ts",
     ]);
-    expect(sizeGate([{ path: "src/tests/a.ts", additions: 401, deletions: 0 }])).toMatchObject({
+    expect(sizeGate([{ path: "src/tests/a.ts", additions: 1501, deletions: 0 }])).toMatchObject({
       pass: false,
-      countedLines: 401,
+      countedLines: 1501,
     });
   });
 
@@ -542,6 +542,6 @@ describe("AUTO-02 门禁与路由", () => {
     expect(result.issueStatus).toBe("in_review");
     expect(result.nextRound).toBeNull();
     expect(result.reason).toContain("可以合并");
-    expect(result.reason).toContain("变更行数超过 400");
+    expect(result.reason).toContain("变更行数超过 1500");
   });
 });

@@ -1,0 +1,553 @@
+import { escapeHtml } from "../../page/render.js";
+import { localDate } from "../../pa/clock.js";
+import { nextRepeatStart, repeatSlots, repeatSummary, repeatToday } from "../../pa/repeat.js";
+import { sortedOpen, timeLabel } from "../../pa/todos.js";
+import {
+  goalsFileSchema,
+  materialsFileSchema,
+  todosFileSchema,
+  watchesFileSchema,
+  type Todo,
+} from "../../schemas/index.js";
+import type { Store } from "../../store/index.js";
+import { COPY, dateWeekLabel } from "../copy.js";
+import { renderPage } from "./layout.js";
+import { dialog, postForm, type FormButton } from "./parts.js";
+
+export interface FieldErrors {
+  title?: string;
+  date?: string;
+  to?: string;
+}
+
+export interface EditValues {
+  title: string;
+  date: string;
+  time: string;
+  remind: string;
+  goalId: string;
+  everyMinutes: string;
+  from: string;
+  to: string;
+  days: string;
+}
+
+export interface OnceFields {
+  title: string;
+  date: string | null;
+  time: string | null;
+  remind: Todo["remind"];
+  goalId: string | null;
+}
+
+export interface RepeatFields {
+  title: string;
+  repeat: NonNullable<Todo["repeat"]>;
+  goalId: string | null;
+}
+
+export interface DateFields {
+  date: string;
+  time: string | null;
+}
+
+export interface TodoRow {
+  id: string;
+  title: string;
+  kind: Todo["kind"];
+  status: "open" | "done";
+  date: string | null;
+  time: string | null;
+  remind: Todo["remind"];
+  repeat: Todo["repeat"];
+  goalId: string | null;
+  goalTitle: string | null;
+  label: { text: string; tone: "soon" | "overdue" | "plain" } | null;
+  progress: string | null;
+  achieved: boolean;
+  offText: string | null;
+  lumi: boolean;
+  activeWatches: number;
+  materialTitles: string[];
+  savedCount: number;
+  first: boolean;
+  last: boolean;
+}
+
+export interface TodoPageData {
+  open: TodoRow[];
+  doneToday: { id: string; title: string }[];
+  goals: { id: string; title: string }[];
+  rows: Map<string, TodoRow>;
+}
+
+export interface TodoDialogState {
+  kind: "edit" | "delete" | "date";
+  row: TodoRow;
+  values: EditValues;
+  errors: FieldErrors;
+}
+
+const WEEK = ["日", "一", "二", "三", "四", "五", "六"] as const;
+const REMIND: readonly Todo["remind"][] = ["same_day_0800", "hour_before", "prev_day_2000", "none"];
+
+function calendarDate(iso: string): Date {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso);
+  return new Date(Number(match?.[1]), Number(match?.[2]) - 1, Number(match?.[3]), 12);
+}
+
+function weekChar(iso: string): string {
+  return WEEK[new Date(Date.UTC(Number(iso.slice(0, 4)), Number(iso.slice(5, 7)) - 1, Number(iso.slice(8, 10)))).getUTCDay()] ?? "日";
+}
+
+function clockText(now: Date): string {
+  const hour = String(now.getHours()).padStart(2, "0");
+  const minute = String(now.getMinutes()).padStart(2, "0");
+  return hour + ":" + minute;
+}
+
+function sampleDate(days: "weekdays" | "everyday" | "weekends"): string {
+  const target = days === "weekends" ? 6 : 1;
+  for (let index = 0; index < 7; index += 1) {
+    const date = new Date(Date.UTC(2026, 0, 1 + index));
+    if (date.getUTCDay() === target) return date.toISOString().slice(0, 10);
+  }
+  return "2026-01-05";
+}
+
+function realDate(value: string): boolean {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
+  if (match === null) return false;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const date = new Date(Date.UTC(year, month - 1, day));
+  return date.getUTCFullYear() === year && date.getUTCMonth() === month - 1 && date.getUTCDate() === day;
+}
+
+function realClock(value: string): boolean {
+  return /^([01]\d|2[0-3]):[0-5]\d$/.test(value);
+}
+
+export function valuesFromRow(row: TodoRow): EditValues {
+  return {
+    title: row.title,
+    date: row.date ?? "",
+    time: row.time ?? "",
+    remind: row.remind,
+    goalId: row.goalId ?? "",
+    everyMinutes: String(row.repeat?.everyMinutes ?? 60),
+    from: row.repeat?.from ?? "",
+    to: row.repeat?.to ?? "",
+    days: row.repeat?.days ?? "weekdays",
+  };
+}
+
+export function loadTodoPage(store: Store, userId: string, now: Date): TodoPageData {
+  const todos = store.read("todos", todosFileSchema, { version: 1, items: [] });
+  const goals = store.read("goals", goalsFileSchema, { version: 1, items: [] });
+  const watches = store.read("watches", watchesFileSchema, { version: 1, items: [] });
+  const materials = store.read("materials", materialsFileSchema, { version: 1, items: [] });
+  const today = localDate(now);
+  const nowTime = clockText(now);
+  const goalById = new Map(goals.items.filter((goal) => goal.userId === userId).map((goal) => [goal.id, goal]));
+  const activeGoals = goals.items
+    .filter((goal) => goal.userId === userId && goal.status === "active")
+    .sort((left, right) => left.createdAt.localeCompare(right.createdAt))
+    .map((goal) => ({ id: goal.id, title: goal.title }));
+
+  function toRow(todo: Todo): TodoRow {
+    const goal = todo.goalId === null ? undefined : goalById.get(todo.goalId);
+    const relatedWatches = watches.items.filter(
+      (watch) => watch.userId === userId && watch.todoId === todo.id && watch.status === "active",
+    );
+    const relatedMaterials = materials.items.filter((item) => item.userId === userId && item.todoId === todo.id);
+    let progress: string | null = null;
+    let achieved = false;
+    let offText: string | null = null;
+    let savedCount = 0;
+    if (todo.kind === "repeat" && todo.repeat !== null) {
+      const info = repeatToday(todo, today);
+      savedCount = repeatSlots(todo.repeat, sampleDate(todo.repeat.days)).length;
+      if (info.state === "off") {
+        const next = nextRepeatStart(todo.repeat, today);
+        progress = "0/" + String(repeatSlots(todo.repeat, next.date).length);
+        offText = COPY.todoRepeatOff(COPY.todoWeekTime(weekChar(next.date), next.time));
+      } else {
+        progress = String(info.done) + "/" + String(info.planned);
+        achieved = info.state === "achieved";
+      }
+    }
+    return {
+      id: todo.id,
+      title: todo.title,
+      kind: todo.kind,
+      status: todo.status === "done" ? "done" : "open",
+      date: todo.date,
+      time: todo.time,
+      remind: todo.remind,
+      repeat: todo.repeat,
+      goalId: todo.goalId,
+      goalTitle: goal === undefined ? null : goal.title,
+      label: timeLabel(todo, today, nowTime),
+      progress,
+      achieved,
+      offText,
+      lumi: relatedWatches.length > 0 || relatedMaterials.length > 0,
+      activeWatches: relatedWatches.length,
+      materialTitles: relatedMaterials.map((item) => item.title),
+      savedCount,
+      first: false,
+      last: false,
+    };
+  }
+
+  const rows = new Map<string, TodoRow>();
+  for (const todo of todos.items) {
+    if (todo.userId !== userId || todo.status === "deleted") continue;
+    rows.set(todo.id, toRow(todo));
+  }
+  const open = sortedOpen(todos, userId).flatMap((todo) => {
+    const row = rows.get(todo.id);
+    return row === undefined ? [] : [row];
+  });
+  open.forEach((row, index) => {
+    row.first = index === 0;
+    row.last = index === open.length - 1;
+  });
+  const doneToday = todos.items
+    .filter((todo) => todo.userId === userId && todo.status === "done" && todo.doneAt !== null && localDate(new Date(todo.doneAt)) === today)
+    .sort((left, right) => (left.doneAt ?? "").localeCompare(right.doneAt ?? ""))
+    .map((todo) => ({ id: todo.id, title: todo.title }));
+  return { open, doneToday, goals: activeGoals, rows };
+}
+
+function radios(name: string, options: readonly { value: string; label: string }[], current: string): string {
+  return options
+    .map((option) => {
+      const checked = option.value === current ? " checked" : "";
+      return `<label><input type="radio" name="${name}" value="${escapeHtml(option.value)}"${checked}>${escapeHtml(option.label)}</label>`;
+    })
+    .join("");
+}
+
+function errorText(text: string | undefined): string {
+  return text === undefined ? "" : `<p>${escapeHtml(text)}</p>`;
+}
+
+function formButton(label: string, role: FormButton["role"], ariaLabel?: string, pressed?: boolean): FormButton {
+  return ariaLabel === undefined ? { label, role } : { label, role, ariaLabel, pressed };
+}
+
+function menu(row: TodoRow, csrf: string, ret: string, place: "board" | "detail"): string {
+  const links: string[] = [];
+  links.push(`<a class="menu-item" href="?dialog=edit:${row.id}">${escapeHtml(COPY.todoEditLink)}</a>`);
+  if (place === "board" && !row.first) {
+    links.push(postForm({
+      action: `/todos/${row.id}/reorder`,
+      csrf,
+      fields: { ret, dir: "up" },
+      buttons: [formButton(COPY.todoMoveUp, "menu")],
+    }));
+  }
+  if (place === "board" && !row.last) {
+    links.push(postForm({
+      action: `/todos/${row.id}/reorder`,
+      csrf,
+      fields: { ret, dir: "down" },
+      buttons: [formButton(COPY.todoMoveDown, "menu")],
+    }));
+  }
+  links.push(`<a class="menu-item-danger" href="?dialog=delete:${row.id}">${escapeHtml(COPY.todoDelete)}</a>`);
+  return `<details class="menu"><summary aria-label="${escapeHtml(COPY.todoMore)}">···</summary>${links.join("")}</details>`;
+}
+
+function rowHtml(row: TodoRow, csrf: string): string {
+  const lead = row.kind === "once"
+    ? postForm({
+        action: `/todos/${row.id}/done`,
+        csrf,
+        fields: { ret: "/" },
+        buttons: [formButton(COPY.todoMark, "secondary", COPY.todoMarkDone(row.title))],
+      })
+    : `<span class="todo-progress">${escapeHtml(row.progress ?? "")}</span>`;
+  const achieved = row.achieved ? `<span class="muted">${escapeHtml(COPY.todoAchieved)}</span>` : "";
+  const off = row.offText === null ? "" : `<span class="muted">${escapeHtml(row.offText)}</span>`;
+  const dot = row.lumi
+    ? `<span class="lumi-dot" title="${escapeHtml(COPY.todoLumi)}" aria-label="${escapeHtml(COPY.todoLumi)}"></span>`
+    : "";
+  const label = row.label === null ? "" : `<span class="label-${row.label.tone}">${escapeHtml(row.label.text)}</span>`;
+  const title = `<a href="/todos/${row.id}">${escapeHtml(row.title)}</a>${achieved}${off}`;
+  return `<li class="todo-row" id="todo-${row.id}">${lead}${title}${dot}${label}${menu(row, csrf, "/", "board")}</li>`;
+}
+
+export function renderTodoBlock(data: TodoPageData, csrf: string): string {
+  const open = data.open.length === 0
+    ? `<p>${escapeHtml(COPY.todoEmpty)}</p>`
+    : `<ul>${data.open.map((row) => rowHtml(row, csrf)).join("")}</ul>`;
+  const done = data.doneToday.length === 0
+    ? ""
+    : `<details><summary>${escapeHtml(COPY.todoDoneSummary(data.doneToday.length))}</summary><ul>${data.doneToday
+        .map((item) => {
+          const button = postForm({
+            action: `/todos/${item.id}/undo-done`,
+            csrf,
+            fields: { ret: "/" },
+            buttons: [formButton(COPY.todoMarked, "secondary", COPY.todoMarkUndone(item.title), true)],
+          });
+          return `<li>${button}<span>${escapeHtml(item.title)}</span></li>`;
+        })
+        .join("")}</ul></details>`;
+  return `<section><h2>${escapeHtml(COPY.todoTitle)}</h2>${open}<p><a href="/chat">${escapeHtml(COPY.todoAdd)}</a></p>${done}</section>`;
+}
+
+function goalRadios(goals: readonly { id: string; title: string }[], current: string): string {
+  const options = [...goals.map((goal) => ({ value: goal.id, label: goal.title })), { value: "", label: COPY.todoNoGoal }];
+  return radios("goalId", options, current);
+}
+
+function remindRadios(current: string): string {
+  return radios("remind", [
+    { value: "same_day_0800", label: COPY.todoRemindSameDay + " " + COPY.clock0800 },
+    { value: "hour_before", label: COPY.todoRemindHour },
+    { value: "prev_day_2000", label: COPY.todoRemindPrevDay + " " + COPY.clock2000 },
+    { value: "none", label: COPY.todoRemindNone },
+  ], current);
+}
+
+function inputField(id: string, label: string, control: string, error?: string): string {
+  return `<div><label for="${id}">${escapeHtml(label)}</label>${control}${errorText(error)}</div>`;
+}
+
+function textControl(id: string, name: string, type: string, value: string, extra = ""): string {
+  return `<input id="${id}" name="${name}" type="${type}" value="${escapeHtml(value)}"${extra}>`;
+}
+
+function onceBody(row: TodoRow, values: EditValues, errors: FieldErrors, goals: readonly { id: string; title: string }[]): string {
+  const titleId = "title-" + row.id;
+  const dateId = "date-" + row.id;
+  const timeId = "time-" + row.id;
+  return [
+    inputField(titleId, COPY.todoFieldTitle, textControl(titleId, "title", "text", values.title, ' maxlength="60" required'), errors.title),
+    inputField(dateId, COPY.todoFieldDate, textControl(dateId, "date", "date", values.date), errors.date),
+    inputField(timeId, COPY.todoFieldTime, textControl(timeId, "time", "time", values.time)),
+    `<div><p>${escapeHtml(COPY.todoFieldRemind)}</p>${remindRadios(values.remind)}</div>`,
+    `<div><p>${escapeHtml(COPY.todoFieldGoal)}</p>${goalRadios(goals, values.goalId)}</div>`,
+  ].join("");
+}
+
+function repeatBody(row: TodoRow, values: EditValues, errors: FieldErrors, goals: readonly { id: string; title: string }[]): string {
+  const titleId = "title-" + row.id;
+  const fromId = "from-" + row.id;
+  const toId = "to-" + row.id;
+  return [
+    inputField(titleId, COPY.todoFieldTitle, textControl(titleId, "title", "text", values.title, ' maxlength="60" required'), errors.title),
+    `<div><p>${escapeHtml(COPY.todoFieldInterval)}</p>${radios("everyMinutes", [
+      { value: "30", label: COPY.todoEvery30 },
+      { value: "60", label: COPY.todoEvery60 },
+      { value: "120", label: COPY.todoEvery120 },
+    ], values.everyMinutes)}</div>`,
+    inputField(fromId, COPY.todoFieldFrom, textControl(fromId, "from", "time", values.from)),
+    inputField(toId, COPY.todoFieldTo, textControl(toId, "to", "time", values.to), errors.to),
+    `<div><p>${escapeHtml(COPY.todoFieldDays)}</p>${radios("days", [
+      { value: "weekdays", label: COPY.todoWeekdays },
+      { value: "everyday", label: COPY.todoEveryday },
+      { value: "weekends", label: COPY.todoWeekends },
+    ], values.days)}</div>`,
+    `<p class="muted">${escapeHtml(COPY.todoRepeatCount(row.savedCount))}</p>`,
+    `<div><p>${escapeHtml(COPY.todoFieldGoal)}</p>${goalRadios(goals, values.goalId)}</div>`,
+  ].join("");
+}
+
+function deleteNote(row: TodoRow): string | null {
+  const watches = row.activeWatches > 0 ? COPY.todoWatchesStop(row.activeWatches) : null;
+  const title = row.materialTitles[0];
+  const materials = row.materialTitles.length > 1
+    ? COPY.todoMaterials(row.materialTitles.length)
+    : title === undefined
+      ? null
+      : COPY.todoMaterialOne(title);
+  if (watches !== null && materials !== null) return watches + "，" + materials;
+  if (watches !== null) return watches + "。";
+  return materials;
+}
+
+export function renderTodoDialog(input: {
+  state: TodoDialogState;
+  csrf: string;
+  ret: string;
+  closeHref: string;
+  goals: readonly { id: string; title: string }[];
+}): string {
+  const { state, csrf, ret, closeHref, goals } = input;
+  const row = state.row;
+  if (state.kind === "delete") {
+    const note = deleteNote(row);
+    return dialog({
+      id: "delete-" + row.id,
+      title: COPY.todoDeleteTitle(row.title),
+      body: note === null ? "" : `<p>${escapeHtml(note)}</p>`,
+      actions: postForm({
+        action: `/todos/${row.id}/delete`,
+        csrf,
+        fields: { ret: "/" },
+        buttons: [formButton(COPY.todoDelete, "danger")],
+      }),
+      closeHref,
+    });
+  }
+  if (state.kind === "date") {
+    const dateId = "date-" + row.id;
+    const timeId = "time-" + row.id;
+    return dialog({
+      id: "date-" + row.id,
+      title: COPY.todoDateTitle(row.title),
+      body: "",
+      actions: postForm({
+        action: `/todos/${row.id}/date`,
+        csrf,
+        fields: { ret },
+        body: [
+          inputField(dateId, COPY.todoFieldDate, textControl(dateId, "date", "date", state.values.date, " required"), state.errors.date),
+          inputField(timeId, COPY.todoFieldTime, textControl(timeId, "time", "time", state.values.time)),
+        ].join(""),
+        buttons: [formButton(COPY.todoConfirm, "primary")],
+      }),
+      closeHref,
+    });
+  }
+  const editingRepeat = row.kind === "repeat";
+  return dialog({
+    id: "edit-" + row.id,
+    title: editingRepeat ? COPY.todoEditRepeat : COPY.todoEdit,
+    body: "",
+    actions: postForm({
+      action: `/todos/${row.id}/edit`,
+      csrf,
+      fields: { ret },
+      body: editingRepeat ? repeatBody(row, state.values, state.errors, goals) : onceBody(row, state.values, state.errors, goals),
+      buttons: [formButton(COPY.todoSave, "primary")],
+    }),
+    closeHref,
+  });
+}
+
+function metaLine(row: TodoRow): string {
+  const parts: string[] = [];
+  if (row.status === "done") parts.push(COPY.todoDonePrefix);
+  if (row.kind === "repeat" && row.repeat !== null) parts.push(repeatSummary(row.repeat));
+  else if (row.date !== null) {
+    const dated = dateWeekLabel(calendarDate(row.date));
+    parts.push(row.time === null ? dated : dated + " " + row.time);
+  }
+  const head = parts.join(" · ");
+  const goal = row.goalTitle === null || row.goalId === null
+    ? ""
+    : `${head.length > 0 ? " · " : ""}<a href="/goals/${row.goalId}">${escapeHtml(row.goalTitle)}</a>`;
+  if (head.length === 0 && goal.length === 0) return "";
+  return `<p class="muted">${escapeHtml(head)}${goal}</p>`;
+}
+
+export function renderTodoDetailPage(input: {
+  row: TodoRow;
+  csrf: string;
+  dialog?: string;
+  toast?: string;
+}): string {
+  const row = input.row;
+  const body = [
+    `<p><a href="/">${escapeHtml(COPY.backBoard)}</a></p>`,
+    `<header class="todo-head"><h1>${escapeHtml(row.title)}</h1>${menu(row, input.csrf, `/todos/${row.id}`, "detail")}</header>`,
+    metaLine(row),
+  ].join("");
+  return renderPage({
+    title: COPY.todoDetailTitle(row.title),
+    nav: "other",
+    body,
+    bubble: { label: row.title, ctx: "todo:" + row.id },
+    dialog: input.dialog,
+    toast: input.toast,
+  });
+}
+
+function posted(body: URLSearchParams, base: EditValues): EditValues {
+  return {
+    title: (body.get("title") ?? base.title).trim(),
+    date: body.get("date") ?? base.date,
+    time: body.get("time") ?? base.time,
+    remind: body.get("remind") ?? base.remind,
+    goalId: body.get("goalId") ?? base.goalId,
+    everyMinutes: body.get("everyMinutes") ?? base.everyMinutes,
+    from: body.get("from") ?? base.from,
+    to: body.get("to") ?? base.to,
+    days: body.get("days") ?? base.days,
+  };
+}
+
+function goalField(value: string): string | null | undefined {
+  if (value === "") return null;
+  return /^g_[a-z0-9]{12}$/.test(value) ? value : undefined;
+}
+
+function titleError(title: string): string | undefined {
+  if (title.length === 0) return COPY.todoTitleEmpty;
+  if (Array.from(title).length > 60) return COPY.todoTitleLong;
+  return undefined;
+}
+
+export function readOnceEdit(body: URLSearchParams, base: EditValues): { values: EditValues; errors: FieldErrors; fields: OnceFields | null } {
+  const values = posted(body, base);
+  const errors: FieldErrors = {};
+  const title = titleError(values.title);
+  if (title !== undefined) errors.title = title;
+  if (values.date !== "" && !realDate(values.date)) errors.date = COPY.todoDateBad;
+  else if (values.time !== "" && values.date === "") errors.date = COPY.todoTimeNeedsDate;
+  const remind = REMIND.find((item) => item === values.remind);
+  const goalId = goalField(values.goalId);
+  const timeOk = values.time === "" || realClock(values.time);
+  if (title !== undefined || errors.date !== undefined || remind === undefined || goalId === undefined || !timeOk) {
+    return { values, errors, fields: null };
+  }
+  return {
+    values,
+    errors,
+    fields: {
+      title: values.title,
+      date: values.date === "" ? null : values.date,
+      time: values.time === "" ? null : values.time,
+      remind,
+      goalId,
+    },
+  };
+}
+
+export function readRepeatEdit(body: URLSearchParams, base: EditValues): { values: EditValues; errors: FieldErrors; fields: RepeatFields | null } {
+  const values = posted(body, base);
+  const errors: FieldErrors = {};
+  const title = titleError(values.title);
+  if (title !== undefined) errors.title = title;
+  const every = values.everyMinutes === "30" ? 30 : values.everyMinutes === "60" ? 60 : values.everyMinutes === "120" ? 120 : null;
+  const days = values.days === "weekdays" || values.days === "everyday" || values.days === "weekends" ? values.days : null;
+  if (values.from === "" || values.to === "" || !realClock(values.from) || !realClock(values.to) || values.from >= values.to) {
+    errors.to = COPY.todoRange;
+  }
+  const goalId = goalField(values.goalId);
+  if (title !== undefined || errors.to !== undefined || every === null || days === null || goalId === undefined) {
+    return { values, errors, fields: null };
+  }
+  return {
+    values,
+    errors,
+    fields: { title: values.title, repeat: { everyMinutes: every, from: values.from, to: values.to, days }, goalId },
+  };
+}
+
+export function readDateChange(body: URLSearchParams, base: EditValues): { values: EditValues; errors: FieldErrors; fields: DateFields | null } {
+  const values = posted(body, base);
+  const errors: FieldErrors = {};
+  if (values.time !== "" && values.date === "") errors.date = COPY.todoTimeNeedsDate;
+  else if (values.date === "" || !realDate(values.date)) errors.date = COPY.todoDateBad;
+  const timeOk = values.time === "" || realClock(values.time);
+  if (errors.date !== undefined || !timeOk) return { values, errors, fields: null };
+  return { values, errors, fields: { date: values.date, time: values.time === "" ? null : values.time } };
+}

@@ -52,6 +52,12 @@ h2 { font-size: var(--font-size); }
   background: var(--color-bg); color: var(--color-text);
   border: var(--hairline) solid var(--color-line); border-radius: var(--radius); padding: var(--space-md);
 }
+.label-soon { font-weight: 700; }
+.label-overdue { color: var(--color-danger); }
+.label-plain { color: var(--color-muted); }
+.lumi-dot { display: inline-block; width: 0.5em; height: 0.5em; border-radius: 50%; background: var(--color-text); vertical-align: middle; }
+.todo-head { display: flex; justify-content: space-between; align-items: baseline; gap: var(--space-md); }
+.todo-row { display: flex; flex-wrap: wrap; gap: var(--space-sm); align-items: center; }
 .toast {
   position: fixed; z-index: 3; left: 0; right: 0; bottom: 0;
   display: flex; gap: var(--space-md); align-items: center; justify-content: space-between;

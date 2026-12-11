@@ -25,6 +25,7 @@ import { userIdSchema } from "../schemas/index.js";
 import type { AppRequest, AppResponse } from "../server/handler.js";
 import { runDaily } from "./daily.js";
 import { runEval } from "./eval.js";
+import { runProbe } from "./probe.js";
 import { formatEventLine, statusReason } from "./output.js";
 import { formatTodayLine } from "./research.js";
 
@@ -160,6 +161,9 @@ const USAGE = [
   "pnpm lumi daily",
   "  研究今天的 AI 领域材料,写成日报,保存到 reports 目录并在终端打印。",
   "",
+  'pnpm lumi probe "<查询>"',
+  "  查询去掉首尾空白后为 1 到 80 字。检索公开网页,写成一句话并核对来源。",
+  "",
   "pnpm lumi eval",
   "  用固定材料跑写作评测并打分,结果写入 evals/results。",
   "",
@@ -218,6 +222,7 @@ type ParsedArgs =
   | { kind: "daily" }
   | { kind: "eval" }
   | { kind: "serve" }
+  | { kind: "probe"; query: string }
   | { kind: "invalid" };
 
 function charLength(text: string): number {
@@ -229,6 +234,15 @@ function parseArgs(argv: readonly string[]): ParsedArgs {
   if (argv[0] === "daily") return argv.length === 1 ? { kind: "daily" } : { kind: "invalid" };
   if (argv[0] === "eval") return argv.length === 1 ? { kind: "eval" } : { kind: "invalid" };
   if (argv[0] === "serve") return argv.length === 1 ? { kind: "serve" } : { kind: "invalid" };
+  if (argv[0] === "probe") {
+    if (argv.length !== 2) return { kind: "invalid" };
+    const raw = argv[1];
+    if (raw === undefined) return { kind: "invalid" };
+    const query = raw.trim();
+    const length = charLength(query);
+    if (length < 1 || length > 80) return { kind: "invalid" };
+    return { kind: "probe", query };
+  }
   if (argv.length !== 1) return { kind: "invalid" };
   const raw = argv[0];
   if (raw === undefined) return { kind: "invalid" };
@@ -426,6 +440,16 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       secrets,
       userId: resolvedUser.userId,
       modelName: config.LUMI_LLM_MODEL,
+    });
+  }
+
+  if (parsed.kind === "probe") {
+    return runProbe({
+      deps,
+      model,
+      search,
+      query: parsed.query,
+      secrets,
     });
   }
 

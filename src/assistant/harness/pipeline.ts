@@ -1,0 +1,174 @@
+import type { ZodType } from "zod";
+import type { Source } from "../../schemas/report.js";
+import type { BuiltContext, ResearchPage } from "./context.js";
+import { runWriter, type FailReason } from "./call.js";
+import { verifySources } from "./sources.js";
+import {
+  addUsage,
+  emitTrace,
+  emptyUsage,
+  type Usage,
+} from "./trace.js";
+import { runResearcher, type Research, type ResearchDeps, type ResearchRequest } from "./researcher.js";
+
+export type Stage = "search" | "write" | "verify";
+
+export interface PipelineInput<T> {
+  request: ResearchRequest;
+  task: string;
+  writerContext: (pages: ResearchPage[]) => BuiltContext;
+  schema: ZodType<T>;
+  factFields: (value: T) => { facts: string[]; others: string[] };
+}
+
+export type PipelineResult<T> =
+  | { ok: true; value: T; research: Research; sources: Source[]; usage: Usage }
+  | {
+      ok: false;
+      reason: FailReason | "research_failed";
+      detail: string;
+      research: Research | null;
+      usage: Usage;
+    };
+
+export type PipelineDeps = ResearchDeps & {
+  onProgress?: (progress: { stage: Stage; pagesRead: number }) => void;
+};
+
+function clockMs(now: () => Date): number {
+  try {
+    return now().getTime();
+  } catch {
+    return 0;
+  }
+}
+
+function notify(
+  deps: PipelineDeps,
+  progress: { stage: Stage; pagesRead: number },
+): void {
+  try {
+    deps.onProgress?.(progress);
+  } catch {
+    // 进度回调失败不中断流水线。
+  }
+}
+
+export async function runResearchPipeline<T>(
+  input: PipelineInput<T>,
+  deps: PipelineDeps,
+): Promise<PipelineResult<T>> {
+  const started = clockMs(deps.now);
+  try {
+    return await runPipeline(input, deps, started);
+  } catch (error) {
+    const detail = error instanceof Error && error.message.length > 0 ? error.message : "流水线失败";
+    const usage = emptyUsage();
+    emitTrace(deps.trace, deps.now, {
+      type: "result",
+      task: input.task,
+      ok: false,
+      reason: "model_error",
+      durationMs: Math.max(0, clockMs(deps.now) - started),
+      usage,
+      pagesRead: 0,
+    });
+    return { ok: false, reason: "model_error", detail, research: null, usage };
+  }
+}
+
+async function runPipeline<T>(
+  input: PipelineInput<T>,
+  deps: PipelineDeps,
+  started: number,
+): Promise<PipelineResult<T>> {
+  const research = await runResearcher(input.request, {
+    ...deps,
+    onPage: (pagesRead) => {
+      try {
+        deps.onPage?.(pagesRead);
+      } catch {
+        // 页回调失败不中断研究。
+      }
+      notify(deps, { stage: "search", pagesRead });
+    },
+  });
+
+  const finish = (
+    result: PipelineResult<T>,
+    pagesRead: number,
+  ): PipelineResult<T> => {
+    emitTrace(deps.trace, deps.now, {
+      type: "result",
+      task: input.task,
+      ok: result.ok,
+      reason: result.ok ? null : result.reason,
+      durationMs: Math.max(0, clockMs(deps.now) - started),
+      usage: result.usage,
+      pagesRead,
+    });
+    return result;
+  };
+
+  if (!research.ok) {
+    return finish(
+      {
+        ok: false,
+        reason: "research_failed",
+        detail: research.detail ?? research.status,
+        research,
+        usage: research.usage,
+      },
+      research.pages.length,
+    );
+  }
+
+  notify(deps, { stage: "write", pagesRead: research.pages.length });
+  const written = await runWriter(input.task, input.writerContext(research.pages), input.schema, deps);
+  const usage = addUsage(research.usage, written.usage);
+  if (!written.ok) {
+    return finish(
+      {
+        ok: false,
+        reason: written.reason,
+        detail: written.detail,
+        research,
+        usage,
+      },
+      research.pages.length,
+    );
+  }
+
+  notify(deps, { stage: "verify", pagesRead: research.pages.length });
+  const check = verifySources(input.factFields(written.value), research.pages);
+  emitTrace(deps.trace, deps.now, {
+    type: "source_check",
+    task: input.task,
+    ok: check.ok,
+    unknownIds: check.unknownIds,
+    unsourced: check.unsourced,
+  });
+  if (!check.ok) {
+    return finish(
+      {
+        ok: false,
+        reason: "source_mismatch",
+        detail: `unknownIds: ${check.unknownIds.join(", ")}; unsourced: ${check.unsourced.join(", ")}`,
+        research,
+        usage,
+      },
+      research.pages.length,
+    );
+  }
+
+  return finish(
+    {
+      ok: true,
+      value: written.value,
+      research,
+      sources: check.sources,
+      usage,
+    },
+    research.pages.length,
+  );
+}

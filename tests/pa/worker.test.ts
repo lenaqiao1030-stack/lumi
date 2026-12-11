@@ -616,3 +616,142 @@ describe("todo worker", () => {
     expect(live.store.read("todos", todosFileSchema, { version: 1, items: [] }).items[0]?.date).toBe("2026-12-20");
   });
 });
+
+function goalWatch(id: string, source: Watch["source"], goalId: string | null, todoId: string | null): Watch {
+  return {
+    id,
+    userId: USER,
+    query: "跟这个目标",
+    source,
+    todoId,
+    goalId,
+    reason: source === "auto" ? "自动添加" : null,
+    until: null,
+    nextCheckAt: ISO,
+    status: "active",
+    endReason: null,
+    endedAt: null,
+    createdAt: ISO,
+  };
+}
+
+function goalDue(id: string, goalId: string, status: "queued" | "shown"): Suggestion {
+  return {
+    id,
+    userId: USER,
+    kind: "goal_due",
+    todoId: null,
+    goalId,
+    materialId: null,
+    runId: null,
+    headline: "目标到期",
+    proposedDate: "2027-01-31",
+    proposedTime: null,
+    status,
+    queuedFor: status === "queued" ? "2026-12-15" : null,
+    resolution: null,
+    createdAt: ISO,
+    shownAt: status === "shown" ? ISO : null,
+    resolvedAt: null,
+  };
+}
+
+describe("goal worker", () => {
+  it("AC-7: goal_achieve 把目标标成达成，只结束 with_goal 的进行中追踪，待办保持原样", async () => {
+    const live = todoHarness();
+    const open = openTodo();
+    const done = openTodo({ id: "t_done00000001", status: "done", doneAt: ISO, title: "已完成的" });
+    live.store.write("goals", goalsFileSchema, { version: 1, items: [goal(GOAL, "active")] });
+    live.store.write("todos", todosFileSchema, { version: 1, items: [open, done] });
+    live.store.write("watches", watchesFileSchema, {
+      version: 1,
+      items: [
+        goalWatch("w_goalwatch001", "with_goal", GOAL, null),
+        goalWatch("w_todowatch001", "with_todo", null, TODO_ID),
+        goalWatch("w_autowatch001", "auto", GOAL, null),
+        goalWatch("w_othergoal001", "with_goal", ENDED_GOAL, null),
+      ],
+    });
+    live.store.write("suggestions", suggestionsFileSchema, {
+      version: 1,
+      items: [goalDue(SUGGESTION_ID, GOAL, "shown"), goalDue("s_cccccccccccc", GOAL, "queued"), goalDue(KEPT_SUGGESTION, ENDED_GOAL, "shown")],
+    });
+    const beforeTodos = structuredClone(live.store.read("todos", todosFileSchema, { version: 1, items: [] }));
+    live.push("goal_achieve", { goalId: GOAL });
+    await live.worker.runOnce();
+    const saved = live.store.read("goals", goalsFileSchema, { version: 1, items: [] }).items[0];
+    expect(saved?.status).toBe("achieved");
+    expect(saved?.endedAt).toBe(new Date(T0).toISOString());
+    const watches = live.store.read("watches", watchesFileSchema, { version: 1, items: [] }).items;
+    expect(watches.find((item) => item.id === "w_goalwatch001")).toMatchObject({ status: "ended", endReason: "goal_ended", endedAt: new Date(T0).toISOString() });
+    expect(watches.find((item) => item.id === "w_todowatch001")?.status).toBe("active");
+    expect(watches.find((item) => item.id === "w_autowatch001")?.status).toBe("active");
+    expect(watches.find((item) => item.id === "w_othergoal001")?.status).toBe("active");
+    expect(live.store.read("todos", todosFileSchema, { version: 1, items: [] })).toEqual(beforeTodos);
+    const suggestions = live.store.read("suggestions", suggestionsFileSchema, { version: 1, items: [] }).items;
+    expect(suggestions.find((item) => item.id === SUGGESTION_ID)).toMatchObject({ status: "resolved", resolution: "achieved" });
+    expect(suggestions.find((item) => item.id === "s_cccccccccccc")).toMatchObject({ status: "resolved", resolution: "achieved" });
+    expect(suggestions.find((item) => item.id === KEPT_SUGGESTION)?.status).toBe("shown");
+  });
+
+  it("AC-8: goal_abandon 把目标标成放弃，追踪结束，建议记为 ended", async () => {
+    const live = todoHarness();
+    const open = openTodo();
+    live.store.write("goals", goalsFileSchema, { version: 1, items: [goal(GOAL, "active")] });
+    live.store.write("todos", todosFileSchema, { version: 1, items: [open] });
+    live.store.write("watches", watchesFileSchema, { version: 1, items: [goalWatch("w_goalwatch001", "with_goal", GOAL, null)] });
+    live.store.write("suggestions", suggestionsFileSchema, { version: 1, items: [goalDue(SUGGESTION_ID, GOAL, "shown")] });
+    const beforeTodos = structuredClone(live.store.read("todos", todosFileSchema, { version: 1, items: [] }));
+    live.push("goal_abandon", { goalId: GOAL });
+    await live.worker.runOnce();
+    expect(live.store.read("goals", goalsFileSchema, { version: 1, items: [] }).items[0]?.status).toBe("abandoned");
+    expect(live.store.read("watches", watchesFileSchema, { version: 1, items: [] }).items[0]?.endReason).toBe("goal_ended");
+    expect(live.store.read("suggestions", suggestionsFileSchema, { version: 1, items: [] }).items[0]?.resolution).toBe("ended");
+    expect(live.store.read("todos", todosFileSchema, { version: 1, items: [] })).toEqual(beforeTodos);
+  });
+
+  it("AC-9: 对已结束目标的 goal_edit、goal_achieve、date_change 事件失败，目标、追踪和建议都不变", async () => {
+    const live = todoHarness();
+    const ended = goal(ENDED_GOAL, "achieved");
+    live.store.write("goals", goalsFileSchema, { version: 1, items: [ended] });
+    live.store.write("watches", watchesFileSchema, { version: 1, items: [goalWatch("w_goalwatch001", "with_goal", ENDED_GOAL, null)] });
+    live.store.write("suggestions", suggestionsFileSchema, { version: 1, items: [goalDue(SUGGESTION_ID, ENDED_GOAL, "shown")] });
+    const before = structuredClone({
+      goals: live.store.read("goals", goalsFileSchema, { version: 1, items: [] }),
+      watches: live.store.read("watches", watchesFileSchema, { version: 1, items: [] }),
+      suggestions: live.store.read("suggestions", suggestionsFileSchema, { version: 1, items: [] }),
+    });
+    live.push("goal_edit", { goalId: ENDED_GOAL, fields: { title: "改掉" } });
+    live.push("goal_achieve", { goalId: ENDED_GOAL });
+    live.push("date_change", { target: { kind: "goal", id: ENDED_GOAL }, date: "2026-12-20", time: "09:00" });
+    expect(await live.worker.runOnce()).toBe(true);
+    expect(await live.worker.runOnce()).toBe(true);
+    expect(await live.worker.runOnce()).toBe(true);
+    const events = live.store.read("events", eventsFileSchema, emptyEvents()).items;
+    expect(events.map((item) => item.status)).toEqual(["failed", "failed", "failed"]);
+    expect(live.store.read("goals", goalsFileSchema, { version: 1, items: [] })).toEqual(before.goals);
+    expect(live.store.read("watches", watchesFileSchema, { version: 1, items: [] })).toEqual(before.watches);
+    expect(live.store.read("suggestions", suggestionsFileSchema, { version: 1, items: [] })).toEqual(before.suggestions);
+  });
+
+  it("AC-11: date_change 改目标期限并忽略时间，shown 和 queued 的 goal_due 变成 resolved / changed", async () => {
+    const live = todoHarness();
+    live.store.write("goals", goalsFileSchema, { version: 1, items: [goal(GOAL, "active")] });
+    live.store.write("suggestions", suggestionsFileSchema, {
+      version: 1,
+      items: [
+        goalDue(SUGGESTION_ID, GOAL, "shown"),
+        goalDue("s_cccccccccccc", GOAL, "queued"),
+        suggestion(KEPT_SUGGESTION, "overdue", "shown"),
+      ],
+    });
+    live.push("date_change", { target: { kind: "goal", id: GOAL }, date: "2026-12-20", time: "09:30" });
+    await live.worker.runOnce();
+    expect(live.store.read("goals", goalsFileSchema, { version: 1, items: [] }).items[0]?.deadline).toBe("2026-12-20");
+    const items = live.store.read("suggestions", suggestionsFileSchema, { version: 1, items: [] }).items;
+    expect(items.find((item) => item.id === SUGGESTION_ID)).toMatchObject({ status: "resolved", resolution: "changed" });
+    expect(items.find((item) => item.id === "s_cccccccccccc")).toMatchObject({ status: "resolved", resolution: "changed" });
+    expect(items.find((item) => item.id === KEPT_SUGGESTION)?.status).toBe("shown");
+    expect(live.store.read("events", eventsFileSchema, emptyEvents()).items[0]?.status).toBe("done");
+  });
+});

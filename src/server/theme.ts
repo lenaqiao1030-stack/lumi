@@ -58,6 +58,10 @@ h2 { font-size: var(--font-size); }
 .lumi-dot { display: inline-block; width: 0.5em; height: 0.5em; border-radius: 50%; background: var(--color-text); vertical-align: middle; }
 .todo-head { display: flex; justify-content: space-between; align-items: baseline; gap: var(--space-md); }
 .todo-row { display: flex; flex-wrap: wrap; gap: var(--space-sm); align-items: center; }
+.goal-row { display: flex; gap: var(--space-sm); align-items: baseline; text-decoration: none; }
+.goal-row span:last-child { margin-left: auto; }
+.goal-stats { display: flex; gap: var(--space-lg); }
+.goal-stats p { display: flex; flex-direction: column; margin: 0; }
 .toast {
   position: fixed; z-index: 3; left: 0; right: 0; bottom: 0;
   display: flex; gap: var(--space-md); align-items: center; justify-content: space-between;

@@ -1,0 +1,81 @@
+import { escapeHtml } from "../../page/render.js";
+import { COPY } from "../copy.js";
+import { themeCss } from "../theme.js";
+
+const CSP = "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'";
+
+export type Nav = "board" | "watches" | "about" | "other" | "hidden";
+
+export type Bubble =
+  | null
+  | true
+  | { label: string; ctx: string }
+  | { kind: "goal"; ctx: string };
+
+export interface PageInput {
+  title: string;
+  nav: Nav;
+  body: string;
+  bubble: Bubble;
+  dialog?: string;
+  toast?: string;
+  refresh?: boolean;
+}
+
+function isGoal(bubble: Bubble): bubble is { kind: "goal"; ctx: string } {
+  return typeof bubble === "object" && bubble !== null && "kind" in bubble;
+}
+
+function navHtml(nav: Nav): string {
+  if (nav === "hidden") return "";
+  const items = [
+    { href: "/", id: "board", label: COPY.navBoard },
+    { href: "/watches", id: "watches", label: COPY.navWatches },
+    { href: "/about", id: "about", label: COPY.navAbout },
+  ] as const;
+  const links = items.map((item) => {
+    const current = item.id === nav ? ' aria-current="page"' : "";
+    return `<a href="${item.href}"${current}>${escapeHtml(item.label)}</a>`;
+  });
+  return `<nav>${links.join("")}</nav>`;
+}
+
+function bubbleHtml(bubble: Bubble): string {
+  if (bubble === null) return "";
+  const href = bubble === true ? "/chat" : "/chat?ctx=" + encodeURIComponent(bubble.ctx);
+  const lines: [string, string] =
+    bubble === true
+      ? [COPY.bubbleDefault1, COPY.bubbleDefault2]
+      : isGoal(bubble)
+        ? [COPY.bubbleGoal, COPY.bubbleAsk]
+        : [COPY.bubbleAbout(bubble.label), COPY.bubbleAsk];
+  return `<a class="bubble" href="${escapeHtml(href)}"><span>${escapeHtml(lines[0])}</span><span>${escapeHtml(lines[1])}</span></a>`;
+}
+
+export function renderPage(input: PageInput): string {
+  const refresh = input.refresh === true ? '<meta http-equiv="refresh" content="15">' : "";
+  return [
+    "<!DOCTYPE html>",
+    '<html lang="zh-CN">',
+    "<head>",
+    '<meta charset="utf-8">',
+    '<meta name="viewport" content="width=device-width, initial-scale=1">',
+    `<meta http-equiv="Content-Security-Policy" content="${CSP}">`,
+    refresh,
+    `<title>${escapeHtml(input.title)}</title>`,
+    `<style>${themeCss()}</style>`,
+    "</head>",
+    "<body>",
+    `<header><a class="brand" href="/">${escapeHtml(COPY.brand)}</a>${navHtml(input.nav)}</header>`,
+    "<main>",
+    input.body,
+    input.dialog ?? "",
+    "</main>",
+    input.toast ?? "",
+    bubbleHtml(input.bubble),
+    "</body>",
+    "</html>",
+  ]
+    .filter((line) => line.length > 0)
+    .join("\n");
+}

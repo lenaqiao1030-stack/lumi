@@ -100,6 +100,30 @@ describe("pnpm lumi serve", () => {
     expect(harness.stderrLines.join("")).toContain("用法");
   });
 
+  it("AC-14: rules.json 有不合法项时打印默认值提示并照常启动", async () => {
+    const signal = AbortSignal.abort();
+    const harness = createDeps({
+      signal,
+      readFile: (path) => (path === "data/rules.json" ? '{"watch":{"autoMax":"x"}}' : null),
+      listen: async () => ({ close: async () => {} }),
+    });
+    const code = await runServe(harness);
+    expect(code).toBe(0);
+    expect(harness.stderrLines.join("")).toContain("rules.json 里这些项不合法，已用默认值：watch.autoMax");
+    expect(harness.stdoutLines.join("")).toContain("Lumi 已启动");
+  });
+
+  it("AC-14: rules.json 不存在时不打印不合法提示", async () => {
+    const harness = createDeps({
+      signal: AbortSignal.abort(),
+      readFile: () => null,
+      listen: async () => ({ close: async () => {} }),
+    });
+    const code = await runServe(harness);
+    expect(code).toBe(0);
+    expect(harness.stderrLines.join("")).not.toContain("不合法");
+  });
+
   it("AC-13: --help 含 pnpm lumi serve 一行", async () => {
     const harness = createDeps({ env: {} });
     const code = await runCli(["--help"], harness);

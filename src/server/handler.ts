@@ -1,33 +1,39 @@
-import { randomBytes } from "node:crypto";
 import { enqueue, newId, type EnqueueInput } from "../pa/index.js";
+import type { Rules } from "../pa/rules.js";
+import { renderReportSection } from "../page/render.js";
 import {
   briefingsFileSchema,
   eventsFileSchema,
+  memoryFileSchema,
   type Briefing,
+  type MemoryFile,
   type Report,
 } from "../schemas/index.js";
 import type { Store } from "../store/index.js";
-import {
-  renderAboutPage,
-  renderBriefingDetail,
-  renderBriefingList,
-  renderDocument,
-  renderHomePage,
-  renderStatusPage,
-} from "./pages.js";
+import { COPY } from "./copy.js";
+import { renderAboutPage, viewMemory } from "./pages/about.js";
+import { renderBoardPage } from "./pages/board.js";
+import { renderChatPage } from "./pages/chat.js";
+import { renderDemoPage } from "./pages/demo.js";
+import { renderNewsDetailPage, renderNewsListPage } from "./pages/news.js";
+import { dialog, postForm, toast } from "./pages/parts.js";
+import { renderStatusPage } from "./pages/status.js";
 import {
   loadTodoPage,
   readDateChange,
   readOnceEdit,
-  renderTodoDetail,
-  renderTodoSection,
+  readRepeatEdit,
+  renderTodoBlock,
+  renderTodoDetailPage,
+  renderTodoDialog,
   valuesFromRow,
   type EditValues,
   type FieldErrors,
-  type TodoDialog,
+  type TodoDialogState,
   type TodoPageData,
   type TodoRow,
-} from "./todo-page.js";
+} from "./pages/todos.js";
+import { renderWatchesPage } from "./pages/watches.js";
 
 export interface AppRequest {
   method: string;
@@ -42,20 +48,46 @@ export interface AppResponse {
   body: string;
 }
 
+export interface UndoState {
+  isActive(undoId: string, now: Date): { text: string } | null;
+}
+
 export interface HandlerContext {
   store: Store;
   clock: { now(): Date };
   userId: string;
   port: number;
   csrfToken: string;
-  worker: { kick(): void; waitFor?(eventId: string, timeoutMs: number): Promise<void> };
-  undo?: { isActive(id: string, nowMs: number): { text: string } | null };
+  rules: Rules;
+  worker: { kick(): void; waitFor(eventId: string, timeoutMs: number): Promise<void> };
   readReport: (reportId: string) => Report | null;
   briefingJobState: () => { running: boolean; startedAt: string | null };
+  undoState?: UndoState;
 }
 
+const EMPTY_MEMORY: MemoryFile = {
+  version: 1,
+  nextFactNumber: 1,
+  aboutYou: { text: "", savedAt: null },
+  items: [],
+};
+const FORM_WAIT_MS = 1000;
 const BRIEFING_ID = /^b_\d{4}-\d{2}-\d{2}_[a-z0-9]{4}$/;
 const REPORT_ID = /^\d{4}-\d{2}-\d{2}-ai$/;
+const TEST_DIALOG = /^test(?::[A-Za-z0-9_-]+)?$/;
+
+type Route =
+  | { kind: "board" }
+  | { kind: "watches" }
+  | { kind: "about" }
+  | { kind: "chat" }
+  | { kind: "news" }
+  | { kind: "news-detail"; id: string }
+  | { kind: "demo" }
+  | { kind: "briefings" }
+  | { kind: "briefings-detail"; id: string }
+  | { kind: "generate" }
+  | { kind: "unknown" };
 
 function header(headers: Record<string, string | undefined>, name: string): string | undefined {
   const direct = headers[name];
@@ -68,11 +100,11 @@ function header(headers: Record<string, string | undefined>, name: string): stri
 }
 
 function html(status: number, body: string, extra: Record<string, string> = {}): AppResponse {
-  return {
-    status,
-    headers: { "content-type": "text/html; charset=utf-8", ...extra },
-    body,
-  };
+  return { status, headers: { "content-type": "text/html; charset=utf-8", ...extra }, body };
+}
+
+function redirect(status: number, location: string): AppResponse {
+  return { status, headers: { location }, body: "" };
 }
 
 function allowedHost(host: string | undefined, port: number): boolean {
@@ -83,24 +115,62 @@ function allowedOrigin(origin: string | undefined, port: number): boolean {
   return origin === `http://127.0.0.1:${port}` || origin === `http://localhost:${port}`;
 }
 
-type Route =
-  | { kind: "home" }
-  | { kind: "list" }
-  | { kind: "about" }
-  | { kind: "generate" }
-  | { kind: "detail"; id: string }
-  | { kind: "unknown" };
+function splitTarget(path: string): { pathname: string; query: URLSearchParams } {
+  const index = path.indexOf("?");
+  if (index === -1) return { pathname: path, query: new URLSearchParams() };
+  return { pathname: path.slice(0, index), query: new URLSearchParams(path.slice(index + 1)) };
+}
 
-function routeOf(path: string): Route {
-  if (path === "/") return { kind: "home" };
-  if (path === "/briefings") return { kind: "list" };
-  if (path === "/about") return { kind: "about" };
-  if (path === "/briefings/generate") return { kind: "generate" };
-  if (path.startsWith("/briefings/")) {
-    const id = path.slice("/briefings/".length);
-    if (id.length > 0 && !id.includes("/")) return { kind: "detail", id };
-  }
+function tail(path: string, prefix: string): string | null {
+  if (!path.startsWith(prefix)) return null;
+  const id = path.slice(prefix.length);
+  if (id.length === 0 || id.includes("/")) return null;
+  return id;
+}
+
+function routeOf(pathname: string): Route {
+  if (pathname === "/") return { kind: "board" };
+  if (pathname === "/watches") return { kind: "watches" };
+  if (pathname === "/about") return { kind: "about" };
+  if (pathname === "/chat") return { kind: "chat" };
+  if (pathname === "/news") return { kind: "news" };
+  if (pathname === "/demo") return { kind: "demo" };
+  if (pathname === "/briefings") return { kind: "briefings" };
+  if (pathname === "/briefings/generate") return { kind: "generate" };
+  const newsId = tail(pathname, "/news/");
+  if (newsId !== null) return { kind: "news-detail", id: newsId };
+  const briefingId = tail(pathname, "/briefings/");
+  if (briefingId !== null) return { kind: "briefings-detail", id: briefingId };
   return { kind: "unknown" };
+}
+
+function hasControl(value: string): boolean {
+  for (const char of value) {
+    const code = char.charCodeAt(0);
+    if (code <= 31 || code === 127) return true;
+  }
+  return false;
+}
+
+function safeRet(raw: string | null): string {
+  if (raw === null || !raw.startsWith("/") || raw.startsWith("//") || raw.includes("\\")) return "/";
+  if (hasControl(raw)) return "/";
+  let url: URL;
+  try {
+    url = new URL(raw, "http://127.0.0.1");
+  } catch {
+    return "/";
+  }
+  if (url.origin !== "http://127.0.0.1") return "/";
+  if (!url.pathname.startsWith("/") || url.pathname.startsWith("//")) return "/";
+  return url.pathname + url.search;
+}
+
+function without(pathname: string, query: URLSearchParams, key: string): string {
+  const next = new URLSearchParams(query);
+  next.delete(key);
+  const text = next.toString();
+  return text.length === 0 ? pathname : pathname + "?" + text;
 }
 
 function ownBriefings(items: readonly Briefing[], userId: string): Briefing[] {
@@ -109,8 +179,8 @@ function ownBriefings(items: readonly Briefing[], userId: string): Briefing[] {
 
 function byNewest(items: readonly Briefing[]): Briefing[] {
   return [...items].sort((left, right) => {
-    if (left.createdAt < right.createdAt) return 1;
-    if (left.createdAt > right.createdAt) return -1;
+    if (left.date !== right.date) return left.date < right.date ? 1 : -1;
+    if (left.createdAt !== right.createdAt) return left.createdAt < right.createdAt ? 1 : -1;
     return 0;
   });
 }
@@ -126,75 +196,90 @@ export function createHandler(ctx: HandlerContext): (req: AppRequest) => Promise
     return ctx.readReport(reportId);
   }
 
+  function newsParagraph(text: string): string {
+    return `<p>${text}</p>`;
+  }
+
   function forbidden(): AppResponse {
-    return html(403, renderStatusPage("请求被拒绝", "请求被拒绝"));
+    return html(403, renderStatusPage(COPY.forbidden, "other"));
   }
 
   function notFound(): AppResponse {
-    return html(404, renderStatusPage("没有这个页面", "没有这个页面"));
+    return html(404, renderStatusPage(COPY.notFound, "other"));
   }
 
   function methodNotAllowed(allow: string): AppResponse {
-    return html(405, renderStatusPage("方法不被允许", "方法不被允许"), { allow });
+    return html(405, renderStatusPage(COPY.methodNotAllowed, "other"), { allow });
   }
 
-  function homeHtml(todosHtml: string): string {
-    const job = ctx.briefingJobState();
-    const latest = readBriefings()[0];
-    if (latest === undefined) {
-      return renderHomePage({
-        csrfToken: ctx.csrfToken,
-        running: job.running,
-        startedAt: job.startedAt,
-        date: null,
-        report: null,
-        failed: false,
-        empty: true,
-        todosHtml,
+  function frameFor(pathname: string, query: URLSearchParams): { dialog?: string; toast?: string } {
+    const frame: { dialog?: string; toast?: string } = {};
+    const rawDialog = query.get("dialog");
+    if (rawDialog !== null && TEST_DIALOG.test(rawDialog)) {
+      frame.dialog = dialog({
+        id: "preview",
+        title: COPY.dialogTitle,
+        body: "",
+        actions: "",
+        closeHref: without(pathname, query, "dialog"),
       });
     }
-    const report = loadReport(latest.reportId);
-    return renderHomePage({
-      csrfToken: ctx.csrfToken,
-      running: job.running,
-      startedAt: job.startedAt,
-      date: latest.date,
-      report,
-      failed: report === null,
-      empty: false,
-      todosHtml,
-    });
-  }
-
-  function freshNonce(): string {
-    const alphabet = "abcdefghijklmnopqrstuvwxyz0123456789";
-    const bytes = randomBytes(12);
-    let out = "";
-    for (let index = 0; index < bytes.length; index += 1) {
-      out += alphabet[(bytes[index] ?? 0) % alphabet.length] ?? "a";
-    }
-    return out;
-  }
-
-  function safeRet(raw: string | null): string {
-    if (raw === null || !raw.startsWith("/") || raw.startsWith("//") || raw.includes("\\") || /[\r\n]/.test(raw)) return "/";
-    return raw;
-  }
-
-  function redirect(ret: string, undoId: string | null): AppResponse {
-    const path = safeRet(ret);
-    const location = undoId === null ? path : `${path}${path.includes("?") ? "&" : "?"}undo=${undoId}`;
-    return { status: 303, headers: { location }, body: "" };
-  }
-
-  function toastOf(query: URLSearchParams): { text: string; undoId: string } | null {
     const undoId = query.get("undo");
-    if (undoId === null || ctx.undo === undefined) return null;
-    const active = ctx.undo.isActive(undoId, ctx.clock.now().getTime());
-    return active === null ? null : { text: active.text, undoId };
+    if (undoId !== null && ctx.undoState !== undefined) {
+      const active = ctx.undoState.isActive(undoId, ctx.clock.now());
+      if (active !== null) {
+        frame.toast = toast({
+          text: active.text,
+          undoId,
+          seconds: ctx.rules.undo.seconds,
+          form: postForm({
+            action: "/undo/" + encodeURIComponent(undoId),
+            csrf: ctx.csrfToken,
+            fields: { ret: without(pathname, query, "undo") },
+            buttons: [{ label: COPY.undo, role: "secondary" }],
+          }),
+        });
+      }
+    }
+    return frame;
   }
 
-  function dialogFrom(data: TodoPageData, query: URLSearchParams): TodoDialog | null {
+  async function enqueueGenerate(fields: URLSearchParams): Promise<AppResponse> {
+    const file = ctx.store.read("events", eventsFileSchema, { version: 1, items: [] });
+    const nonce = fields.get("nonce");
+    const dedupeKey = nonce === null || nonce.length === 0 ? null : "form:" + nonce;
+    const next = enqueue(
+      file,
+      { userId: ctx.userId, type: "generate_briefing", payload: {}, dedupeKey },
+      ctx.clock.now(),
+    );
+    if (next.created) ctx.store.write("events", eventsFileSchema, next.file);
+    ctx.worker.kick();
+    await ctx.worker.waitFor(next.event.id, FORM_WAIT_MS);
+    return redirect(303, safeRet(fields.get("ret")));
+  }
+
+  const FORM_NONCE = /^[a-z0-9]{12}$/;
+
+  function newsBody(): string {
+    const latest = readBriefings()[0];
+    const report = latest === undefined ? null : loadReport(latest.reportId);
+    if (latest === undefined) return newsParagraph(COPY.newsEmpty);
+    if (report === null) return newsParagraph(COPY.newsFailed);
+    return renderReportSection(report);
+  }
+
+  function withUndo(ret: string, undoId: string | null): string {
+    const path = safeRet(ret);
+    if (undoId === null) return path;
+    return path + (path.includes("?") ? "&" : "?") + "undo=" + encodeURIComponent(undoId);
+  }
+
+  function badForm(): AppResponse {
+    return html(400, renderStatusPage(COPY.todoBadForm, "board"));
+  }
+
+  function dialogFromQuery(data: TodoPageData, query: URLSearchParams): TodoDialogState | null {
     const raw = query.get("dialog");
     if (raw === null) return null;
     const match = /^(edit|delete|date):(t_[a-z0-9]{12})$/.exec(raw);
@@ -213,54 +298,53 @@ export function createHandler(ctx: HandlerContext): (req: AppRequest) => Promise
     return { kind, row, values, errors: {} };
   }
 
-  function boardResponse(status: number, query: URLSearchParams, dialog: TodoDialog | null): AppResponse {
-    const data = loadTodoPage(ctx.store, ctx.userId, ctx.clock.now());
-    const chosen = dialog ?? dialogFrom(data, query);
-    const undo = query.get("undo");
-    const todosHtml = renderTodoSection(data, {
+  function dialogHtml(data: TodoPageData, pathname: string, query: URLSearchParams, override: TodoDialogState | null): string | undefined {
+    const state = override ?? dialogFromQuery(data, query);
+    if (state === null) return undefined;
+    const ret = pathname.startsWith("/todos/") ? pathname : "/";
+    return renderTodoDialog({
+      state,
       csrf: ctx.csrfToken,
-      nonce: freshNonce,
-      ret: "/",
-      closeHref: undo === null ? "/" : `/?undo=${encodeURIComponent(undo)}`,
+      ret,
+      closeHref: without(pathname, query, "dialog"),
       goals: data.goals,
-      dialog: chosen,
-      toast: toastOf(query),
     });
-    return html(status, homeHtml(todosHtml));
   }
 
-  function detailResponse(status: number, id: string, query: URLSearchParams, dialog: TodoDialog | null): AppResponse {
+  function boardResponse(query: URLSearchParams, override: TodoDialogState | null, status = 200): AppResponse {
+    const data = loadTodoPage(ctx.store, ctx.userId, ctx.clock.now());
+    const frame = frameFor("/", query);
+    const custom = dialogHtml(data, "/", query, override);
+    return html(status, renderBoardPage({
+      newsBody: newsBody(),
+      todos: renderTodoBlock(data, ctx.csrfToken),
+      dialog: custom ?? frame.dialog,
+      toast: frame.toast,
+    }));
+  }
+
+  function detailResponse(id: string, query: URLSearchParams, override: TodoDialogState | null, status = 200): AppResponse {
     const data = loadTodoPage(ctx.store, ctx.userId, ctx.clock.now());
     const row = data.rows.get(id);
     if (row === undefined) return notFound();
-    const path = `/todos/${id}`;
-    const undo = query.get("undo");
-    const body = renderTodoDetail(row, {
+    const path = "/todos/" + id;
+    const frame = frameFor(path, query);
+    const custom = dialogHtml(data, path, query, override);
+    return html(status, renderTodoDetailPage({
+      row,
       csrf: ctx.csrfToken,
-      nonce: freshNonce,
-      ret: path,
-      closeHref: undo === null ? path : `${path}?undo=${encodeURIComponent(undo)}`,
-      goals: data.goals,
-      dialog: dialog ?? dialogFrom(data, query),
-      toast: toastOf(query),
-    });
-    return html(status, renderDocument(`${row.title} · 详情`, body));
+      dialog: custom ?? frame.dialog,
+      toast: frame.toast,
+    }));
   }
 
-  function invalidDialog(
-    kind: "edit" | "date",
-    row: TodoRow,
-    ret: string,
-    query: URLSearchParams,
-    values: EditValues,
-    errors: FieldErrors,
-  ): AppResponse {
-    const dialog: TodoDialog = { kind, row, values, errors };
-    if (ret.startsWith(`/todos/${row.id}`)) return detailResponse(400, row.id, query, dialog);
-    return boardResponse(400, query, dialog);
+  function invalidDialog(kind: "edit" | "date", row: TodoRow, ret: string, query: URLSearchParams, values: EditValues, errors: FieldErrors): AppResponse {
+    const state: TodoDialogState = { kind, row, values, errors };
+    if (ret.startsWith("/todos/" + row.id)) return detailResponse(row.id, query, state, 400);
+    return boardResponse(query, state, 400);
   }
 
-  async function submit(input: Omit<EnqueueInput, "userId">, ret: string, withUndo: boolean): Promise<AppResponse> {
+  async function submit(input: Omit<EnqueueInput, "userId">, ret: string, withUndoFlag: boolean): Promise<AppResponse> {
     const now = ctx.clock.now();
     let file = ctx.store.read("events", eventsFileSchema, { version: 1, items: [] });
     for (let attempt = 0; attempt < 8; attempt += 1) {
@@ -273,55 +357,23 @@ export function createHandler(ctx: HandlerContext): (req: AppRequest) => Promise
       if (!clash) {
         if (next.created) ctx.store.write("events", eventsFileSchema, next.file);
         ctx.worker.kick();
-        if (ctx.worker.waitFor !== undefined) await ctx.worker.waitFor(next.event.id, 1000);
-        const undoId = withUndo && (next.event.type === "todo_done" || next.event.type === "todo_delete")
+        await ctx.worker.waitFor(next.event.id, FORM_WAIT_MS);
+        const undoId = withUndoFlag && (next.event.type === "todo_done" || next.event.type === "todo_delete")
           ? next.event.payload.undoId
           : null;
-        return redirect(ret, undoId);
+        return redirect(303, withUndo(ret, undoId));
       }
       file = ctx.store.read("events", eventsFileSchema, { version: 1, items: [] });
     }
-    return html(500, renderStatusPage("没有这个页面", "没有这个页面"));
+    return html(500, renderStatusPage(COPY.notFound, "other"));
   }
 
-  function detail(id: string): AppResponse {
-    if (!BRIEFING_ID.test(id)) return notFound();
-    const found = readBriefings().find((item) => item.id === id);
-    if (found === undefined) return notFound();
-    const report = loadReport(found.reportId);
-    return html(
-      200,
-      renderBriefingDetail({
-        date: found.date,
-        report,
-        failed: report === null,
-      }),
-    );
-  }
-
-  function enqueueGenerate(): AppResponse {
-    const file = ctx.store.read("events", eventsFileSchema, { version: 1, items: [] });
-    const next = enqueue(
-      file,
-      { userId: ctx.userId, type: "generate_briefing", payload: {} },
-      ctx.clock.now(),
-    );
-    if (next.created) ctx.store.write("events", eventsFileSchema, next.file);
-    ctx.worker.kick();
-    return { status: 303, headers: { location: "/" }, body: "" };
-  }
-
-  function dedupeKey(body: URLSearchParams): string | null {
-    const value = body.get("nonce");
-    return value !== null && /^[a-z0-9]{12}$/.test(value) ? `form:${value}` : null;
-  }
-
-  async function postTodo(id: string, action: string, body: URLSearchParams, query: URLSearchParams): Promise<AppResponse> {
+  async function postTodo(id: string, action: string, fields: URLSearchParams, query: URLSearchParams): Promise<AppResponse> {
     const data = loadTodoPage(ctx.store, ctx.userId, ctx.clock.now());
     const row = data.rows.get(id);
     if (row === undefined) return notFound();
-    const ret = safeRet(body.get("ret"));
-    const key = dedupeKey(body);
+    const ret = safeRet(fields.get("ret"));
+    const key = "form:" + (fields.get("nonce") ?? "");
     if (action === "done") {
       return submit({ type: "todo_done", payload: { todoId: id, undoId: newId("u") }, dedupeKey: key }, ret, true);
     }
@@ -329,23 +381,22 @@ export function createHandler(ctx: HandlerContext): (req: AppRequest) => Promise
       return submit({ type: "todo_undo", payload: { todoId: id }, dedupeKey: key }, ret, false);
     }
     if (action === "delete") {
-      return submit({ type: "todo_delete", payload: { todoId: id, undoId: newId("u") }, dedupeKey: key }, ret, true);
+      return submit({ type: "todo_delete", payload: { todoId: id, undoId: newId("u") }, dedupeKey: key }, "/", true);
     }
     if (action === "reorder") {
-      const dir = body.get("dir");
+      const dir = fields.get("dir");
       const index = data.open.findIndex((item) => item.id === id);
-      if (index < 0 || (dir !== "up" && dir !== "down")) return redirect(ret, null);
+      if (index < 0 || (dir !== "up" && dir !== "down")) return redirect(303, ret);
       const toIndex = dir === "up" ? index - 1 : index + 1;
-      if (toIndex < 0 || toIndex >= data.open.length) return redirect(ret, null);
+      if (toIndex < 0 || toIndex >= data.open.length) return redirect(303, ret);
       return submit({ type: "todo_reorder", payload: { todoId: id, toIndex }, dedupeKey: key }, ret, false);
     }
     if (action === "edit") {
-      if (row.kind === "repeat") return notFound();
-      const parsed = readOnceEdit(body, valuesFromRow(row));
+      const parsed = row.kind === "repeat" ? readRepeatEdit(fields, valuesFromRow(row)) : readOnceEdit(fields, valuesFromRow(row));
       if (parsed.fields === null) return invalidDialog("edit", row, ret, query, parsed.values, parsed.errors);
       return submit({ type: "todo_edit", payload: { todoId: id, fields: parsed.fields }, dedupeKey: key }, ret, false);
     }
-    const parsed = readDateChange(body, valuesFromRow(row));
+    const parsed = readDateChange(fields, valuesFromRow(row));
     if (parsed.fields === null) return invalidDialog("date", row, ret, query, parsed.values, parsed.errors);
     return submit({
       type: "date_change",
@@ -356,65 +407,112 @@ export function createHandler(ctx: HandlerContext): (req: AppRequest) => Promise
 
   return async (req) => {
     const method = req.method.toUpperCase();
-    const host = header(req.headers, "host");
-    if (!allowedHost(host, ctx.port)) return forbidden();
+    if (!allowedHost(header(req.headers, "host"), ctx.port)) return forbidden();
+    const target = splitTarget(req.path);
+    const route = routeOf(target.pathname);
 
-    const splitAt = req.path.indexOf("?");
-    const pathname = splitAt < 0 ? req.path : req.path.slice(0, splitAt);
-    const query = new URLSearchParams(splitAt < 0 ? "" : req.path.slice(splitAt + 1));
-    const route = routeOf(pathname);
-    const todoPost = /^\/todos\/(t_[a-z0-9]{12})\/(done|undo-done|edit|reorder|delete|date)$/.exec(pathname);
-    const todoGet = /^\/todos\/(t_[a-z0-9]{12})$/.exec(pathname);
-    const undoPost = /^\/undo\/(u_[a-z0-9]{12})$/.exec(pathname);
+    const todoPost = /^\/todos\/(t_[a-z0-9]{12})\/(done|undo-done|edit|reorder|delete|date)$/.exec(target.pathname);
+    const todoGet = /^\/todos\/(t_[a-z0-9]{12})$/.exec(target.pathname);
+    const undoPost = /^\/undo\/(u_[a-z0-9]{12})$/.exec(target.pathname);
 
     if (method === "POST") {
-      const origin = header(req.headers, "origin");
-      if (!allowedOrigin(origin, ctx.port)) return forbidden();
-      const body = new URLSearchParams(req.body);
-      const csrf = body.get("csrf");
+      if (!allowedOrigin(header(req.headers, "origin"), ctx.port)) return forbidden();
+      const fields = new URLSearchParams(req.body);
+      const csrf = fields.get("csrf");
       if (csrf === null || csrf !== ctx.csrfToken) return forbidden();
+      if (todoPost !== null || undoPost !== null) {
+        const nonce = fields.get("nonce");
+        if (nonce === null || !FORM_NONCE.test(nonce)) return badForm();
+      }
       if (todoPost !== null) {
         const id = todoPost[1];
         const action = todoPost[2];
         if (id === undefined || action === undefined) return notFound();
-        return postTodo(id, action, body, query);
+        return postTodo(id, action, fields, target.query);
       }
       if (undoPost !== null) {
         const id = undoPost[1];
         if (id === undefined) return notFound();
-        return submit({ type: "undo", payload: { undoId: id }, dedupeKey: dedupeKey(body) }, safeRet(body.get("ret")), false);
+        return submit({ type: "undo", payload: { undoId: id }, dedupeKey: "form:" + fields.get("nonce") }, safeRet(fields.get("ret")), false);
       }
-      if (route.kind === "generate") return enqueueGenerate();
+      if (route.kind === "generate") return enqueueGenerate(fields);
       if (route.kind === "unknown") return notFound();
-      return methodNotAllowed(route.kind === "home" || route.kind === "list" || route.kind === "about" || route.kind === "detail" ? "GET" : "POST");
+      return methodNotAllowed("GET");
     }
 
-    if (todoPost !== null || undoPost !== null) {
-      if (method === "GET") return methodNotAllowed("POST");
-      return methodNotAllowed("POST");
-    }
+    if (todoPost !== null || undoPost !== null) return methodNotAllowed("POST");
     if (todoGet !== null) {
       if (method !== "GET") return methodNotAllowed("GET");
       const id = todoGet[1];
       if (id === undefined) return notFound();
-      return detailResponse(200, id, query, null);
+      return detailResponse(id, target.query, null);
     }
     if (route.kind === "unknown") return notFound();
-    if (method !== "GET") {
-      const allow = route.kind === "generate" ? "POST" : "GET";
-      return methodNotAllowed(allow);
-    }
-    if (route.kind === "home") return boardResponse(200, query, null);
-    if (route.kind === "list") {
-      const items = readBriefings().map((item) => ({
-        id: item.id,
-        date: item.date,
-        createdAt: item.createdAt,
+    if (method !== "GET") return methodNotAllowed(route.kind === "generate" ? "POST" : "GET");
+    if (route.kind === "briefings") return redirect(301, "/news");
+    if (route.kind === "briefings-detail") return redirect(301, "/news/" + encodeURIComponent(route.id));
+
+    const frame = frameFor(target.pathname, target.query);
+    if (route.kind === "board") {
+      const latest = readBriefings()[0];
+      const report = latest === undefined ? null : loadReport(latest.reportId);
+      const newsBody =
+        latest === undefined
+          ? newsParagraph(COPY.newsEmpty)
+          : report === null
+            ? newsParagraph(COPY.newsFailed)
+            : renderReportSection(report);
+      const data = loadTodoPage(ctx.store, ctx.userId, ctx.clock.now());
+      const custom = dialogHtml(data, "/", target.query, null);
+      return html(200, renderBoardPage({
+        ...frame,
+        newsBody,
+        todos: renderTodoBlock(data, ctx.csrfToken),
+        dialog: custom ?? frame.dialog,
       }));
-      return html(200, renderBriefingList(items));
     }
-    if (route.kind === "about") return html(200, renderAboutPage());
-    if (route.kind === "detail") return detail(route.id);
+    if (route.kind === "watches") return html(200, renderWatchesPage(frame));
+    if (route.kind === "about") {
+      const memory = viewMemory(
+        ctx.store.read("memory", memoryFileSchema, EMPTY_MEMORY),
+        ctx.userId,
+      );
+      return html(
+        200,
+        renderAboutPage({
+          ...frame,
+          aboutText: memory.aboutText,
+          facts: memory.facts,
+          dailyMax: ctx.rules.decide.dailyMax,
+        }),
+      );
+    }
+    if (route.kind === "chat") return html(200, renderChatPage(frame));
+    if (route.kind === "news") {
+      const items = readBriefings().map((item) => ({ id: item.id, date: item.date }));
+      return html(200, renderNewsListPage({ ...frame, items }));
+    }
+    if (route.kind === "news-detail") {
+      if (!BRIEFING_ID.test(route.id)) return notFound();
+      const found = readBriefings().find((item) => item.id === route.id);
+      if (found === undefined) return notFound();
+      const report = loadReport(found.reportId);
+      const newsBody = report === null ? newsParagraph(COPY.newsFailed) : renderReportSection(report);
+      return html(200, renderNewsDetailPage({ ...frame, date: found.date, newsBody }));
+    }
+    if (route.kind === "demo") {
+      const job = ctx.briefingJobState();
+      return html(
+        200,
+        renderDemoPage({
+          ...frame,
+          now: ctx.clock.now(),
+          running: job.running,
+          startedAt: job.startedAt,
+          csrf: ctx.csrfToken,
+        }),
+      );
+    }
     return methodNotAllowed("POST");
   };
 }

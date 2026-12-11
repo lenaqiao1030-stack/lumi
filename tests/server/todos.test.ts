@@ -1,5 +1,7 @@
 import { readFileSync } from "node:fs";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
+import { requestPath } from "../../src/cli/main.js";
+import { DEFAULT_RULES } from "../../src/pa/rules.js";
 import { createUndoRegistry } from "../../src/pa/undo.js";
 import { createWorker } from "../../src/pa/worker.js";
 import {
@@ -32,6 +34,13 @@ const NOTES = "t_p05todo00005";
 const ISO = "2026-12-01T01:00:00.000Z";
 const SOURCE = { id: "s1", url: "https://example.com/a", title: "来源" };
 
+const running: { stop(): void }[] = [];
+
+afterEach(() => {
+  for (const worker of running) worker.stop();
+  running.length = 0;
+});
+
 function boot(start = new Date(2026, 11, 14, 9, 0, 0)) {
   let current = start;
   const store = createMemoryStore();
@@ -43,15 +52,23 @@ function boot(start = new Date(2026, 11, 14, 9, 0, 0)) {
     userId: "me",
     random: () => 0.2,
     undo,
+    rules: DEFAULT_RULES,
   });
+  worker.start();
+  running.push(worker);
   const handler = createHandler({
     store,
     clock,
     userId: "me",
     port: DEFAULT_PORT,
     csrfToken: FIXED_CSRF,
+    rules: DEFAULT_RULES,
     worker,
-    undo,
+    undoState: {
+      isActive(id, now) {
+        return undo.isActive(id, now.getTime());
+      },
+    },
     readReport: () => null,
     briefingJobState: () => ({ running: false, startedAt: null }),
   });
@@ -117,7 +134,17 @@ function fields(extra: Record<string, string>): Record<string, string> {
 }
 
 describe("todo pages", () => {
-  it("AC-5: 看板按 order 排 open 待办;一次性行有完成按钮和时间标签;重复行没有完成按钮;有资料的行有光点", async () => {
+  it("AC-3: 周六的重复待办显示今天不提醒和下一个工作日", async () => {
+    const { store, handler } = boot(new Date(2026, 11, 12, 9, 0, 0));
+    loadDemo(store);
+    const response = await handler(getRequest("/", {}, DEFAULT_PORT));
+    const repeat = row(response.body, REPEAT);
+    expect(repeat).toContain("0/9");
+    expect(repeat).toContain("今天不提醒 · 周一 09:00 开始");
+    expect(repeat).not.toContain("标记完成");
+  });
+
+  it("AC-5: 看板按 order 排 open 待办;一次性行有完成按钮和时间标签;重复行显示进度且没有完成按钮;有资料的行有光点", async () => {
     const { store, handler } = boot();
     loadDemo(store);
     store.write("materials", materialsFileSchema, { version: 1, items: [material("m_aaaaaaaaaaaa", "面试速览")] });
@@ -133,7 +160,9 @@ describe("todo pages", () => {
     expect(north).toContain('class="lumi-dot"');
     expect(row(response.body, RESUME)).toContain("明天");
     expect(row(response.body, RESUME)).toContain("label-soon");
-    expect(row(response.body, REPEAT)).not.toContain("标记完成");
+    const repeat = row(response.body, REPEAT);
+    expect(repeat).toContain("0/9");
+    expect(repeat).not.toContain("标记完成");
     expect(row(response.body, NOTES)).not.toContain("lumi-dot");
   });
 
@@ -147,6 +176,9 @@ describe("todo pages", () => {
     expect(last).not.toContain("下移");
     expect(first.indexOf("删除")).toBeGreaterThan(first.indexOf("编辑"));
     expect(first.slice(first.indexOf(">删除<"))).not.toContain("上移");
+    expect(row(page.body, REPEAT)).toContain(`href="?dialog=edit:${REPEAT}"`);
+    const dialog = await handler(getRequest(`/?dialog=edit:${REPEAT}`, {}, DEFAULT_PORT));
+    expect(dialog.body).toContain("编辑重复待办");
 
     const moved = await handler(postForm(`/todos/${NORTH}/reorder`, fields({ dir: "down", nonce: "down00000001" }), {}, DEFAULT_PORT));
     expect(moved.status).toBe(303);
@@ -194,7 +226,9 @@ describe("todo pages", () => {
     const done = await handler(postForm(`/todos/${RESUME}/done`, fields({ nonce: "done00000001" }), {}, DEFAULT_PORT));
     expect(done.status).toBe(303);
     expect(done.headers.location).toContain("/?undo=");
-    const shown = await handler(getRequest(done.headers.location ?? "/", {}, DEFAULT_PORT));
+    const entered = requestPath(done.headers.location ?? "/");
+    expect(entered).toContain("?undo=");
+    const shown = await handler(getRequest(entered, {}, DEFAULT_PORT));
     expect(shown.body).toContain("已完成「修改简历第二版」");
     expect(shown.body).toContain("撤销");
     setNow(new Date(started.getTime() + 6000));
@@ -283,6 +317,31 @@ describe("todo pages", () => {
     expect(store.read("events", eventsFileSchema, { version: 1, items: [] }).items).toHaveLength(0);
   });
 
+  it("AC-13: 重复待办编辑显示每天 9 次;开始不早于结束时返回 400", async () => {
+    const { store, handler } = boot();
+    loadDemo(store);
+    const dialog = await handler(getRequest(`/?dialog=edit:${REPEAT}`, {}, DEFAULT_PORT));
+    expect(dialog.body).toContain("每天提醒 9 次，做满 9 次即今天已达成。");
+    const bad = await handler(postForm(
+      `/todos/${REPEAT}/edit`,
+      fields({
+        nonce: "repeat000001",
+        title: "起来活动、喝水",
+        everyMinutes: "60",
+        from: "18:00",
+        to: "09:00",
+        days: "weekdays",
+        goalId: "",
+      }),
+      {},
+      DEFAULT_PORT,
+    ));
+    expect(bad.status).toBe(400);
+    expect(bad.body).toContain("结束时间要晚于开始时间");
+    expect(bad.body).toContain('value="18:00"');
+    expect(store.read("events", eventsFileSchema, { version: 1, items: [] }).items).toHaveLength(0);
+  });
+
   it("AC-15: 改日期弹窗带参数时用参数,不带时用待办现在的日期和时间", async () => {
     const { store, handler } = boot();
     loadDemo(store);
@@ -304,11 +363,11 @@ describe("todo pages", () => {
     expect(once.body).toContain("← 看板");
     expect(once.body).toContain("12月16日 周三 10:00 · <a href=\"/goals/g_p05goal00001\">拿到 AI 产品经理 offer</a>");
     expect(once.body).toContain("关于「Northwind 面试」，");
-    expect(once.body).toContain('href="/chat?ctx=todo:t_p05todo00001"');
+    expect(once.body).toContain('href="/chat?ctx=todo%3At_p05todo00001"');
 
     const repeat = await handler(getRequest(`/todos/${REPEAT}`, {}, DEFAULT_PORT));
     expect(repeat.status).toBe(200);
-    expect(repeat.body).toContain("起来活动、喝水");
+    expect(repeat.body).toContain("每 1 小时 · 09:00\u201318:00 · 工作日");
 
     const todos = todosFileSchema.parse(JSON.parse(readFileSync("demo/p05-data/todos.json", "utf8")));
     const source = todos.items[0];
@@ -365,6 +424,14 @@ describe("todo pages", () => {
       DEFAULT_PORT,
     ));
     expect(badCsrf.status).toBe(403);
+    expect(store.read("events", eventsFileSchema, { version: 1, items: [] }).items).toHaveLength(before);
+    const missingNonce = await handler(postForm(
+      `/todos/${NOTES}/reorder`,
+      { csrf: FIXED_CSRF, ret: "/", dir: "up" },
+      {},
+      DEFAULT_PORT,
+    ));
+    expect(missingNonce.status).toBe(400);
     expect(store.read("events", eventsFileSchema, { version: 1, items: [] }).items).toHaveLength(before);
 
     const nonce = "same00000001";

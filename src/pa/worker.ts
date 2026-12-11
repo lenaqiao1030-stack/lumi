@@ -32,7 +32,7 @@ import type { SearchProvider } from "../tools/index.js";
 import { localDate } from "./clock.js";
 import { newBriefingId, newId } from "./ids.js";
 import { enqueue, markDone, markFailed, type EnqueueInput } from "./inbox.js";
-import { DEFAULT_RULES, type Rules } from "./rules.js";
+import { DEFAULT_RULES } from "./rules.js";
 import {
   TodoTransitionError,
   completeTodo,
@@ -88,6 +88,11 @@ export interface BriefingJobState {
   startedAt: string | null;
 }
 
+export interface WorkerRules {
+  decide: { dailyMax: number };
+  undo: { seconds: number };
+}
+
 export interface WorkerContext {
   store: Store;
   clock: { now(): Date };
@@ -96,7 +101,8 @@ export interface WorkerContext {
   redactSecrets?: readonly string[];
   stderr?: (text: string) => void;
   undo?: UndoRegistry;
-  rules?: Rules;
+  /** P-04 传入规则。撤销有效期用 undo.seconds。 */
+  rules?: WorkerRules;
   runBriefingJob?: () => Promise<BriefingJobResult>;
   runDaily?: (input: {
     deps: CliDeps;
@@ -111,6 +117,7 @@ export interface WorkerContext {
 export interface Worker {
   runOnce(): Promise<boolean>;
   kick(): void;
+  waitFor(eventId: string, timeoutMs: number): Promise<void>;
   start(): void;
   stop(): void;
   waitFor(eventId: string, timeoutMs: number): Promise<void>;
@@ -611,6 +618,26 @@ export function createWorker(ctx: WorkerContext): Worker {
     void pump();
   }
 
+  function waitFor(eventId: string, timeoutMs: number): Promise<void> {
+    const deadline = Date.now() + timeoutMs;
+    return new Promise((resolve) => {
+      const check = (): void => {
+        const event = readEvents().items.find((item) => item.id === eventId);
+        if (event !== undefined && event.status !== "pending") {
+          resolve();
+          return;
+        }
+        const left = deadline - Date.now();
+        if (left <= 0) {
+          resolve();
+          return;
+        }
+        setTimeout(check, Math.min(20, left));
+      };
+      check();
+    });
+  }
+
   function start(): void {
     if (started) return;
     started = true;
@@ -628,27 +655,12 @@ export function createWorker(ctx: WorkerContext): Worker {
     timer = null;
   }
 
-  async function waitFor(eventId: string, timeoutMs: number): Promise<void> {
-    const deadline = Date.now() + timeoutMs;
-    while (Date.now() <= deadline) {
-      const current = readEvents().items.find((item) => item.id === eventId);
-      if (current === undefined || current.status !== "pending") return;
-      if (!started) {
-        await runOnce();
-        continue;
-      }
-      await new Promise((resolve) => {
-        setTimeout(resolve, 15);
-      });
-    }
-  }
-
   return {
     runOnce,
     kick,
+    waitFor,
     start,
     stop,
-    waitFor,
     briefingJobState: () => ({ ...jobState }),
   };
 }

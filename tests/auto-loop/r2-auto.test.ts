@@ -782,6 +782,6 @@ describe("AUTO-03 裁决认领与不合并", () => {
     expect(comments.some((call) => call.body.includes("这是 R2,合并前请把 Files changed 从头看一遍"))).toBe(true);
     expect(comments.some((call) => call.body.includes("status=ready_to_merge"))).toBe(true);
     expect(judged.recorded.some((call) => call.method === "PUT" || call.url.includes("/merge"))).toBe(false);
-    expect(judged.recorded.some((call) => call.url.includes("/dispatches"))).toBe(false);
+    expect(judged.recorded.some((call) => call.url.includes("/actions/workflows/auto-loop-dispatch.yml/dispatches"))).toBe(false);
   });
 });

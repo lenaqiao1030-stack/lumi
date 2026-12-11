@@ -276,6 +276,6 @@ describe("AUTO-05 重发修改意见不依赖定时运行", () => {
     box.claude.push(pass());
     await adjudicate(box, { type: "workflow_run", headSha: SHA1 }, { risk: "R2", merge: true });
     expect(mergeAttempts(box)).toBe(0);
-    expect(box.recorded.some((item) => item.url.includes("/dispatches"))).toBe(false);
+    expect(box.recorded.some((item) => item.url.includes("/actions/workflows/auto-loop-dispatch.yml/dispatches"))).toBe(false);
   });
 });

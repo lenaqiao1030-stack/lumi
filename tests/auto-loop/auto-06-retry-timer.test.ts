@@ -13,10 +13,13 @@ import {
 import {
   addSecondPull,
   adjudicate,
+  BOT,
   human,
+  kimi,
   loop,
   MANUAL_ADJUDICATE_CMD,
   pass,
+  PR,
   prComments,
   quota,
   REPO,
@@ -186,6 +189,17 @@ describe("AUTO-06 裁决重试不依赖定时运行", () => {
     expect(timerCalls(box)).toHaveLength(1);
     const payload = JSON.parse(timerCalls(box)[0]?.body ?? "{}") as { inputs: { delay_minutes: string } };
     expect(payload.inputs.delay_minutes).toBe("20");
+  });
+
+  it("Kimi 失败走 mark_retry 时只触发一次 60 分钟计时且不改 retryCount", async () => {
+    const box = world({ retryCount: 2 });
+    box.comments = [{ number: PR, user: BOT, body: kimi(SHA1, "failed", "1") }];
+    await adjudicate(box, { type: "workflow_run", headSha: SHA1 }, { risk: "R1", merge: true });
+    expect(box.pulls.get(8)?.labels.has("auto-loop-retry")).toBe(true);
+    expect(readRetryCount(stateOf(box))).toBe(2);
+    expect(timerCalls(box)).toHaveLength(1);
+    const payload = JSON.parse(timerCalls(box)[0]?.body ?? "{}") as { inputs: { delay_minutes: string } };
+    expect(payload.inputs.delay_minutes).toBe("60");
   });
 
   it("AC-8: 读取 diff 失败时安排 60 分钟且不增加 retryCount", async () => {

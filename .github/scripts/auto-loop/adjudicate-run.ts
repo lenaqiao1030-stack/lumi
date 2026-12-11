@@ -996,13 +996,13 @@ export async function runAdjudicate(io: AdjudicateIO): Promise<{ exitCode: numbe
   }
 
   async function markRetry(pull: Pull): Promise<"auth" | "ok"> {
+    rememberTimer(pull.number, BLIND_RETRY_MINUTES);
     const added = await addLabel(pull.number, "auto-loop-retry", pull.labels);
     return added === "auth" ? "auth" : "ok";
   }
 
   async function quietRetry(pull: Pull, message: string): Promise<"auth" | "ok"> {
     warn(message);
-    rememberTimer(pull.number, BLIND_RETRY_MINUTES);
     return markRetry(pull);
   }
 

@@ -9,6 +9,8 @@ import {
   memoryFileSchema,
   messagesFileSchema,
   noticesFileSchema,
+  todosFileSchema,
+  watchesFileSchema,
   type Briefing,
   type MemoryFile,
   type Report,
@@ -20,7 +22,7 @@ import { boardReminders, renderBoardPage, renderReminders } from "./pages/board.
 import { renderChatPage } from "./pages/chat.js";
 import { renderDemoPage } from "./pages/demo.js";
 import { renderNewsDetailPage, renderNewsListPage } from "./pages/news.js";
-import { dialog, postForm, toast } from "./pages/parts.js";
+import { dialog, postForm, renderAskBar, toast } from "./pages/parts.js";
 import { renderStatusPage } from "./pages/status.js";
 import {
   loadGoals,
@@ -255,7 +257,58 @@ export function createHandler(ctx: HandlerContext): (req: AppRequest) => Promise
         });
       }
     }
+    const goalId = askGoalId(query.get("ask"));
+    if (goalId !== null) {
+      const bar = renderAskBar({ goalId, csrf: ctx.csrfToken, skipHref: without(pathname, query, "ask") });
+      frame.toast = (frame.toast ?? "") + bar;
+    }
     return frame;
+  }
+
+  function readOwnTodo(id: string) {
+    return ctx.store.read("todos", todosFileSchema, { version: 1, items: [] }).items.find((item) => item.id === id && item.userId === ctx.userId);
+  }
+
+  function readOwnGoal(id: string) {
+    return ctx.store.read("goals", goalsFileSchema, { version: 1, items: [] }).items.find((item) => item.id === id && item.userId === ctx.userId);
+  }
+
+  function readOwnWatch(id: string) {
+    return ctx.store.read("watches", watchesFileSchema, { version: 1, items: [] }).items.find((item) => item.id === id && item.userId === ctx.userId);
+  }
+
+  function askGoalId(todoId: string | null): string | null {
+    if (todoId === null || !/^t_[a-z0-9]{12}$/.test(todoId)) return null;
+    const todo = readOwnTodo(todoId);
+    if (todo === undefined || todo.status !== "done" || todo.goalId === null) return null;
+    const goal = readOwnGoal(todo.goalId);
+    if (goal === undefined || goal.status !== "active") return null;
+    return goal.id;
+  }
+
+  function resolveCtx(raw: string | null): { kind: "todo" | "goal" | "watch"; id: string; title: string } | null {
+    if (raw === null) return null;
+    const match = /^(todo|goal|watch):((?:t|g|w)_[a-z0-9]{12})$/.exec(raw);
+    const kind = match?.[1];
+    const id = match?.[2];
+    if (kind === undefined || id === undefined) return null;
+    if (kind === "todo" && id.startsWith("t_")) {
+      const todo = readOwnTodo(id);
+      return todo === undefined ? null : { kind, id, title: todo.title };
+    }
+    if (kind === "goal" && id.startsWith("g_")) {
+      const goal = readOwnGoal(id);
+      return goal === undefined ? null : { kind, id, title: goal.title };
+    }
+    if (kind === "watch" && id.startsWith("w_")) {
+      const watch = readOwnWatch(id);
+      return watch === undefined ? null : { kind, id, title: watch.query };
+    }
+    return null;
+  }
+
+  function appendQuery(path: string, key: string, value: string): string {
+    return path + (path.includes("?") ? "&" : "?") + key + "=" + encodeURIComponent(value);
   }
 
   async function enqueueGenerate(fields: URLSearchParams): Promise<AppResponse> {
@@ -482,7 +535,12 @@ export function createHandler(ctx: HandlerContext): (req: AppRequest) => Promise
     const ret = safeRet(fields.get("ret"));
     const key = "form:" + (fields.get("nonce") ?? "");
     if (action === "done") {
-      return submit({ type: "todo_done", payload: { todoId: id, undoId: newId("u") }, dedupeKey: key }, ret, true);
+      const undoId = newId("u");
+      const event = await runEvent({ type: "todo_done", payload: { todoId: id, undoId }, dedupeKey: key });
+      if (event === null || event.type !== "todo_done") return html(500, renderStatusPage(COPY.notFound, "other"));
+      let location = withUndo(ret, event.payload.undoId);
+      if (askGoalId(id) !== null) location = appendQuery(location, "ask", id);
+      return redirect(303, location);
     }
     if (action === "undo-done") {
       return submit({ type: "todo_undo", payload: { todoId: id }, dedupeKey: key }, ret, false);
@@ -518,10 +576,13 @@ export function createHandler(ctx: HandlerContext): (req: AppRequest) => Promise
     }, ret, false);
   }
 
-  function chatPage(frame: { dialog?: string; toast?: string }) {
+  function chatPage(frame: { dialog?: string; toast?: string }, ctxRaw: string | null) {
     const now = ctx.clock.now();
     const messages = ctx.store.read("messages", messagesFileSchema, { version: 1, items: [] }).items.filter((item) => item.userId === ctx.userId);
     const goals = ctx.store.read("goals", goalsFileSchema, { version: 1, items: [] }).items.filter((item) => item.userId === ctx.userId);
+    const todos = ctx.store.read("todos", todosFileSchema, { version: 1, items: [] }).items.filter((item) => item.userId === ctx.userId);
+    const watches = ctx.store.read("watches", watchesFileSchema, { version: 1, items: [] }).items.filter((item) => item.userId === ctx.userId);
+    const resolved = resolveCtx(ctxRaw);
     const running = ctx.store
       .read("jobs", jobsFileSchema, { version: 1, items: [] })
       .items.filter((item) => item.userId === ctx.userId && item.kind === "chat" && item.status === "running")
@@ -530,6 +591,10 @@ export function createHandler(ctx: HandlerContext): (req: AppRequest) => Promise
       ...frame,
       messages,
       goals,
+      todos,
+      watches,
+      context: resolved === null ? null : { title: resolved.title, value: `${resolved.kind}:${resolved.id}` },
+      defaultDays: ctx.rules.watch.defaultDays,
       running: running === undefined ? null : { startedAt: running.startedAt },
       now,
       slowHintSec: ctx.rules.assistant.slowHintSec,
@@ -544,9 +609,12 @@ export function createHandler(ctx: HandlerContext): (req: AppRequest) => Promise
   async function postChat(fields: URLSearchParams): Promise<AppResponse> {
     const text = (fields.get("text") ?? "").trim();
     if (text.length === 0 || textChars(text) > 500) return badForm();
+    const resolved = resolveCtx(fields.get("ctx"));
+    const context = resolved === null ? null : { kind: resolved.kind, id: resolved.id };
+    const back = resolved === null ? "/chat" : `/chat?ctx=${resolved.kind}:${resolved.id}`;
     return submit(
-      { type: "chat_send", payload: { text, context: null }, dedupeKey: "form:" + fields.get("nonce") },
-      "/chat",
+      { type: "chat_send", payload: { text, context }, dedupeKey: "form:" + fields.get("nonce") },
+      back,
       false,
     );
   }
@@ -579,12 +647,23 @@ export function createHandler(ctx: HandlerContext): (req: AppRequest) => Promise
       const csrf = fields.get("csrf");
       if (csrf === null || csrf !== ctx.csrfToken) return forbidden();
       const cardPost = /^\/cards\/([^/]+)\/(confirm|decline)$/.exec(target.pathname);
+      const watchRemove = /^\/watches\/(w_[a-z0-9]{12})\/remove$/.exec(target.pathname);
       const chatPost = target.pathname === "/chat";
-      if (todoPost !== null || undoPost !== null || goalPost !== null || noticePost !== null || clockPost || chatPost || cardPost !== null) {
+      if (todoPost !== null || undoPost !== null || goalPost !== null || noticePost !== null || clockPost || chatPost || cardPost !== null || watchRemove !== null) {
         const nonce = fields.get("nonce");
         if (nonce === null || !FORM_NONCE.test(nonce)) return badForm();
       }
       if (chatPost) return postChat(fields);
+      if (watchRemove !== null) {
+        const watchId = watchRemove[1];
+        if (watchId === undefined) return notFound();
+        const undoId = newId("u");
+        const event = await runEvent({ type: "watch_remove", payload: { watchId, undoId }, dedupeKey: "form:" + fields.get("nonce") });
+        if (event === null || event.type !== "watch_remove") return html(500, renderStatusPage(COPY.notFound, "other"));
+        const ret = safeRet(fields.get("ret"));
+        const active = ctx.undoState?.isActive(undoId, ctx.clock.now()) ?? null;
+        return redirect(303, active === null ? ret : withUndo(ret, undoId));
+      }
       if (cardPost !== null) {
         const id = cardPost[1];
         const action = cardPost[2];
@@ -672,7 +751,7 @@ export function createHandler(ctx: HandlerContext): (req: AppRequest) => Promise
         }),
       );
     }
-    if (route.kind === "chat") return html(200, chatPage(frame));
+    if (route.kind === "chat") return html(200, chatPage(frame, target.query.get("ctx")));
     if (route.kind === "news") {
       const items = readBriefings().map((item) => ({ id: item.id, date: item.date }));
       return html(200, renderNewsListPage({ ...frame, items }));

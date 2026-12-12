@@ -47,11 +47,23 @@ import type { SearchProvider } from "../tools/index.js";
 import type { ClockOffset } from "./clock.js";
 import {
   buildChatInput,
+  commitTodoEdit,
+  confirmEditCard,
   confirmGoalCard,
+  confirmProgressCard,
   confirmTodoCard,
+  confirmWatchCard,
   correctTodoCard,
+  createAutoWatch,
+  gateAutoWatch,
+  linkAutoWatch,
   parseGoalCard,
   parseTodoCard,
+  prepareEditCard,
+  prepareProgressCard,
+  readEditCard,
+  readProgressCard,
+  readWatchCard,
   type ChatBuildData,
   type ChatJobInput,
 } from "./chat.js";
@@ -73,20 +85,17 @@ import {
   TodoTransitionError,
   completeTodo,
   deleteTodo,
-  editTodo,
   moveTodo,
   setTodoDate,
   timeLabel,
   undoDone,
-  type TodoEditFields,
 } from "./todos.js";
 import { createUndoRegistry, type RestoreItem, type UndoRegistry } from "./undo.js";
 
 const ERROR_CHARS = 500;
 const REPORT_ID = /^\d{4}-\d{2}-\d{2}-ai$/;
-const ONCE_FIELDS = new Set(["title", "date", "time", "remind", "goalId"]);
-const REPEAT_FIELDS = new Set(["title", "repeat", "goalId"]);
 const DATE_KINDS = new Set(["time_change", "overdue", "trim"]);
+const AUTO_INFORM = "我会顺便追踪这件事。";
 
 const EMPTY_MEMORY: MemoryFile = {
   version: 1,
@@ -521,16 +530,6 @@ export function createWorker(ctx: WorkerContext): Worker {
     ctx.store.write("memory", memoryFileSchema, { ...memory, items: mergeById(memory.items, item, memoryFactSchema) });
   }
 
-  function fieldsAllowed(todo: Todo, fields: TodoEditFields): boolean {
-    const allow = todo.kind === "once" ? ONCE_FIELDS : REPEAT_FIELDS;
-    return Object.keys(fields).every((key) => allow.has(key));
-  }
-
-  function isActiveGoal(goalId: string): boolean {
-    const file = ctx.store.read("goals", goalsFileSchema, { version: 1, items: [] });
-    return file.items.some((goal) => goal.id === goalId && goal.userId === ctx.userId && goal.status === "active");
-  }
-
   function watchRestore(watches: readonly Watch[]): RestoreItem[] {
     return watches.map((watch) => ({ store: "watches", id: watch.id, before: watch }));
   }
@@ -558,12 +557,8 @@ export function createWorker(ctx: WorkerContext): Worker {
     }
     if (event.type === "todo_edit") {
       const { file, todo } = ownTodo(event.payload.todoId);
-      const fields = event.payload.fields;
-      if (!fieldsAllowed(todo, fields)) throw new TodoTransitionError("不能修改这些字段");
-      if (fields.goalId !== undefined && fields.goalId !== null && !isActiveGoal(fields.goalId)) {
-        throw new TodoTransitionError("只能关联进行中的目标");
-      }
-      ctx.store.write("todos", todosFileSchema, editTodo(file, todo.id, fields, now));
+      const goals = ctx.store.read("goals", goalsFileSchema, { version: 1, items: [] }).items;
+      ctx.store.write("todos", todosFileSchema, commitTodoEdit(file, todo, event.payload.fields, goals, ctx.userId, now));
       succeed(event.id);
       return true;
     }
@@ -886,6 +881,7 @@ export function createWorker(ctx: WorkerContext): Worker {
       messages,
       goals: ctx.store.read("goals", goalsFileSchema, { version: 1, items: [] }).items,
       todos: readTodos().items,
+      watches: ctx.store.read("watches", watchesFileSchema, { version: 1, items: [] }).items,
     };
   }
 
@@ -1003,7 +999,7 @@ export function createWorker(ctx: WorkerContext): Worker {
       userId: ctx.userId,
       role: "user",
       text,
-      context: null,
+      context: event.payload.context,
       card: null,
       jobId,
       createdAt: iso,
@@ -1035,23 +1031,78 @@ export function createWorker(ctx: WorkerContext): Worker {
     const raw = isRecord(payload.result) ? payload.result : {};
     const tokens = tokenCount(raw.tokens);
     const parsed = payload.ok ? chatOutputSchema.safeParse(raw.output) : null;
-    let output = parsed !== null && parsed.success ? parsed.data : null;
-    if (output?.card?.kind === "todo") {
-      const goals = ctx.store.read("goals", goalsFileSchema, { version: 1, items: [] }).items;
-      output = { ...output, card: correctTodoCard(output.card, goals, ctx.userId) };
-    }
+    const output = parsed !== null && parsed.success ? parsed.data : null;
     replaceJob(finishJob(job, output !== null, tokens, iso));
     const messageId = allocate("c", new Set(readMessages().items.map((item) => item.id)));
     if (output === null) {
       appendMessage(lumiMessage(messageId, CHAT_STUCK, job.id, null, iso));
-    } else {
-      const card =
-        output.card === null
-          ? null
-          : { kind: output.card.kind, status: "pending" as const, data: output.card, resultIds: [] as string[] };
-      appendMessage(lumiMessage(messageId, output.reply, job.id, card, iso));
+      succeed(event.id);
+      return;
     }
+    const card = replyCard(output);
+    appendMessage(lumiMessage(messageId, output.reply, job.id, card, iso));
+    const auto = output.autoWatch ?? null;
+    if (auto !== null) applyAutoWatch(auto, job.id, iso, now);
     succeed(event.id);
+  }
+
+  function replyCard(output: ChatOutput): Message["card"] {
+    const card = output.card;
+    if (card === null) return null;
+    const goals = ctx.store.read("goals", goalsFileSchema, { version: 1, items: [] }).items;
+    const todos = readTodos().items;
+    const watches = ctx.store.read("watches", watchesFileSchema, { version: 1, items: [] }).items;
+    if (card.kind === "todo") {
+      return { kind: card.kind, status: "pending", data: correctTodoCard(card, goals, ctx.userId), resultIds: [] };
+    }
+    if (card.kind === "edit") {
+      const prepared = prepareEditCard(card, { userId: ctx.userId, todos, goals, watches });
+      if (prepared === null) return null;
+      return { kind: card.kind, status: "pending", data: prepared, resultIds: [] };
+    }
+    if (card.kind === "progress") {
+      const prepared = prepareProgressCard(card, goals, ctx.userId);
+      if (prepared === null) return null;
+      return { kind: card.kind, status: "pending", data: prepared, resultIds: [] };
+    }
+    return { kind: card.kind, status: "pending", data: card, resultIds: [] };
+  }
+
+  function logAutoBlock(jobId: string, reason: string): void {
+    const line = JSON.stringify({
+      level: "info",
+      run_id: jobId,
+      component: "pa.worker",
+      msg: "自动添加追踪被挡下",
+      reason,
+    });
+    try {
+      ctx.stderr?.(`${line}\n`);
+    } catch {
+      // 日志失败不再抛。
+    }
+  }
+
+  function applyAutoWatch(auto: NonNullable<ChatOutput["autoWatch"]>, jobId: string, iso: string, now: Date): void {
+    const book = chatRules();
+    const watchesFile = ctx.store.read("watches", watchesFileSchema, { version: 1, items: [] });
+    const mine = watchesFile.items.filter((watch) => watch.userId === ctx.userId);
+    const gate = gateAutoWatch(auto, mine, book.watch);
+    if (!gate.ok) {
+      logAutoBlock(jobId, gate.reason);
+      return;
+    }
+    const goals = ctx.store.read("goals", goalsFileSchema, { version: 1, items: [] }).items;
+    const link = linkAutoWatch(auto, readTodos().items, goals, ctx.userId);
+    const created = createAutoWatch(watchesFile, auto, link, ctx.userId, now, ctx.random, book.watch);
+    ctx.store.write("watches", watchesFileSchema, created.watches);
+    const id = allocate("c", new Set(readMessages().items.map((item) => item.id)));
+    appendMessage(lumiMessage(id, AUTO_INFORM, jobId, {
+      kind: "auto_watch",
+      status: "confirmed",
+      data: { query: auto.query, reason: auto.reason },
+      resultIds: [created.watch.id],
+    }, iso));
   }
 
   function pendingCard(messageId: string): Message | null {
@@ -1121,7 +1172,80 @@ export function createWorker(ctx: WorkerContext): Worker {
       succeed(event.id);
       return;
     }
+    if (message.card.kind === "watch") {
+      const card = readWatchCard(message.card.data);
+      if (card === null) {
+        succeed(event.id);
+        return;
+      }
+      const planned = confirmWatchCard(watchesFile, card, ctx.userId, now, ctx.random, book.watch);
+      ctx.store.write("watches", watchesFileSchema, planned.watches);
+      replaceMessage({ ...message, card: { ...message.card, status: "confirmed", resultIds: planned.resultIds } });
+      succeed(event.id);
+      return;
+    }
+    if (message.card.kind === "edit") {
+      const card = readEditCard(message.card.data);
+      if (card === null) {
+        succeed(event.id);
+        return;
+      }
+      const planned = confirmEditCard(readTodos(), goalsFile, watchesFile, card, ctx.userId, now, ctx.random);
+      if (!planned.ok) {
+        succeed(event.id);
+        return;
+      }
+      ctx.store.write("todos", todosFileSchema, planned.todos);
+      ctx.store.write("goals", goalsFileSchema, planned.goals);
+      ctx.store.write("watches", watchesFileSchema, planned.watches);
+      replaceMessage({ ...message, card: { ...message.card, status: "confirmed", resultIds: planned.resultIds } });
+      succeed(event.id);
+      return;
+    }
+    if (message.card.kind === "progress") {
+      const card = readProgressCard(message.card.data);
+      if (card === null) {
+        succeed(event.id);
+        return;
+      }
+      const planned = confirmProgressCard(goalsFile, readTodos(), card, message.id, ctx.userId, now, ctx.random);
+      if (!planned.ok) {
+        succeed(event.id);
+        return;
+      }
+      ctx.store.write("goals", goalsFileSchema, planned.goals);
+      ctx.store.write("todos", todosFileSchema, planned.todos);
+      replaceMessage({ ...message, card: { ...message.card, status: "confirmed", resultIds: planned.resultIds } });
+      succeed(event.id);
+      return;
+    }
     succeed(event.id);
+  }
+
+  function handleWatchRemove(event: Event): boolean {
+    if (event.type !== "watch_remove") return false;
+    const now = ctx.clock.now();
+    const file = ctx.store.read("watches", watchesFileSchema, { version: 1, items: [] });
+    const watch = file.items.find((item) => item.id === event.payload.watchId && item.userId === ctx.userId);
+    if (watch === undefined || watch.status !== "active") {
+      succeed(event.id);
+      return true;
+    }
+    const before = structuredClone(watch);
+    const next = watchSchema.safeParse({
+      ...watch,
+      status: "ended",
+      endReason: "removed",
+      endedAt: now.toISOString(),
+    });
+    if (!next.success) throw new Error("追踪未通过校验");
+    ctx.store.write("watches", watchesFileSchema, {
+      version: file.version,
+      items: file.items.map((item) => (item.id === next.data.id ? next.data : item)),
+    });
+    remember(event.payload.undoId, `已移除「${watch.query}」`, [{ store: "watches", id: watch.id, before }], now);
+    succeed(event.id);
+    return true;
   }
 
   function handleCardDecline(event: Event): void {
@@ -1162,6 +1286,7 @@ export function createWorker(ctx: WorkerContext): Worker {
     if (handleTodo(event)) return;
     if (handleGoal(event)) return;
     if (handleReminder(event)) return;
+    if (handleWatchRemove(event)) return;
     if (event.type === "generate_briefing") {
       if (jobState.running) {
         succeed(event.id);

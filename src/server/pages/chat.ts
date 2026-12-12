@@ -1,7 +1,8 @@
 import { localDate } from "../../pa/clock.js";
+import { defaultUntil } from "../../pa/chat.js";
 import { timeLabel } from "../../pa/todos.js";
 import { escapeHtml } from "../../page/render.js";
-import type { Goal, Message, Todo } from "../../schemas/index.js";
+import type { Goal, Message, Todo, Watch } from "../../schemas/index.js";
 import { clock, COPY } from "../copy.js";
 import { postForm } from "./parts.js";
 import { renderPage, type PageInput } from "./layout.js";
@@ -11,6 +12,10 @@ export interface ChatPageInput {
   toast?: string;
   messages: readonly Message[];
   goals: readonly Goal[];
+  todos: readonly Todo[];
+  watches: readonly Watch[];
+  context: { title: string; value: string } | null;
+  defaultDays: number;
   running: { startedAt: string } | null;
   now: Date;
   slowHintSec: number;
@@ -88,7 +93,7 @@ function viewLink(href: string): string {
   return `<a href="${escapeHtml(href)}">${escapeHtml(COPY.chatView)}</a>`;
 }
 
-function cardActions(messageId: string, csrf: string, primary: string): string {
+function cardActions(messageId: string, csrf: string, primary: string, secondary: string): string {
   const confirm = postForm({
     action: `/cards/${messageId}/confirm`,
     csrf,
@@ -99,7 +104,7 @@ function cardActions(messageId: string, csrf: string, primary: string): string {
     action: `/cards/${messageId}/decline`,
     csrf,
     fields: {},
-    buttons: [{ label: COPY.chatSkip, role: "secondary" }],
+    buttons: [{ label: secondary, role: "secondary" }],
   });
   return confirm + decline;
 }
@@ -122,7 +127,7 @@ function goalCard(message: Message, data: Record<string, unknown>, csrf: string)
     }
   }
   if (watch !== null && watch.length > 0) parts.push(`<p>${escapeHtml(COPY.chatWillWatch)}${escapeHtml(watch)}</p>`);
-  if (card.status === "pending") parts.push(cardActions(message.id, csrf, COPY.chatConfirm));
+  if (card.status === "pending") parts.push(cardActions(message.id, csrf, COPY.chatConfirm, COPY.chatSkip));
   if (card.status === "confirmed") {
     const id = card.resultIds[0];
     const link = typeof id === "string" && id.length > 0 ? viewLink(`/goals/${id}`) : "";
@@ -153,7 +158,7 @@ function todoCard(
     parts.push(`<p>${escapeHtml(COPY.chatGiveLumi)}</p>`);
     parts.push(`<p>${escapeHtml(COPY.chatWatch)}${escapeHtml(watch)}</p>`);
   }
-  if (card.status === "pending") parts.push(cardActions(message.id, csrf, COPY.chatAddTodo));
+  if (card.status === "pending") parts.push(cardActions(message.id, csrf, COPY.chatAddTodo, COPY.chatSkip));
   if (card.status === "confirmed") {
     const id = card.resultIds[0];
     const link = typeof id === "string" && id.length > 0 ? viewLink(`/todos/${id}`) : "";
@@ -163,11 +168,145 @@ function todoCard(
   return parts.join("");
 }
 
-function renderCard(message: Message, goals: readonly Goal[], now: Date, csrf: string): string {
+function shown(value: string | null, goals: readonly Goal[]): string {
+  if (value === null || value.length === 0) return COPY.chatEmpty;
+  const goal = goals.find((item) => item.id === value);
+  if (goal !== undefined) return goal.title;
+  if (value === "same_day_0800") return COPY.todoRemindSameDay;
+  if (value === "hour_before") return COPY.todoRemindHour;
+  if (value === "prev_day_2000") return COPY.todoRemindPrevDay;
+  if (value === "none") return COPY.todoRemindNone;
+  return value;
+}
+
+function fieldLabel(key: string): string {
+  if (key === "title") return COPY.todoFieldTitle;
+  if (key === "date") return COPY.todoFieldDate;
+  if (key === "time") return COPY.chatFieldTime;
+  if (key === "remind") return COPY.todoFieldRemind;
+  if (key === "goalId") return COPY.chatFieldGoal;
+  if (key === "deadline") return COPY.chatDeadline;
+  if (key === "query") return COPY.chatFieldQuery;
+  if (key === "until") return COPY.chatUntil;
+  return key;
+}
+
+function objectTitle(data: Record<string, unknown>, goals: readonly Goal[], todos: readonly Todo[], watches: readonly Watch[]): string {
+  const target = textOf(data, "target");
+  const id = textOf(data, "id") ?? "";
+  if (target === "todo") return todos.find((item) => item.id === id)?.title ?? id;
+  if (target === "goal") return goals.find((item) => item.id === id)?.title ?? id;
+  if (target === "watch") return watches.find((item) => item.id === id)?.query ?? id;
+  return id;
+}
+
+function editRows(data: Record<string, unknown>, goals: readonly Goal[]): string[] {
+  const changes = isRecord(data.changes) ? data.changes : {};
+  const from = isRecord(data.from) ? data.from : {};
+  const rows: string[] = [];
+  for (const key of Object.keys(changes)) {
+    const before = shown(nullableText(from, key), goals);
+    const afterValue = changes[key];
+    const after = shown(afterValue === null || typeof afterValue === "string" ? afterValue : null, goals);
+    rows.push(`<p>${escapeHtml(COPY.chatChanged(fieldLabel(key), before, after))}</p>`);
+  }
+  return rows;
+}
+
+function watchCard(message: Message, data: Record<string, unknown>, now: Date, defaultDays: number, csrf: string): string {
+  const card = message.card;
+  if (card === null || card.kind !== "watch") return "";
+  const query = textOf(data, "query") ?? "";
+  const until = nullableText(data, "until") ?? defaultUntil(now, defaultDays);
+  const parts = [line(COPY.chatTrack, query), line(COPY.chatUntil, until)];
+  if (card.status === "pending") parts.push(cardActions(message.id, csrf, COPY.chatStartWatch, COPY.chatSkip));
+  if (card.status === "confirmed") parts.push(`<p>${escapeHtml(COPY.chatWatchStarted)} ${viewLink("/watches")}</p>`);
+  if (card.status === "declined") parts.push(`<p>${escapeHtml(COPY.chatWatchSkipped)}</p>`);
+  return parts.join("");
+}
+
+function editCard(
+  message: Message,
+  data: Record<string, unknown>,
+  goals: readonly Goal[],
+  todos: readonly Todo[],
+  watches: readonly Watch[],
+  csrf: string,
+): string {
+  const card = message.card;
+  if (card === null || card.kind !== "edit") return "";
+  const target = textOf(data, "target");
+  const id = textOf(data, "id") ?? "";
+  const href = target === "goal" ? `/goals/${id}` : target === "todo" ? `/todos/${id}` : "/watches";
+  const parts = [line(COPY.chatEdit, objectTitle(data, goals, todos, watches)), ...editRows(data, goals)];
+  if (card.status === "pending") parts.push(cardActions(message.id, csrf, COPY.chatConfirm, COPY.chatKeep));
+  if (card.status === "confirmed") parts.push(`<p>${escapeHtml(COPY.chatEdited)} ${viewLink(href)}</p>`);
+  if (card.status === "declined") parts.push(`<p>${escapeHtml(COPY.chatKeep)}</p>`);
+  return parts.join("");
+}
+
+function progressCard(message: Message, data: Record<string, unknown>, now: Date, csrf: string): string {
+  const card = message.card;
+  if (card === null || card.kind !== "progress") return "";
+  const added = isRecord(data.contextAdd) ? data.contextAdd : {};
+  const label = textOf(added, "label") ?? "";
+  const text = textOf(added, "text") ?? "";
+  const goalId = textOf(data, "goalId") ?? "";
+  const parts = [`<p>${escapeHtml(COPY.chatProgress)}</p>`, `<p>${escapeHtml(label)}：${escapeHtml(text)}</p>`];
+  const items = Array.isArray(data.youDo) ? data.youDo : [];
+  if (items.length > 0) {
+    parts.push(`<p>${escapeHtml(COPY.chatYouDo)}</p>`);
+    for (const item of items) {
+      if (!isRecord(item)) continue;
+      const title = textOf(item, "title") ?? "";
+      const when = whenLabel(nullableText(item, "date"), nullableText(item, "time"), now);
+      parts.push(`<p>${escapeHtml(when === null ? title : `${title} ${when}`)}</p>`);
+    }
+  }
+  if (card.status === "pending") parts.push(cardActions(message.id, csrf, COPY.chatNote, COPY.chatSkip));
+  if (card.status === "confirmed") parts.push(`<p>${escapeHtml(COPY.chatNoted)} ${viewLink(`/goals/${goalId}`)}</p>`);
+  if (card.status === "declined") parts.push(`<p>${escapeHtml(COPY.chatNotSaved)}</p>`);
+  return parts.join("");
+}
+
+function autoWatchCard(message: Message, data: Record<string, unknown>, watches: readonly Watch[], csrf: string): string {
+  const card = message.card;
+  if (card === null || card.kind !== "auto_watch") return "";
+  const query = textOf(data, "query") ?? "";
+  const reason = textOf(data, "reason") ?? "";
+  const watchId = card.resultIds[0];
+  const watch = typeof watchId === "string" ? watches.find((item) => item.id === watchId) : undefined;
+  const parts = [line(COPY.chatAutoTitle, query), line(COPY.chatReason, reason)];
+  if (watch !== undefined && watch.status === "active") {
+    parts.push(postForm({
+      action: `/watches/${watch.id}/remove`,
+      csrf,
+      fields: { ret: "/chat" },
+      buttons: [{ label: COPY.chatRemove, role: "secondary" }],
+    }));
+  } else {
+    parts.push(`<p>${escapeHtml(COPY.chatRemoved)}</p>`);
+  }
+  return parts.join("");
+}
+
+function renderCard(
+  message: Message,
+  goals: readonly Goal[],
+  todos: readonly Todo[],
+  watches: readonly Watch[],
+  now: Date,
+  defaultDays: number,
+  csrf: string,
+): string {
   const card = message.card;
   if (card === null || !isRecord(card.data)) return "";
   if (card.kind === "goal") return goalCard(message, card.data, csrf);
   if (card.kind === "todo") return todoCard(message, card.data, goals, now, csrf);
+  if (card.kind === "watch") return watchCard(message, card.data, now, defaultDays, csrf);
+  if (card.kind === "edit") return editCard(message, card.data, goals, todos, watches, csrf);
+  if (card.kind === "progress") return progressCard(message, card.data, now, csrf);
+  if (card.kind === "auto_watch") return autoWatchCard(message, card.data, watches, csrf);
   return "";
 }
 
@@ -179,11 +318,11 @@ function thinking(running: { startedAt: string }, now: Date, slowHintSec: number
   return `<p class="msg-lumi">${escapeHtml(text)}</p>`;
 }
 
-function sendForm(csrf: string): string {
+function sendForm(csrf: string, ctx: string | null): string {
   return postForm({
     action: "/chat",
     csrf,
-    fields: {},
+    fields: ctx === null ? {} : { ctx },
     buttons: [{ label: COPY.chatSend, role: "primary" }],
     body: '<textarea name="text" rows="3" maxlength="500" required></textarea>',
   });
@@ -194,15 +333,19 @@ export function renderChatPage(input: ChatPageInput): string {
   const blocks = [
     `<p><a href="/">${escapeHtml(COPY.backBoard)}</a></p>`,
     `<h1>${escapeHtml(COPY.chatTitle)}</h1>`,
-    `<p>${escapeHtml(COPY.chatHello)}</p>`,
   ];
+  if (input.context !== null) {
+    blocks.push(`<p>${escapeHtml(COPY.chatAbout(input.context.title))} <a href="/chat">${escapeHtml(COPY.chatClose)}</a></p>`);
+  }
+  blocks.push(`<p>${escapeHtml(COPY.chatHello)}</p>`);
   if (visible.length === 0) blocks.push(`<p class="msg-lumi">${escapeHtml(COPY.chatOpening)}</p>`);
   for (const message of visible) {
     const kind = message.role === "user" ? "msg-user" : "msg-lumi";
-    blocks.push(`<article class="${kind}"><p>${escapeHtml(message.text)}</p>${renderCard(message, input.goals, input.now, input.csrf)}</article>`);
+    const card = renderCard(message, input.goals, input.todos, input.watches, input.now, input.defaultDays, input.csrf);
+    blocks.push(`<article class="${kind}"><p>${escapeHtml(message.text)}</p>${card}</article>`);
   }
   if (input.running !== null) blocks.push(thinking(input.running, input.now, input.slowHintSec));
-  else blocks.push(sendForm(input.csrf));
+  else blocks.push(sendForm(input.csrf, input.context?.value ?? null));
   return renderPage({
     title: COPY.chatTitle,
     nav: "hidden",

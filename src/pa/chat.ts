@@ -1,10 +1,19 @@
 import {
   draftGoalSchema,
   draftTodoSchema,
+  draftWatchSchema,
+  editConfirmSchema,
+  progressConfirmSchema,
+  type AutoWatch,
   type DraftGoal,
   type DraftTodo,
+  type DraftWatch,
+  type EditConfirm,
+  type ProgressConfirm,
+  type Remind,
 } from "../schemas/chat.js";
 import {
+  goalSchema,
   watchSchema,
   type Goal,
   type GoalsFile,
@@ -15,14 +24,19 @@ import {
   type WatchesFile,
 } from "../schemas/index.js";
 import { localDate } from "./clock.js";
-import { createGoal } from "./goals.js";
+import { GoalTransitionError, createGoal, editGoal } from "./goals.js";
 import { newId } from "./ids.js";
 import type { Rules } from "./rules.js";
-import { createTodo } from "./todos.js";
+import { TodoTransitionError, createTodo, editTodo, type TodoEditFields } from "./todos.js";
 
 const WEEK = ["日", "一", "二", "三", "四", "五", "六"] as const;
 const CLOCK = /^([01]\d|2[0-3]):([0-5]\d)$/;
 const DAY = /^(\d{4})-(\d{2})-(\d{2})$/;
+
+export interface ChatEntry {
+  label: string;
+  text: string;
+}
 
 export interface ChatBuildData {
   userId: string;
@@ -31,6 +45,7 @@ export interface ChatBuildData {
   messages: Message[];
   goals: Goal[];
   todos: Todo[];
+  watches?: Watch[];
 }
 
 export interface ChatJobInput {
@@ -43,6 +58,7 @@ export interface ChatJobInput {
   history: { role: "user" | "lumi"; text: string }[];
   goals: { id: string; title: string; deadline: string | null; context: { label: string; text: string }[] }[];
   todos: { id: string; title: string; date: string | null; time: string | null; goalId: string | null }[];
+  entry: ChatEntry | null;
 }
 
 function weekdayName(now: Date): string {
@@ -140,7 +156,56 @@ export function buildChatInput(
     history,
     goals,
     todos,
+    entry: buildEntry(data, newMessage.context),
   };
+}
+
+function owned<T extends { id: string; userId: string }>(items: readonly T[], userId: string, id: string): T | null {
+  return items.find((item) => item.id === id && item.userId === userId) ?? null;
+}
+
+function buildEntry(data: ChatBuildData, context: Message["context"]): ChatEntry | null {
+  if (context === null) return null;
+  if (context.kind === "todo") {
+    const todo = owned(data.todos, data.userId, context.id);
+    if (todo === null) return null;
+    const when = [todo.date, todo.time].filter((part) => part !== null).join(" ");
+    const goal = todo.goalId === null ? null : owned(data.goals, data.userId, todo.goalId);
+    const goalTitle = goal === null ? "无" : goal.title;
+    const whenText = when.length === 0 ? "" : `${when}，`;
+    return { label: "待办", text: `编号 ${todo.id}「${todo.title}」${whenText}所属目标「${goalTitle}」` };
+  }
+  if (context.kind === "goal") {
+    const goal = owned(data.goals, data.userId, context.id);
+    if (goal === null) return null;
+    const due = goal.deadline === null ? "不设期限" : goal.deadline;
+    return { label: "目标", text: `编号 ${goal.id}「${goal.title}」期限 ${due}` };
+  }
+  if (context.kind === "watch") {
+    const watch = owned(data.watches ?? [], data.userId, context.id);
+    if (watch === null) return null;
+    const todo = watch.todoId === null ? null : owned(data.todos, data.userId, watch.todoId);
+    const goal = watch.goalId === null ? null : owned(data.goals, data.userId, watch.goalId);
+    const related = todo?.title ?? goal?.title ?? "无";
+    return { label: "追踪", text: `编号 ${watch.id}「${watch.query}」${related}` };
+  }
+  return null;
+}
+
+export function correctSchedule(
+  date: string | null,
+  time: string | null,
+  remind: Remind,
+): { date: string | null; time: string | null; remind: Remind } {
+  let nextTime = time;
+  let nextRemind = remind;
+  if (date === null) {
+    nextTime = null;
+    nextRemind = "none";
+  } else if (nextTime === null && nextRemind === "hour_before") {
+    nextRemind = "same_day_0800";
+  }
+  return { date, time: nextTime, remind: nextRemind };
 }
 
 export function correctTodoCard(card: DraftTodo, goals: readonly Goal[], userId: string): DraftTodo {
@@ -149,14 +214,8 @@ export function correctTodoCard(card: DraftTodo, goals: readonly Goal[], userId:
   );
   let goalId = card.goalId;
   if (goalId !== null && !active.has(goalId)) goalId = null;
-  let time = card.time;
-  let remind = card.remind;
-  if (card.date === null) {
-    time = null;
-    remind = "none";
-  }
-  if (time === null && remind === "hour_before") remind = "same_day_0800";
-  return { ...card, goalId, time, remind };
+  const schedule = correctSchedule(card.date, card.time, card.remind);
+  return { ...card, goalId, time: schedule.time, remind: schedule.remind };
 }
 
 export function parseGoalCard(data: unknown): DraftGoal | null {
@@ -203,9 +262,10 @@ function shifted(random: () => number, attempt: number): () => number {
 function buildWatch(input: {
   userId: string;
   query: string;
-  source: "with_goal" | "with_todo";
+  source: Watch["source"];
   todoId: string | null;
   goalId: string | null;
+  reason: string | null;
   until: string | null;
   nextCheckAt: string;
   now: Date;
@@ -228,7 +288,7 @@ function buildWatch(input: {
     source: input.source,
     todoId: input.todoId,
     goalId: input.goalId,
-    reason: null,
+    reason: input.reason,
     until: input.until,
     nextCheckAt: input.nextCheckAt,
     status: "active",
@@ -274,6 +334,7 @@ export function confirmGoalCard(
     source: "with_goal",
     todoId: null,
     goalId: created.goal.id,
+    reason: null,
     until: null,
     nextCheckAt: nextWatchCheck(now, checkAt),
     now,
@@ -326,6 +387,7 @@ export function confirmTodoCard(
     source: "with_todo",
     todoId: created.todo.id,
     goalId: null,
+    reason: null,
     until: corrected.date ?? plusDays(localDate(now), watchRules.defaultDays),
     nextCheckAt: nextWatchCheck(now, watchRules.checkAt),
     now,
@@ -339,4 +401,354 @@ export function confirmTodoCard(
     resultIds,
     card: corrected,
   };
+}
+
+const ONCE_EDIT = new Set(["title", "date", "time", "remind", "goalId"]);
+const REPEAT_EVENT_EDIT = new Set(["title", "repeat", "goalId"]);
+const REPEAT_CARD_EDIT = new Set(["title", "goalId"]);
+const GOAL_EDIT = new Set(["title", "deadline"]);
+const WATCH_EDIT = new Set(["query", "until"]);
+
+export function commitTodoEdit(
+  file: TodosFile,
+  todo: Todo,
+  fields: TodoEditFields,
+  goals: readonly Goal[],
+  userId: string,
+  now: Date,
+  allow?: ReadonlySet<string>,
+): TodosFile {
+  const list = allow ?? (todo.kind === "once" ? ONCE_EDIT : REPEAT_EVENT_EDIT);
+  if (!Object.keys(fields).every((key) => list.has(key))) {
+    throw new TodoTransitionError("不能修改这些字段");
+  }
+  if (fields.goalId !== undefined && fields.goalId !== null) {
+    const active = goals.some((goal) => goal.id === fields.goalId && goal.userId === userId && goal.status === "active");
+    if (!active) throw new TodoTransitionError("只能关联进行中的目标");
+  }
+  return editTodo(file, todo.id, fields, now);
+}
+
+function codePoints(text: string): number {
+  return Array.from(text).length;
+}
+
+function fieldValue(record: object, key: string): string | null {
+  if (!Object.prototype.hasOwnProperty.call(record, key)) return null;
+  const value = (record as Record<string, unknown>)[key];
+  if (typeof value === "string") return value;
+  return null;
+}
+
+function withFrom(
+  card: EditConfirm,
+  target: object,
+): EditConfirm & { from: Record<string, string | null> } {
+  const from: Record<string, string | null> = {};
+  for (const key of Object.keys(card.changes)) from[key] = fieldValue(target, key);
+  return { ...card, from };
+}
+
+export function prepareEditCard(
+  card: EditConfirm,
+  data: { userId: string; todos: readonly Todo[]; goals: readonly Goal[]; watches: readonly Watch[] },
+): (EditConfirm & { from: Record<string, string | null> }) | null {
+  if (card.target === "todo") {
+    const todo = owned(data.todos, data.userId, card.id);
+    if (todo === null || todo.status !== "open") return null;
+    return withFrom(card, todo);
+  }
+  if (card.target === "goal") {
+    const goal = owned(data.goals, data.userId, card.id);
+    if (goal === null || goal.status !== "active") return null;
+    return withFrom(card, goal);
+  }
+  const watch = owned(data.watches, data.userId, card.id);
+  if (watch === null || watch.status !== "active") return null;
+  return withFrom(card, watch);
+}
+
+export function prepareProgressCard(
+  card: ProgressConfirm,
+  goals: readonly Goal[],
+  userId: string,
+): ProgressConfirm | null {
+  const goal = owned(goals, userId, card.goalId);
+  if (goal === null || goal.status !== "active") return null;
+  return {
+    ...card,
+    youDo: card.youDo.map((item) => {
+      const schedule = correctSchedule(item.date, item.time, item.remind);
+      return { ...item, date: schedule.date, time: schedule.time, remind: schedule.remind };
+    }),
+  };
+}
+
+export type AutoWatchBlock = "auto_max" | "blocked_category" | "duplicate_query";
+
+export function gateAutoWatch(
+  auto: AutoWatch,
+  watches: readonly Watch[],
+  rules: { autoMax: number; blockedCategories: readonly string[] },
+): { ok: true } | { ok: false; reason: AutoWatchBlock } {
+  const active = watches.filter((watch) => watch.status === "active");
+  const autoCount = active.filter((watch) => watch.source === "auto").length;
+  if (autoCount >= rules.autoMax) return { ok: false, reason: "auto_max" };
+  if (rules.blockedCategories.includes(auto.category)) return { ok: false, reason: "blocked_category" };
+  const query = auto.query.trim().toLowerCase();
+  const duplicate = active.some((watch) => watch.query.trim().toLowerCase() === query);
+  if (duplicate) return { ok: false, reason: "duplicate_query" };
+  return { ok: true };
+}
+
+export function linkAutoWatch(
+  auto: Pick<AutoWatch, "todoId" | "goalId">,
+  todos: readonly Todo[],
+  goals: readonly Goal[],
+  userId: string,
+): { todoId: string | null; goalId: string | null } {
+  const todo = auto.todoId === null ? null : owned(todos, userId, auto.todoId);
+  const goal = auto.goalId === null ? null : owned(goals, userId, auto.goalId);
+  const todoId = todo !== null && todo.status === "open" ? todo.id : null;
+  const goalId = goal !== null && goal.status === "active" ? goal.id : null;
+  if (todoId !== null && goalId !== null) return { todoId, goalId: null };
+  return { todoId, goalId };
+}
+
+export function defaultUntil(now: Date, defaultDays: number): string {
+  return plusDays(localDate(now), defaultDays);
+}
+
+function freshId(prefix: "w" | "k", taken: ReadonlySet<string>, random: () => number): string {
+  for (let attempt = 0; attempt < 8; attempt += 1) {
+    const id = newId(prefix, shifted(random, attempt));
+    if (!taken.has(id)) return id;
+  }
+  throw new Error(prefix === "w" ? "无法分配追踪编号" : "无法分配情况编号");
+}
+
+export function confirmWatchCard(
+  watches: WatchesFile,
+  card: DraftWatch,
+  userId: string,
+  now: Date,
+  random: () => number,
+  watchRules: { checkAt: string; defaultDays: number },
+): { watches: WatchesFile; resultIds: string[] } {
+  const watch = buildWatch({
+    userId,
+    query: card.query,
+    source: "explicit",
+    todoId: null,
+    goalId: null,
+    reason: null,
+    until: card.until ?? defaultUntil(now, watchRules.defaultDays),
+    nextCheckAt: nextWatchCheck(now, watchRules.checkAt),
+    now,
+    random,
+    taken: watches.items.map((item) => item.id),
+  });
+  return { watches: { version: watches.version, items: [...watches.items, watch] }, resultIds: [watch.id] };
+}
+
+export function createAutoWatch(
+  watches: WatchesFile,
+  auto: AutoWatch,
+  link: { todoId: string | null; goalId: string | null },
+  userId: string,
+  now: Date,
+  random: () => number,
+  watchRules: { checkAt: string; defaultDays: number },
+): { watches: WatchesFile; watch: Watch } {
+  const watch = buildWatch({
+    userId,
+    query: auto.query,
+    source: "auto",
+    todoId: link.todoId,
+    goalId: link.goalId,
+    reason: auto.reason,
+    until: defaultUntil(now, watchRules.defaultDays),
+    nextCheckAt: nextWatchCheck(now, watchRules.checkAt),
+    now,
+    random,
+    taken: watches.items.map((item) => item.id),
+  });
+  return { watches: { version: watches.version, items: [...watches.items, watch] }, watch };
+}
+
+function allowedChanges(changes: EditConfirm["changes"], allow: ReadonlySet<string>): boolean {
+  const keys = Object.keys(changes);
+  return keys.length > 0 && keys.every((key) => allow.has(key));
+}
+
+export function confirmEditCard(
+  todos: TodosFile,
+  goals: GoalsFile,
+  watches: WatchesFile,
+  card: EditConfirm,
+  userId: string,
+  now: Date,
+  random: () => number,
+): { ok: true; todos: TodosFile; goals: GoalsFile; watches: WatchesFile; resultIds: string[] } | { ok: false } {
+  if (card.target === "todo") {
+    const todo = owned(todos.items, userId, card.id);
+    if (todo === null || todo.status !== "open") return { ok: false };
+    const allow = todo.kind === "once" ? ONCE_EDIT : REPEAT_CARD_EDIT;
+    if (!allowedChanges(card.changes, allow)) return { ok: false };
+    const fields: TodoEditFields = {};
+    if (card.changes.title !== undefined) fields.title = card.changes.title;
+    if (card.changes.date !== undefined) fields.date = card.changes.date;
+    if (card.changes.time !== undefined) fields.time = card.changes.time;
+    if (card.changes.remind !== undefined) fields.remind = card.changes.remind;
+    if (card.changes.goalId !== undefined) fields.goalId = card.changes.goalId;
+    try {
+      return {
+        ok: true,
+        todos: commitTodoEdit(todos, todo, fields, goals.items, userId, now, allow),
+        goals,
+        watches,
+        resultIds: [todo.id],
+      };
+    } catch (error) {
+      if (error instanceof TodoTransitionError) return { ok: false };
+      throw error;
+    }
+  }
+  if (card.target === "goal") {
+    const goal = owned(goals.items, userId, card.id);
+    if (goal === null || goal.status !== "active") return { ok: false };
+    if (!allowedChanges(card.changes, GOAL_EDIT)) return { ok: false };
+    if (card.changes.title !== undefined && (codePoints(card.changes.title) > 40 || codePoints(card.changes.title) < 1)) {
+      return { ok: false };
+    }
+    const fields: { title?: string; deadline?: string | null } = {};
+    if (card.changes.title !== undefined) fields.title = card.changes.title;
+    if (card.changes.deadline !== undefined) fields.deadline = card.changes.deadline;
+    try {
+      return {
+        ok: true,
+        todos,
+        goals: editGoal(goals, goal.id, fields, now, random),
+        watches,
+        resultIds: [goal.id],
+      };
+    } catch (error) {
+      if (error instanceof GoalTransitionError) return { ok: false };
+      throw error;
+    }
+  }
+  const watch = owned(watches.items, userId, card.id);
+  if (watch === null || watch.status !== "active") return { ok: false };
+  if (!allowedChanges(card.changes, WATCH_EDIT)) return { ok: false };
+  const next: Watch = {
+    ...watch,
+    query: card.changes.query ?? watch.query,
+    until: card.changes.until === undefined ? watch.until : card.changes.until,
+  };
+  const parsed = watchSchema.safeParse(next);
+  if (!parsed.success) return { ok: false };
+  return {
+    ok: true,
+    todos,
+    goals,
+    watches: {
+      version: watches.version,
+      items: watches.items.map((item) => (item.id === parsed.data.id ? parsed.data : item)),
+    },
+    resultIds: [watch.id],
+  };
+}
+
+export function confirmProgressCard(
+  goals: GoalsFile,
+  todos: TodosFile,
+  card: ProgressConfirm,
+  messageId: string,
+  userId: string,
+  now: Date,
+  random: () => number,
+): { ok: true; goals: GoalsFile; todos: TodosFile; resultIds: string[] } | { ok: false } {
+  const goal = owned(goals.items, userId, card.goalId);
+  if (goal === null || goal.status !== "active") return { ok: false };
+  const taken = new Set<string>();
+  for (const item of goals.items) {
+    taken.add(item.id);
+    for (const entry of item.context) taken.add(entry.id);
+  }
+  let entryId: string;
+  try {
+    entryId = freshId("k", taken, random);
+  } catch {
+    return { ok: false };
+  }
+  const context = goal.context.length >= 20 ? goal.context.slice(goal.context.length - 19) : [...goal.context];
+  context.push({
+    id: entryId,
+    label: card.contextAdd.label,
+    text: card.contextAdd.text,
+    sourceMessageId: messageId,
+    updatedAt: now.toISOString(),
+  });
+  const nextGoal: Goal = { ...goal, context };
+  const parsedGoal = goalSchema.safeParse(nextGoal);
+  if (!parsedGoal.success) return { ok: false };
+  let file = todos;
+  const resultIds: string[] = [];
+  try {
+    for (const item of card.youDo) {
+      const schedule = correctSchedule(item.date, item.time, item.remind);
+      const created = createTodo(
+        file,
+        {
+          userId,
+          title: item.title,
+          kind: "once",
+          date: schedule.date,
+          time: schedule.time,
+          remind: schedule.remind,
+          repeat: null,
+          goalId: goal.id,
+          sourceMessageId: messageId,
+        },
+        now,
+        random,
+      );
+      file = created.file;
+      resultIds.push(created.todo.id);
+    }
+  } catch (error) {
+    if (error instanceof TodoTransitionError) return { ok: false };
+    throw error;
+  }
+  return {
+    ok: true,
+    goals: {
+      version: goals.version,
+      items: goals.items.map((item) => (item.id === parsedGoal.data.id ? parsedGoal.data : item)),
+    },
+    todos: file,
+    resultIds,
+  };
+}
+
+export function readEditCard(data: unknown): EditConfirm | null {
+  if (typeof data !== "object" || data === null) return null;
+  const record = data as Record<string, unknown>;
+  const parsed = editConfirmSchema.safeParse({
+    kind: record.kind,
+    target: record.target,
+    id: record.id,
+    changes: record.changes,
+  });
+  return parsed.success ? parsed.data : null;
+}
+
+export function readProgressCard(data: unknown): ProgressConfirm | null {
+  const parsed = progressConfirmSchema.safeParse(data);
+  return parsed.success ? parsed.data : null;
+}
+
+export function readWatchCard(data: unknown): DraftWatch | null {
+  const parsed = draftWatchSchema.safeParse(data);
+  return parsed.success ? parsed.data : null;
 }

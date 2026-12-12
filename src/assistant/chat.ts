@@ -42,7 +42,14 @@ function taskText(input: ChatJobInput): string {
           })
           .join("\n");
   const memory =
-    input.memory.length === 0 ? "无" : input.memory.map((row) => `L${row.line} - ${row.text}`).join("\n");
+    input.memory.length === 0
+      ? "无"
+      : input.memory
+          .map((row) => {
+            const body = row.text.startsWith("- ") ? row.text.slice(2) : row.text;
+            return `L${row.line} - ${body}`;
+          })
+          .join("\n");
   const todos =
     input.todos.length === 0
       ? "无"

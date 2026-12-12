@@ -58,9 +58,34 @@ describe("assistant chat memory", () => {
     const loaded = loadMemoryMd(md, 100);
     const first = loaded.memory[0];
     expect(first).toBeDefined();
-    expect(user).toContain(`L${first!.line} - ${first!.text}`);
+    const body = first!.text.startsWith("- ") ? first!.text.slice(2) : first!.text;
+    expect(user).toContain(`L${first!.line} - ${body}`);
     expect(user).toContain(loaded.aboutYou);
     expect(user).not.toContain(MEMORY_MD_TOKEN);
+
+    const aboutLines = ["# 关于你"];
+    for (let lineNo = 2; lineNo <= 25; lineNo += 1) {
+      aboutLines.push(lineNo === 25 ? "ABOUT-LINE25-P19-AC13" : `关于你第${lineNo}行`);
+    }
+    aboutLines.push("", "# Lumi 记下的", "");
+    const aboutLoaded = loadMemoryMd(aboutLines.join("\n"), 20);
+    const aboutModel = new FakeModelClient([textResponse(JSON.stringify(validTodoOutput()))]);
+    await runChat(
+      buildChatInput(
+        chatBuildData({
+          aboutYou: aboutLoaded.aboutYou,
+          memory: [],
+          messages: [makeMessage({ text: "你好" })],
+        }),
+        makeMessage({ id: MSG_USER, text: "你好" }),
+        "j_test00000001",
+        parseRules('{"memory":{"loadLines":20}}').rules,
+        NOW,
+      ),
+      baseCallDeps({ model: aboutModel, now: () => NOW }),
+    );
+    const aboutUser = aboutModel.requests[0]?.messages[0]?.content ?? "";
+    expect(aboutUser).not.toContain("ABOUT-LINE25-P19-AC13");
   });
 
   it("AC-14: 默认 loadLines 为 100;规则改为 20 时只加载前 20 行", () => {

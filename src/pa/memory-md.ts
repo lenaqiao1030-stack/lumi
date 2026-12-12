@@ -95,10 +95,11 @@ function bareContent(line: string): string {
 export function loadForModel(text: string, loadLines: number): LoadedMemory {
   const { lines } = splitFile(text);
   const limit = Number.isInteger(loadLines) && loadLines > 0 ? loadLines : 0;
-  const shown = lines.slice(0, limit).map((line, index) => ({ line: index + 1, text: line }));
+  const shownLines = lines.slice(0, limit);
+  const shown = shownLines.map((line, index) => ({ line: index + 1, text: line }));
   const indexes = memoryIndexes(lines);
   return {
-    aboutYou: aboutYouOf(lines),
+    aboutYou: aboutYouOf(shownLines),
     lines: shown,
     memory: shown.filter((row) => indexes.has(row.line - 1)),
   };

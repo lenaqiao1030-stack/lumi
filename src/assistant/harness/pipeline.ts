@@ -5,6 +5,7 @@ import { runWriter, type FailReason } from "./call.js";
 import { verifySources } from "./sources.js";
 import {
   addUsage,
+  cleanDetail,
   emitTrace,
   emptyUsage,
   type Usage,
@@ -69,6 +70,7 @@ export async function runResearchPipeline<T>(
       task: input.task,
       ok: false,
       reason: "model_error",
+      detail: cleanDetail(detail),
       durationMs: Math.max(0, clockMs(deps.now) - started),
       usage,
       pagesRead: 0,
@@ -103,6 +105,7 @@ async function runPipeline<T>(
       task: input.task,
       ok: result.ok,
       reason: result.ok ? null : result.reason,
+      detail: result.ok ? null : cleanDetail(result.detail),
       durationMs: Math.max(0, clockMs(deps.now) - started),
       usage: result.usage,
       pagesRead,

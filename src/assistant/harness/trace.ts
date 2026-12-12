@@ -31,6 +31,7 @@ export type TraceBody =
       task: string;
       ok: boolean;
       reason: string | null;
+      detail: string | null;
       durationMs: number;
       usage: Usage;
       pagesRead: number;
@@ -55,6 +56,14 @@ export function clipChars(text: string, max: number): string {
   const chars = Array.from(text);
   if (chars.length <= max) return text;
   return chars.slice(0, max).join("");
+}
+
+const DETAIL_CHARS = 500;
+
+export function cleanDetail(text: string): string {
+  const flat = text.replace(/[\r\n]/g, " ").trim();
+  const clipped = clipChars(flat, DETAIL_CHARS);
+  return clipped.length === 0 ? "无详情" : clipped;
 }
 
 export function emitTrace(sink: TraceSink, now: () => Date, record: TraceBody): void {

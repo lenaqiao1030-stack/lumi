@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { buildContext } from "../assistant/harness/context.js";
 import { runResearchPipeline, type Stage } from "../assistant/harness/pipeline.js";
-import { createJsonlTraceSink } from "../assistant/harness/trace.js";
+import { cleanDetail, createJsonlTraceSink } from "../assistant/harness/trace.js";
 import type { ModelClient } from "../agent/index.js";
 import { localDate } from "../pa/clock.js";
 import { parseRules, type Rules } from "../pa/rules.js";
@@ -111,6 +111,7 @@ export async function runProbe(input: {
   const traceLine = `trace:runs/${runId}.jsonl`;
   if (!result.ok) {
     writeOut(deps, secrets, FAILURE_TEXT[result.reason]);
+    writeOut(deps, secrets, `原因:${cleanDetail(result.detail)}`);
     writeOut(deps, secrets, traceLine);
     return 1;
   }

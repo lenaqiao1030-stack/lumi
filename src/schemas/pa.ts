@@ -554,6 +554,7 @@ export const eventSchema = z.discriminatedUnion("type", [
     z.discriminatedUnion("action", [
       z.strictObject({ action: z.literal("set_about"), text: textOf(0, 300) }),
       z.strictObject({ action: z.literal("delete_fact"), factId: memoryFactIdSchema }),
+      z.strictObject({ action: z.literal("set_markdown"), text: textOf(0, 65536) }),
     ]),
   ),
   eventOf(

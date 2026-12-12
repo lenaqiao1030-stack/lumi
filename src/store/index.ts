@@ -37,9 +37,13 @@ export interface FsLike {
   mkdirSync: (path: string, options: { recursive: true }) => void;
 }
 
+export type TextName = "memory_md";
+
 export interface Store {
   read<T>(name: StoreName, schema: ZodType<T>, empty: T): T;
   write<T>(name: StoreName, schema: ZodType<T>, value: T): void;
+  readText?(name: TextName, empty: string): string;
+  writeText?(name: TextName, text: string): void;
 }
 
 const nodeFs: FsLike = {
@@ -87,7 +91,7 @@ function parseStored<T>(fileName: string, text: string, schema: ZodType<T>): T {
   return parsed.data;
 }
 
-function readText(fs: FsLike, path: string): string | undefined {
+function readUtf8(fs: FsLike, path: string): string | undefined {
   try {
     return fs.readFileSync(path, "utf8");
   } catch (error) {
@@ -96,11 +100,19 @@ function readText(fs: FsLike, path: string): string | undefined {
   }
 }
 
+const TEXT_FILES: Record<TextName, string> = {
+  memory_md: "memory.md",
+};
+
+function textPath(dataDir: string, name: TextName): string {
+  return join(dataDir, TEXT_FILES[name]);
+}
+
 export function createFileStore(dataDir: string, fs: FsLike = nodeFs): Store {
   return {
     read<T>(name: StoreName, schema: ZodType<T>, empty: T): T {
       const fileName = `${name}.json`;
-      const text = readText(fs, join(dataDir, fileName));
+      const text = readUtf8(fs, join(dataDir, fileName));
       if (text === undefined) return empty;
       return parseStored(fileName, text, schema);
     },
@@ -112,11 +124,22 @@ export function createFileStore(dataDir: string, fs: FsLike = nodeFs): Store {
       fs.writeFileSync(`${target}.tmp`, serialize(parsed));
       fs.renameSync(`${target}.tmp`, target);
     },
+    readText(name, empty) {
+      const text = readUtf8(fs, textPath(dataDir, name));
+      return text === undefined ? empty : text;
+    },
+    writeText(name, text) {
+      const target = textPath(dataDir, name);
+      fs.mkdirSync(dataDir, { recursive: true });
+      fs.writeFileSync(`${target}.tmp`, text);
+      fs.renameSync(`${target}.tmp`, target);
+    },
   };
 }
 
 export function createMemoryStore(): Store {
   const files = new Map<StoreName, string>();
+  const texts = new Map<TextName, string>();
   return {
     read<T>(name: StoreName, schema: ZodType<T>, empty: T): T {
       const text = files.get(name);
@@ -126,6 +149,12 @@ export function createMemoryStore(): Store {
     write<T>(name: StoreName, schema: ZodType<T>, value: T): void {
       const parsed = schema.parse(value);
       files.set(name, serialize(parsed));
+    },
+    readText(name, empty) {
+      return texts.get(name) ?? empty;
+    },
+    writeText(name, text) {
+      texts.set(name, text);
     },
   };
 }

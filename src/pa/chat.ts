@@ -41,7 +41,7 @@ export interface ChatEntry {
 export interface ChatBuildData {
   userId: string;
   aboutYou: string;
-  memory: { text: string; updatedAt: string }[];
+  memory: { text: string; updatedAt?: string; line?: number }[];
   messages: Message[];
   goals: Goal[];
   todos: Todo[];
@@ -54,9 +54,9 @@ export interface ChatJobInput {
   weekday: string;
   text: string;
   aboutYou: string;
-  memory: { text: string; updatedAt: string }[];
+  memory: { line: number; text: string }[];
   history: { role: "user" | "lumi"; text: string }[];
-  goals: { id: string; title: string; deadline: string | null; context: { label: string; text: string }[] }[];
+  goals: { id: string; title: string; deadline: string | null; context: { id: string; label: string; text: string }[] }[];
   todos: { id: string; title: string; date: string | null; time: string | null; goalId: string | null }[];
   entry: ChatEntry | null;
 }
@@ -133,7 +133,7 @@ export function buildChatInput(
       id: goal.id,
       title: goal.title,
       deadline: goal.deadline,
-      context: goal.context.map((item) => ({ label: item.label, text: item.text })),
+      context: goal.context.map((item) => ({ id: item.id, label: item.label, text: item.text })),
     }));
   const todos = data.todos
     .filter((todo) => todo.userId === data.userId && todo.status === "open")
@@ -152,7 +152,10 @@ export function buildChatInput(
     weekday: weekdayName(now),
     text: newMessage.text,
     aboutYou: data.aboutYou,
-    memory: data.memory.map((item) => ({ text: item.text, updatedAt: item.updatedAt })),
+    memory: data.memory.flatMap((item) => {
+      if (typeof item.line !== "number" || !Number.isInteger(item.line)) return [];
+      return [{ line: item.line, text: item.text }];
+    }),
     history,
     goals,
     todos,

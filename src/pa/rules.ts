@@ -18,7 +18,7 @@ export interface Rules {
   brief: { daysBefore: number };
   list: { weekday: number; at: string };
   briefing: { maxTodos: number };
-  memory: { maxFacts: number };
+  memory: { maxFacts: number; loadLines: number };
   undo: { seconds: number };
   material: { retryMinutes: number };
   cost: { dailyTokenCap: number | null };
@@ -44,7 +44,7 @@ export const DEFAULT_RULES: Rules = {
   brief: { daysBefore: 2 },
   list: { weekday: 1, at: "09:00" },
   briefing: { maxTodos: 20 },
-  memory: { maxFacts: 100 },
+  memory: { maxFacts: 100, loadLines: 100 },
   undo: { seconds: 5 },
   material: { retryMinutes: 60 },
   cost: { dailyTokenCap: null },
@@ -105,6 +105,7 @@ const LEAVES: readonly Leaf[] = [
   { path: "list.at", valid: isClock },
   { path: "briefing.maxTodos", valid: isPosInt },
   { path: "memory.maxFacts", valid: isPosInt },
+  { path: "memory.loadLines", valid: isPosInt },
   { path: "undo.seconds", valid: isPosInt },
   { path: "material.retryMinutes", valid: isPosInt },
   { path: "cost.dailyTokenCap", valid: isTokenCap },

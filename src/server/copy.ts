@@ -60,6 +60,16 @@ export const COPY = {
   memoryHint: "Lumi 从对话里记下的你的习惯和偏好，每条都经你确认。删掉就彻底忘掉。",
   memoryEmpty: "还没有记下什么。",
   memoryMeta: (label: string) => label + " 更新 · 来自对话",
+  memoryFileHint: (lines: number) =>
+    "每次对话 Lumi 会读这份文件的前 " +
+    String(lines) +
+    " 行。新记下的在「Lumi 记下的」最上面，想删哪条直接删掉。",
+  memorySave: "保存",
+  memorySaved: "记下了",
+  memoryReplaced: "改了一条记忆",
+  memoryForgotten: "已忘掉",
+  memoryNotFound: "没找到对应的记忆。文件里没加载到的内容，可以在「关于 Lumi」里自己删。",
+  memoryUntouched: "待办和资料没有动。",
   principlesTitle: "工作原则",
   principle1: "待办只由你添加；改日期、删除都要你确认",
   principle2: (count: number) => "没有新消息不打扰你；待确认的事每天最多 " + String(count) + " 件",

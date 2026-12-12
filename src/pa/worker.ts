@@ -69,6 +69,14 @@ import {
 } from "./chat.js";
 import { localDate } from "./clock.js";
 import { newBriefingId, newId } from "./ids.js";
+import {
+  EMPTY_MEMORY_MD,
+  deleteLines,
+  insertMemory,
+  loadForModel,
+  memoryBody,
+  replaceLine,
+} from "./memory-md.js";
 import { finishJob, newChatJob, staleJobs } from "./jobs.js";
 import { enqueue, markDone, markFailed, type EnqueueInput } from "./inbox.js";
 import { repeatToday } from "./repeat.js";
@@ -139,6 +147,7 @@ export interface WorkerRules {
   undo: { seconds: number };
   assistant?: Rules["assistant"];
   watch?: Rules["watch"];
+  memory?: Rules["memory"];
 }
 
 type ChatRun =
@@ -146,6 +155,7 @@ type ChatRun =
   | { ok: false; error: string; tokens: number };
 
 const CHAT_STUCK = "这句我没想明白，卡住了。";
+const MEMORY_NOT_FOUND = "没找到对应的记忆。文件里没加载到的内容，可以在「关于 Lumi」里自己删。";
 
 export interface ClockDrive {
   realNow: () => Date;
@@ -526,6 +536,11 @@ export function createWorker(ctx: WorkerContext): Worker {
       ctx.store.write("goals", goalsFileSchema, { version: 1, items: mergeById(file.items, item, goalSchema) });
       return;
     }
+    if (item.store === "memory_md") {
+      const before = typeof item.before === "string" ? item.before : EMPTY_MEMORY_MD;
+      writeMemoryText(before);
+      return;
+    }
     const memory = ctx.store.read("memory", memoryFileSchema, EMPTY_MEMORY);
     ctx.store.write("memory", memoryFileSchema, { ...memory, items: mergeById(memory.items, item, memoryFactSchema) });
   }
@@ -851,7 +866,21 @@ export function createWorker(ctx: WorkerContext): Worker {
       undo: { ...DEFAULT_RULES.undo, ...rules.undo },
       assistant: rules.assistant ?? DEFAULT_RULES.assistant,
       watch: rules.watch ?? DEFAULT_RULES.watch,
+      memory: { ...DEFAULT_RULES.memory, ...(rules.memory ?? {}) },
     };
+  }
+
+  function readMemoryText(): string {
+    return ctx.store.readText?.("memory_md", EMPTY_MEMORY_MD) ?? EMPTY_MEMORY_MD;
+  }
+
+  function writeMemoryText(text: string): void {
+    if (ctx.store.writeText === undefined) throw new Error("文本存储不可用");
+    ctx.store.writeText("memory_md", text);
+  }
+
+  function normalizeNewlines(text: string): string {
+    return text.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
   }
 
   function readMessages(): MessagesFile {
@@ -871,13 +900,11 @@ export function createWorker(ctx: WorkerContext): Worker {
   }
 
   function chatBuild(messages: Message[]): ChatBuildData {
-    const memory = ctx.store.read("memory", memoryFileSchema, EMPTY_MEMORY);
+    const loaded = loadForModel(readMemoryText(), chatRules().memory.loadLines);
     return {
       userId: ctx.userId,
-      aboutYou: memory.aboutYou.text,
-      memory: memory.items
-        .filter((item) => item.userId === ctx.userId)
-        .map((item) => ({ text: item.text, updatedAt: item.updatedAt })),
+      aboutYou: loaded.aboutYou,
+      memory: loaded.memory.map((row) => ({ line: row.line, text: row.text })),
       messages,
       goals: ctx.store.read("goals", goalsFileSchema, { version: 1, items: [] }).items,
       todos: readTodos().items,
@@ -1018,6 +1045,88 @@ export function createWorker(ctx: WorkerContext): Worker {
     watchChat(jobId, pending);
   }
 
+  function applyMemory(
+    memory: { text: string; replaceLine: number | null },
+    jobId: string,
+    iso: string,
+    now: Date,
+  ): void {
+    const body = memoryBody(memory.text);
+    if (body.length === 0) return;
+    const before = readMemoryText();
+    const loaded = loadForModel(before, chatRules().memory.loadLines);
+    const replaceNo = memory.replaceLine;
+    const canReplace = replaceNo !== null && loaded.memory.some((row) => row.line === replaceNo);
+    const next = canReplace && replaceNo !== null
+      ? replaceLine(before, replaceNo, memory.text, now)
+      : insertMemory(before, memory.text, now);
+    if (next === before) return;
+    writeMemoryText(next);
+    const undoId = newId("u", ctx.random);
+    remember(undoId, "已记下", [{ store: "memory_md", id: "memory_md", before }], now);
+    const prefix = canReplace ? "改了一条记忆" : "记下了";
+    const noteId = allocate("c", new Set(readMessages().items.map((item) => item.id)));
+    appendMessage(lumiMessage(noteId, `${prefix}:${body}`, jobId, {
+      kind: "memory_saved",
+      status: "confirmed",
+      data: { undoId },
+      resultIds: [],
+    }, iso));
+  }
+
+  function applyForget(
+    request: { lines: readonly number[]; contextIds: readonly string[] },
+    messageId: string,
+    jobId: string,
+    iso: string,
+    now: Date,
+  ): void {
+    const before = readMemoryText();
+    const loaded = loadForModel(before, chatRules().memory.loadLines);
+    const loadedLines = new Set(loaded.memory.map((row) => row.line));
+    const lineNos = request.lines.filter((line) => loadedLines.has(line));
+    const goalsFile = ctx.store.read("goals", goalsFileSchema, { version: 1, items: [] });
+    const wanted = new Set(request.contextIds);
+    const hits: { text: string }[] = [];
+    const beforeGoals = new Map<string, Goal>();
+    for (const goal of goalsFile.items) {
+      if (goal.userId !== ctx.userId || goal.status !== "active") continue;
+      for (const entry of goal.context) {
+        if (!wanted.has(entry.id)) continue;
+        if (!beforeGoals.has(goal.id)) beforeGoals.set(goal.id, structuredClone(goal));
+        hits.push({ text: entry.text });
+      }
+    }
+    const deleted = deleteLines(before, lineNos);
+    const total = deleted.removed.length + hits.length;
+    if (total === 0) {
+      appendMessage(lumiMessage(messageId, MEMORY_NOT_FOUND, jobId, null, iso));
+      return;
+    }
+    if (deleted.text !== before) writeMemoryText(deleted.text);
+    if (beforeGoals.size > 0) {
+      const items = goalsFile.items.map((goal) => {
+        if (!beforeGoals.has(goal.id)) return goal;
+        return { ...goal, context: goal.context.filter((entry) => !wanted.has(entry.id)) };
+      });
+      ctx.store.write("goals", goalsFileSchema, { version: goalsFile.version, items });
+    }
+    const undoId = newId("u", ctx.random);
+    const restore: RestoreItem[] = [
+      { store: "memory_md", id: "memory_md", before },
+      ...[...beforeGoals.entries()].map(([id, goal]) => ({ store: "goals" as const, id, before: goal })),
+    ];
+    remember(undoId, "已忘掉", restore, now);
+    const pieces = [...deleted.removed, ...hits.map((hit) => hit.text)];
+    const reply = clip(`已忘掉 ${total} 条:${pieces.join(";")}`, 500);
+    appendMessage(lumiMessage(messageId, reply, jobId, {
+      kind: "forgotten",
+      status: "confirmed",
+      data: { undoId },
+      resultIds: [],
+    }, iso));
+  }
+
   function handleChatDone(event: Event): void {
     if (event.type !== "job_done" || event.payload.job !== "chat") return;
     const payload = event.payload;
@@ -1039,9 +1148,21 @@ export function createWorker(ctx: WorkerContext): Worker {
       succeed(event.id);
       return;
     }
+    const auto = output.autoWatch ?? null;
+    if (output.intent === "forget") {
+      applyForget(output.forget ?? { lines: [], contextIds: [] }, messageId, job.id, iso, now);
+      if (auto !== null) applyAutoWatch(auto, job.id, iso, now);
+      succeed(event.id);
+      return;
+    }
     const card = replyCard(output);
     appendMessage(lumiMessage(messageId, output.reply, job.id, card, iso));
-    const auto = output.autoWatch ?? null;
+    const source = readMessages().items.find((item) => item.id === job.messageId);
+    const kind = source?.context?.kind;
+    const memory = output.memory ?? null;
+    if (memory !== null && kind !== "news" && kind !== "material") {
+      applyMemory(memory, job.id, iso, now);
+    }
     if (auto !== null) applyAutoWatch(auto, job.id, iso, now);
     succeed(event.id);
   }
@@ -1323,6 +1444,11 @@ export function createWorker(ctx: WorkerContext): Worker {
     }
     if (event.type === "job_done" && event.payload.job === "chat") {
       handleChatDone(event);
+      return;
+    }
+    if (event.type === "memory_edit" && event.payload.action === "set_markdown") {
+      writeMemoryText(normalizeNewlines(event.payload.text));
+      succeed(event.id);
       return;
     }
     fail(event.id, `暂不支持的事件类型:${event.type}`);

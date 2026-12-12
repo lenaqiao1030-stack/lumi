@@ -1,6 +1,6 @@
 import type { Message, ModelClient, ModelResponse } from "../../agent/index.js";
 import type { Rules } from "../../pa/rules.js";
-import type { ZodError, ZodType } from "zod";
+import { z, type ZodError, type ZodType } from "zod";
 import type { BuiltContext } from "./context.js";
 import { clipChars, emitTrace, emptyUsage, type TraceSink, type Usage } from "./trace.js";
 
@@ -21,6 +21,23 @@ export interface CallDeps {
 const OUTPUT_LIMIT = 4000;
 const ISSUE_LIMIT = 20;
 const ISSUE_CHARS = 200;
+const FORMAT_PREFIX =
+  "输出格式:只输出一个 JSON 对象，不要输出 JSON 以外的文字。这个对象必须符合下面的 JSON Schema,字段名必须完全一致:\n";
+const SCHEMA_REMINDER = "字段名和类型以系统提示里的 JSON Schema 为准。";
+
+export function formatInstruction(schema: ZodType): string | null {
+  try {
+    const jsonSchema = z.toJSONSchema(schema, { io: "output" });
+    return `${FORMAT_PREFIX}${JSON.stringify(jsonSchema)}`;
+  } catch {
+    return null;
+  }
+}
+
+function systemWithFormat(system: string, instruction: string | null): string {
+  if (instruction === null) return system;
+  return `${system}\n\n${instruction}`;
+}
 
 function describeError(error: unknown): string {
   if (error instanceof Error && error.message.length > 0) return error.message;
@@ -66,8 +83,10 @@ function boundIssues(lines: readonly string[]): string[] {
   return lines.slice(0, ISSUE_LIMIT).map((line) => clipChars(line, ISSUE_CHARS));
 }
 
-function repairMessage(issues: readonly string[]): string {
-  return `上一次输出有以下问题,请整份重写,只输出 JSON:\n${issues.join("\n")}`;
+function repairMessage(issues: readonly string[], instruction: string | null): string {
+  const message = `上一次输出有以下问题,请整份重写,只输出 JSON:\n${issues.join("\n")}`;
+  if (instruction === null) return message;
+  return `${message}\n${SCHEMA_REMINDER}`;
 }
 
 function swallow(work: Promise<unknown>): void {
@@ -133,6 +152,8 @@ async function runCall<T>(
   if (deps.signal !== undefined) signals.push(deps.signal);
   const signal = AbortSignal.any(signals);
   const messages: Message[] = [{ role: "user", content: ctx.user }];
+  const instruction = formatInstruction(schema);
+  const system = systemWithFormat(ctx.system, instruction);
 
   const fail = (reason: FailReason, detail: string): CallResult<T> => ({
     ok: false,
@@ -160,7 +181,7 @@ async function runCall<T>(
       try {
         response = await take(
           deps.model.complete({
-            system: ctx.system,
+            system,
             messages,
             tools: [],
             signal,
@@ -226,7 +247,7 @@ async function runCall<T>(
         return fail("invalid_output", "token 已用完");
       }
       messages.push({ role: "assistant", content: response.text, toolCalls: [] });
-      messages.push({ role: "user", content: repairMessage(bounded) });
+      messages.push({ role: "user", content: repairMessage(bounded, instruction) });
     }
     return fail("invalid_output", "输出不合格");
   } catch (error) {

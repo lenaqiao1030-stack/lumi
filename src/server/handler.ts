@@ -221,8 +221,8 @@ export function createHandler(ctx: HandlerContext): (req: AppRequest) => Promise
     return html(405, renderStatusPage(COPY.methodNotAllowed, "other"), { allow });
   }
 
-  function frameFor(pathname: string, query: URLSearchParams): { dialog?: string; toast?: string } {
-    const frame: { dialog?: string; toast?: string } = {};
+  function frameFor(pathname: string, query: URLSearchParams): { dialog?: string; toast?: string; top?: string } {
+    const frame: { dialog?: string; toast?: string; top?: string } = {};
     const rawDialog = query.get("dialog");
     if (rawDialog !== null && TEST_DIALOG.test(rawDialog)) {
       frame.dialog = dialog({
@@ -253,7 +253,7 @@ export function createHandler(ctx: HandlerContext): (req: AppRequest) => Promise
     const goalId = askGoalId(query.get("ask"));
     if (goalId !== null) {
       const bar = renderAskBar({ goalId, csrf: ctx.csrfToken, skipHref: without(pathname, query, "ask") });
-      frame.toast = (frame.toast ?? "") + bar;
+      frame.top = bar;
     }
     return frame;
   }
@@ -406,6 +406,7 @@ export function createHandler(ctx: HandlerContext): (req: AppRequest) => Promise
       goals: renderGoalBlock(loadGoals(ctx.store, ctx.userId, now)),
       dialog: todoDialog ?? goals ?? frame.dialog,
       toast: frame.toast,
+      top: frame.top,
     }));
   }
 
@@ -434,6 +435,7 @@ export function createHandler(ctx: HandlerContext): (req: AppRequest) => Promise
       csrf: ctx.csrfToken,
       dialog: picked,
       toast: frame.toast,
+      top: frame.top,
     }));
   }
 
@@ -449,6 +451,7 @@ export function createHandler(ctx: HandlerContext): (req: AppRequest) => Promise
       csrf: ctx.csrfToken,
       dialog: custom ?? frame.dialog,
       toast: frame.toast,
+      top: frame.top,
     }));
   }
 
@@ -569,7 +572,7 @@ export function createHandler(ctx: HandlerContext): (req: AppRequest) => Promise
     }, ret, false);
   }
 
-  function chatPage(frame: { dialog?: string; toast?: string }, ctxRaw: string | null) {
+  function chatPage(frame: { dialog?: string; toast?: string; top?: string }, ctxRaw: string | null) {
     const now = ctx.clock.now();
     const messages = ctx.store.read("messages", messagesFileSchema, { version: 1, items: [] }).items.filter((item) => item.userId === ctx.userId);
     const goals = ctx.store.read("goals", goalsFileSchema, { version: 1, items: [] }).items.filter((item) => item.userId === ctx.userId);

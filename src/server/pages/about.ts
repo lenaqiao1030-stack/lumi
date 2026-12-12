@@ -4,7 +4,7 @@ import { renderPage, type PageInput } from "./layout.js";
 import { hint, postForm } from "./parts.js";
 
 export function renderAboutPage(
-  input: Pick<PageInput, "dialog" | "toast"> & {
+  input: Pick<PageInput, "dialog" | "toast" | "top"> & {
     text: string;
     loadLines: number;
     dailyMax: number;
@@ -43,5 +43,6 @@ export function renderAboutPage(
     bubble: true,
     dialog: input.dialog,
     toast: input.toast,
+    top: input.top,
   });
 }

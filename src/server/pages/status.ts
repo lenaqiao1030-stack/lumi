@@ -4,7 +4,7 @@ import { renderPage, type Nav, type PageInput } from "./layout.js";
 export function renderStatusPage(
   message: string,
   nav: Nav,
-  frame: Pick<PageInput, "dialog" | "toast"> = {},
+  frame: Pick<PageInput, "dialog" | "toast" | "top"> = {},
 ): string {
   return renderPage({
     title: message,
@@ -13,5 +13,6 @@ export function renderStatusPage(
     bubble: true,
     dialog: frame.dialog,
     toast: frame.toast,
+    top: frame.top,
   });
 }

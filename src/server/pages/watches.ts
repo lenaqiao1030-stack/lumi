@@ -3,7 +3,7 @@ import { COPY } from "../copy.js";
 import { renderPage, type PageInput } from "./layout.js";
 import { hint } from "./parts.js";
 
-export function renderWatchesPage(frame: Pick<PageInput, "dialog" | "toast">): string {
+export function renderWatchesPage(frame: Pick<PageInput, "dialog" | "toast" | "top">): string {
   const body = [
     `<h1>${escapeHtml(COPY.watchesTitle)}</h1>`,
     hint(COPY.watchesHint),
@@ -16,5 +16,6 @@ export function renderWatchesPage(frame: Pick<PageInput, "dialog" | "toast">): s
     bubble: true,
     dialog: frame.dialog,
     toast: frame.toast,
+    top: frame.top,
   });
 }

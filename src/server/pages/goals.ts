@@ -172,6 +172,7 @@ export function renderGoalDetailPage(input: {
   csrf: string;
   dialog?: string;
   toast?: string;
+  top?: string;
 }): string {
   const shown = input.shown;
   const body = [
@@ -190,6 +191,7 @@ export function renderGoalDetailPage(input: {
     bubble: { kind: "goal", ctx: `goal:${shown.goal.id}` },
     dialog: input.dialog,
     toast: input.toast,
+    top: input.top,
   });
 }
 

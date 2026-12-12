@@ -5,7 +5,7 @@ import { COPY } from "../copy.js";
 import { renderPage, type Bubble, type PageInput } from "./layout.js";
 import { postForm } from "./parts.js";
 
-type Frame = Pick<PageInput, "dialog" | "toast">;
+type Frame = Pick<PageInput, "dialog" | "toast" | "top">;
 
 export interface ReminderView {
   id: string;
@@ -90,5 +90,6 @@ export function renderBoardPage(input: Frame & { newsBody: string; todos?: strin
     bubble: input.bubble ?? true,
     dialog: input.dialog,
     toast: input.toast,
+    top: input.top,
   });
 }

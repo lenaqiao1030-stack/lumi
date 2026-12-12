@@ -34,7 +34,7 @@ export const DEFAULT_RULES: Rules = {
     blockedCategories: ["health", "money", "relationship"],
   },
   researcher: { maxTurns: 4, maxToolCalls: 8, maxDurationSec: 180, maxTokens: 200000 },
-  assistant: { timeoutSec: 30, historyMessages: 20, slowHintSec: 10 },
+  assistant: { timeoutSec: 60, historyMessages: 20, slowHintSec: 10 },
   writer: { timeoutSec: 180, maxTokens: 100000 },
   model: { repairRetries: 1 },
   decide: { dailyMax: 10, urgentHours: 48 },

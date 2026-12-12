@@ -4,7 +4,10 @@ import { renderReportSection } from "../page/render.js";
 import {
   briefingsFileSchema,
   eventsFileSchema,
+  goalsFileSchema,
+  jobsFileSchema,
   memoryFileSchema,
+  messagesFileSchema,
   noticesFileSchema,
   type Briefing,
   type MemoryFile,
@@ -515,6 +518,47 @@ export function createHandler(ctx: HandlerContext): (req: AppRequest) => Promise
     }, ret, false);
   }
 
+  function chatPage(frame: { dialog?: string; toast?: string }) {
+    const now = ctx.clock.now();
+    const messages = ctx.store.read("messages", messagesFileSchema, { version: 1, items: [] }).items.filter((item) => item.userId === ctx.userId);
+    const goals = ctx.store.read("goals", goalsFileSchema, { version: 1, items: [] }).items.filter((item) => item.userId === ctx.userId);
+    const running = ctx.store
+      .read("jobs", jobsFileSchema, { version: 1, items: [] })
+      .items.filter((item) => item.userId === ctx.userId && item.kind === "chat" && item.status === "running")
+      .sort((left, right) => (left.startedAt < right.startedAt ? 1 : left.startedAt > right.startedAt ? -1 : 0))[0];
+    return renderChatPage({
+      ...frame,
+      messages,
+      goals,
+      running: running === undefined ? null : { startedAt: running.startedAt },
+      now,
+      slowHintSec: ctx.rules.assistant.slowHintSec,
+      csrf: ctx.csrfToken,
+    });
+  }
+
+  function textChars(text: string): number {
+    return Array.from(text).length;
+  }
+
+  async function postChat(fields: URLSearchParams): Promise<AppResponse> {
+    const text = (fields.get("text") ?? "").trim();
+    if (text.length === 0 || textChars(text) > 500) return badForm();
+    return submit(
+      { type: "chat_send", payload: { text, context: null }, dedupeKey: "form:" + fields.get("nonce") },
+      "/chat",
+      false,
+    );
+  }
+
+  async function postCard(messageId: string, action: "confirm" | "decline", fields: URLSearchParams): Promise<AppResponse> {
+    const key = "form:" + (fields.get("nonce") ?? "");
+    if (action === "confirm") {
+      return submit({ type: "card_confirm", payload: { messageId, edits: null }, dedupeKey: key }, "/chat", false);
+    }
+    return submit({ type: "card_decline", payload: { messageId }, dedupeKey: key }, "/chat", false);
+  }
+
   return async (req) => {
     const method = req.method.toUpperCase();
     if (!allowedHost(header(req.headers, "host"), ctx.port)) return forbidden();
@@ -534,9 +578,19 @@ export function createHandler(ctx: HandlerContext): (req: AppRequest) => Promise
       const fields = new URLSearchParams(req.body);
       const csrf = fields.get("csrf");
       if (csrf === null || csrf !== ctx.csrfToken) return forbidden();
-      if (todoPost !== null || undoPost !== null || goalPost !== null || noticePost !== null || clockPost) {
+      const cardPost = /^\/cards\/([^/]+)\/(confirm|decline)$/.exec(target.pathname);
+      const chatPost = target.pathname === "/chat";
+      if (todoPost !== null || undoPost !== null || goalPost !== null || noticePost !== null || clockPost || chatPost || cardPost !== null) {
         const nonce = fields.get("nonce");
         if (nonce === null || !FORM_NONCE.test(nonce)) return badForm();
+      }
+      if (chatPost) return postChat(fields);
+      if (cardPost !== null) {
+        const id = cardPost[1];
+        const action = cardPost[2];
+        if (id === undefined || (action !== "confirm" && action !== "decline")) return notFound();
+        if (!/^c_[a-z0-9]{12}$/.test(id)) return notFound();
+        return postCard(id, action, fields);
       }
       if (todoPost !== null) {
         const id = todoPost[1];
@@ -618,7 +672,7 @@ export function createHandler(ctx: HandlerContext): (req: AppRequest) => Promise
         }),
       );
     }
-    if (route.kind === "chat") return html(200, renderChatPage(frame));
+    if (route.kind === "chat") return html(200, chatPage(frame));
     if (route.kind === "news") {
       const items = readBriefings().map((item) => ({ id: item.id, date: item.date }));
       return html(200, renderNewsListPage({ ...frame, items }));

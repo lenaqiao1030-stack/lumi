@@ -10,6 +10,7 @@ export {
   type Source,
 } from "./report.js";
 export { validateReport, type ValidateContext, type ValidationResult } from "./validate.js";
+export { chatOutputSchema, type ChatOutput, type DraftGoal, type DraftTodo } from "./chat.js";
 export {
   briefingSchema,
   briefingsFileSchema,

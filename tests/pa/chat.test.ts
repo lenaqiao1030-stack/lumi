@@ -70,9 +70,9 @@ describe("buildChatInput", () => {
     expect(input.history[0]?.text).toContain("用户4");
     expect(input.history[input.history.length - 1]?.text).toContain("回复5");
     const joined = input.history.map((row) => row.text).join("\n");
-    expect(joined).toMatch(/\(卡片:目标「目标甲」待确认\)/);
     expect(joined).toMatch(/\(卡片:目标「目标乙」已确认\)/);
     expect(joined).toMatch(/\(卡片:目标「目标丙」已暂不\)/);
+    expect(joined).not.toContain("目标甲");
     expect(joined).not.toContain("这句话是新的");
   });
 });

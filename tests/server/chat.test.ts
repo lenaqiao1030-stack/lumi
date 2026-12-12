@@ -107,7 +107,8 @@ describe("server chat", () => {
         expect(page.body).toContain("已加入待办");
         expect(page.body).toContain('href="/todos/t_p05todo00001"');
         expect(page.body).toContain("查看 ›");
-        expect(page.body).not.toContain("加入待办");
+        expect(page.body).not.toContain("/cards/c_todoconfirm1/confirm");
+        expect(page.body).not.toContain("/cards/c_todoconfirm1/decline");
       } else {
         expect(page.body).toContain("没有加入");
       }
@@ -193,7 +194,7 @@ describe("server chat", () => {
   });
 
   it("AC-26: copy.ts 新增对话文案符合标点与禁用词约束", () => {
-    const source = readFileSync(join(process.cwd(), "src/server/copy.js"), "utf8");
+    const source = readFileSync(join(process.cwd(), "src/server/copy.ts"), "utf8");
     const stripped = source.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
     const literals = [...stripped.matchAll(/"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'/g)].map((match) =>
       match[0].slice(1, -1),

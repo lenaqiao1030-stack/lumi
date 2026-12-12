@@ -317,6 +317,9 @@ describe("pa worker chat", () => {
         ...boot.store.read("messages", messagesFileSchema, { version: 1, items: [] }).items,
         declined,
       ],
+      goals: boot.store.read("goals", goalsFileSchema, { version: 1, items: [] }).items,
+      todos: boot.store.read("todos", todosFileSchema, { version: 1, items: [] }).items,
+      watches: boot.store.read("watches", watchesFileSchema, { version: 1, items: [] }).items,
     });
     enqueueEvent(
       boot.store,
@@ -327,6 +330,9 @@ describe("pa worker chat", () => {
     const userMsg = makeMessage({ id: "c_useronly0001", role: "user" });
     seedStore(boot.store, {
       messages: [...boot.store.read("messages", messagesFileSchema, { version: 1, items: [] }).items, userMsg],
+      goals: boot.store.read("goals", goalsFileSchema, { version: 1, items: [] }).items,
+      todos: boot.store.read("todos", todosFileSchema, { version: 1, items: [] }).items,
+      watches: boot.store.read("watches", watchesFileSchema, { version: 1, items: [] }).items,
     });
     enqueueEvent(
       boot.store,

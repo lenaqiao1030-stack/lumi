@@ -268,16 +268,16 @@ describe("pa worker", () => {
       const current = memory.read("events", eventsFileSchema, emptyEvents());
       const follow = enqueue(
         current,
-        { userId: USER, type: "chat_send", payload: { text: "继续", context: null } },
+        { userId: USER, type: "job_progress", payload: { jobId: "j_aaaaaaaaaaaa", stage: "search", pagesRead: 0 } },
         NOW,
         () => 0.4,
       );
       memory.write("events", eventsFileSchema, follow.file);
       expect(await worker.runOnce()).toBe(true);
       const after = memory.read("events", eventsFileSchema, emptyEvents());
-      const continued = after.items.find((item) => item.type === "chat_send");
+      const continued = after.items.find((item) => item.type === "job_progress");
       expect(continued?.status).toBe("failed");
-      expect(continued?.error).toContain("暂不支持的事件类型:chat_send");
+      expect(continued?.error).toContain("暂不支持的事件类型:job_progress");
       await flushMicrotasks();
       expect(rejections).toEqual([]);
     } finally {
@@ -290,7 +290,7 @@ describe("pa worker", () => {
 
     const unknown = enqueue(
       emptyEvents(),
-      { userId: USER, type: "chat_send", payload: { text: "测试", context: null } },
+      { userId: USER, type: "job_progress", payload: { jobId: "j_aaaaaaaaaaaa", stage: "search", pagesRead: 0 } },
       NOW,
       () => 0,
     );
@@ -304,7 +304,7 @@ describe("pa worker", () => {
     await worker.runOnce();
     const failed = store.read("events", eventsFileSchema, emptyEvents()).items[0];
     expect(failed?.status).toBe("failed");
-    expect(failed?.error).toContain("暂不支持的事件类型:chat_send");
+    expect(failed?.error).toContain("暂不支持的事件类型:job_progress");
 
     const memory = createMemoryStore();
     const broken = enqueue(

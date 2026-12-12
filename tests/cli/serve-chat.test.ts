@@ -4,13 +4,7 @@ import type { CliDeps } from "../../src/cli/run.js";
 import type { AppRequest, AppResponse } from "../../src/server/handler.js";
 import { FakeModelClient, textResponse } from "../helpers/fake-model.js";
 import { validTodoOutput } from "../helpers/chat-harness.js";
-import {
-  DEFAULT_PORT,
-  FIXED_CSRF,
-  hostHeader,
-  originHeader,
-  postForm,
-} from "../server/helpers/harness.js";
+import { hostHeader, originHeader, postForm } from "../server/helpers/harness.js";
 
 type ListenOpts = {
   host: "127.0.0.1";
@@ -63,6 +57,21 @@ function createDeps(partial: Partial<ServeCliDeps> = {}): ServeCliDeps & {
   return { ...deps, stdoutLines, stderrLines, written };
 }
 
+function csrfFrom(html: string): string {
+  const token = /name="csrf" value="([^"]+)"/.exec(html)?.[1];
+  if (token === undefined || token.length === 0) throw new Error("页面没有 csrf");
+  return token;
+}
+
+function freshNonce(): string {
+  const alphabet = "abcdefghijklmnopqrstuvwxyz0123456789";
+  let out = "";
+  for (let index = 0; index < 12; index += 1) {
+    out += alphabet[Math.floor(Math.random() * alphabet.length)] ?? "a";
+  }
+  return out;
+}
+
 describe("pnpm lumi serve chat", () => {
   it("AC-28: 环境变量齐全时写入 chat Job 的 trace 文件", async () => {
     let handler!: (req: AppRequest) => Promise<AppResponse>;
@@ -73,12 +82,19 @@ describe("pnpm lumi serve chat", () => {
       listen: async (opts) => {
         handler = opts.handler;
         setTimeout(async () => {
+          const form = await handler({
+            method: "GET",
+            path: "/chat",
+            headers: { host: hostHeader(opts.port) },
+            body: "",
+          });
+          const csrf = csrfFrom(form.body);
           await handler(
             postForm(
               "/chat",
-              { text: "测试对话", csrf: FIXED_CSRF, nonce: "abc123456789" },
-              { host: hostHeader(DEFAULT_PORT), origin: originHeader(DEFAULT_PORT) },
-              DEFAULT_PORT,
+              { text: "测试对话", csrf, nonce: freshNonce() },
+              { host: hostHeader(opts.port), origin: originHeader(opts.port) },
+              opts.port,
             ),
           );
           await new Promise((resolve) => {
@@ -104,12 +120,19 @@ describe("pnpm lumi serve chat", () => {
       listen: async (opts) => {
         handler = opts.handler;
         setTimeout(async () => {
+          const form = await handler({
+            method: "GET",
+            path: "/chat",
+            headers: { host: hostHeader(opts.port) },
+            body: "",
+          });
+          const csrf = csrfFrom(form.body);
           await handler(
             postForm(
               "/chat",
-              { text: "说不通的话", csrf: FIXED_CSRF, nonce: "abc123456789" },
-              { host: hostHeader(DEFAULT_PORT), origin: originHeader(DEFAULT_PORT) },
-              DEFAULT_PORT,
+              { text: "说不通的话", csrf, nonce: freshNonce() },
+              { host: hostHeader(opts.port), origin: originHeader(opts.port) },
+              opts.port,
             ),
           );
           await new Promise((resolve) => {
@@ -118,7 +141,7 @@ describe("pnpm lumi serve chat", () => {
           const page = await handler({
             method: "GET",
             path: "/chat",
-            headers: { host: hostHeader(DEFAULT_PORT) },
+            headers: { host: hostHeader(opts.port) },
             body: "",
           });
           expect(page.body).toContain("这句我没想明白，卡住了。");

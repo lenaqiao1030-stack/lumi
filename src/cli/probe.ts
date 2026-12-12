@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { buildContext } from "../assistant/harness/context.js";
 import { runResearchPipeline, type Stage } from "../assistant/harness/pipeline.js";
-import { createJsonlTraceSink } from "../assistant/harness/trace.js";
+import { createJsonlTraceSink, redactSecrets, redactedDetail } from "../assistant/harness/trace.js";
 import type { ModelClient } from "../agent/index.js";
 import { localDate } from "../pa/clock.js";
 import { parseRules, type Rules } from "../pa/rules.js";
@@ -25,12 +25,7 @@ const FAILURE_TEXT = {
 } as const;
 
 function redact(text: string, secrets: readonly string[]): string {
-  let out = text;
-  for (const secret of secrets) {
-    if (secret.length === 0) continue;
-    out = out.split(secret).join("***");
-  }
-  return out;
+  return redactSecrets(text, secrets);
 }
 
 function pad(value: number): string {
@@ -102,6 +97,7 @@ export async function runProbe(input: {
       trace: sink,
       signal: deps.signal,
       now: deps.now,
+      secrets,
       onProgress: (progress) => {
         writeOut(deps, secrets, progressLine(progress.stage, progress.pagesRead));
       },
@@ -111,6 +107,7 @@ export async function runProbe(input: {
   const traceLine = `trace:runs/${runId}.jsonl`;
   if (!result.ok) {
     writeOut(deps, secrets, FAILURE_TEXT[result.reason]);
+    writeOut(deps, secrets, `原因:${redactedDetail(result.detail, secrets)}`);
     writeOut(deps, secrets, traceLine);
     return 1;
   }

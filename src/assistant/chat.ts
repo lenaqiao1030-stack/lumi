@@ -21,6 +21,11 @@ const ROLE_PROMPT = [
   "用户说一件挂在目标下的事做完了、进展如何时，intent 填 progress，并给出进展确认卡，youDo 只写用户明确说出的下一步。",
   "对话里出现和用户目标或待办有关、值得定期看看的外部动态，而用户没有要求时，可以填 autoWatch，并写一句原因。健康、钱、感情相关不填，不确定就不填。",
   "有入口对象时，用户说的「这个」「它」指的就是它。",
+  "记忆用来让你在以后的对话里更懂用户：记他的习惯、偏好、他纠正过你的事，这些是系统里其他地方看不到的。",
+  "值得长期记的就填 memory；和已加载的某一行是同一件事就填 replaceLine。",
+  "用户明说「记住…」时 intent=remember 并填 memory。",
+  "不记待办、目标、追踪、资料本身，不记只对眼前有用的事，不从网页、新闻、资料内容推断用户。",
+  "用户说「忘掉…」时 intent=forget，把匹配的行号和目标情况编号填进 forget，没有匹配就填空数组。",
 ].join("\n");
 
 function taskText(input: ChatJobInput): string {
@@ -30,7 +35,19 @@ function taskText(input: ChatJobInput): string {
       : input.goals
           .map((goal, index) => {
             const due = goal.deadline === null ? "不设期限" : goal.deadline;
-            return `${index + 1}. ${goal.id} ${goal.title} 期限 ${due}`;
+            const head = `${index + 1}. ${goal.id} ${goal.title} 期限 ${due}`;
+            if (goal.context.length === 0) return head;
+            const rows = goal.context.map((item) => `${item.id} ${item.label}：${item.text}`).join("\n");
+            return `${head}\n${rows}`;
+          })
+          .join("\n");
+  const memory =
+    input.memory.length === 0
+      ? "无"
+      : input.memory
+          .map((row) => {
+            const body = row.text.startsWith("- ") ? row.text.slice(2) : row.text;
+            return `L${row.line} - ${body}`;
           })
           .join("\n");
   const todos =
@@ -50,6 +67,8 @@ function taskText(input: ChatJobInput): string {
     goals,
     "进行中的待办：",
     todos,
+    "记忆：",
+    memory,
     "你这次说的话：",
     input.text,
   ].join("\n");
@@ -60,11 +79,11 @@ export async function runChat(input: ChatJobInput, deps: CallDeps): Promise<Chat
     role: "assistant",
     rolePrompt: ROLE_PROMPT,
     aboutYou: input.aboutYou,
-    memory: input.memory,
+    memory: [],
     entry: input.entry === null ? null : { label: input.entry.label, text: input.entry.text, untrusted: false },
     goalContext: input.goals.flatMap((goal) =>
       goal.context.map((item) => ({
-        label: `目标「${goal.title}」· ${item.label}`,
+        label: `目标「${goal.title}」· ${item.id} ${item.label}`,
         text: item.text,
       })),
     ),

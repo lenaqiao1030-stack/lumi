@@ -1,47 +1,16 @@
 import { escapeHtml } from "../../page/render.js";
-import type { MemoryFile } from "../../schemas/index.js";
-import { COPY, dateLabel } from "../copy.js";
+import { COPY } from "../copy.js";
 import { renderPage, type PageInput } from "./layout.js";
-import { hint } from "./parts.js";
-
-export interface ShownFact {
-  text: string;
-  on: Date | null;
-}
-
-export function viewMemory(file: MemoryFile, userId: string): { aboutText: string; facts: ShownFact[] } {
-  const facts = file.items.flatMap((item) => {
-    if (item.userId !== userId) return [];
-    const parsed = new Date(item.updatedAt);
-    const on = Number.isNaN(parsed.getTime()) ? null : parsed;
-    return [{ text: item.text, on }];
-  });
-  return { aboutText: file.aboutYou.text, facts };
-}
+import { hint, postForm } from "./parts.js";
 
 export function renderAboutPage(
   input: Pick<PageInput, "dialog" | "toast"> & {
-    aboutText: string;
-    facts: readonly ShownFact[];
+    text: string;
+    loadLines: number;
     dailyMax: number;
+    csrf: string;
   },
 ): string {
-  const about =
-    input.aboutText.trim().length === 0
-      ? `<p>${escapeHtml(COPY.aboutYouEmpty)}</p>`
-      : `<p>${escapeHtml(input.aboutText)}</p>`;
-  const memory =
-    input.facts.length === 0
-      ? `<p>${escapeHtml(COPY.memoryEmpty)}</p>`
-      : `<ul>${input.facts
-          .map((fact) => {
-            const meta =
-              fact.on === null
-                ? ""
-                : `<span class="muted">${escapeHtml(COPY.memoryMeta(dateLabel(fact.on)))}</span>`;
-            return `<li>${escapeHtml(fact.text)}${meta}</li>`;
-          })
-          .join("")}</ul>`;
   const principles = [
     COPY.principle1,
     COPY.principle2(input.dailyMax),
@@ -51,14 +20,18 @@ export function renderAboutPage(
   ]
     .map((line) => `<li>${escapeHtml(line)}</li>`)
     .join("");
+  const form = postForm({
+    action: "/about",
+    csrf: input.csrf,
+    fields: { action: "set_markdown" },
+    buttons: [{ label: COPY.memorySave, role: "primary" }],
+    body: `<textarea name="text" rows="16">${escapeHtml(input.text)}</textarea>`,
+  });
   const body = [
     `<h1>${escapeHtml(COPY.aboutTitle)}</h1>`,
-    `<h2>${escapeHtml(COPY.aboutYouTitle)}</h2>`,
-    hint(COPY.aboutYouHint),
-    about,
     `<h2>${escapeHtml(COPY.memoryTitle)}</h2>`,
-    hint(COPY.memoryHint),
-    memory,
+    hint(COPY.memoryFileHint(input.loadLines)),
+    form,
     `<h2>${escapeHtml(COPY.principlesTitle)}</h2>`,
     `<ol>${principles}</ol>`,
     `<p class="muted">${escapeHtml(COPY.version)}</p>`,

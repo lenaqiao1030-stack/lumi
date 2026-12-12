@@ -20,6 +20,7 @@ export interface ChatPageInput {
   now: Date;
   slowHintSec: number;
   csrf: string;
+  undoActive?: (undoId: string) => boolean;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -290,6 +291,21 @@ function autoWatchCard(message: Message, data: Record<string, unknown>, watches:
   return parts.join("");
 }
 
+function memoryCard(kind: string, data: unknown, csrf: string, undoActive: (undoId: string) => boolean): string {
+  const parts: string[] = [];
+  if (kind === "forgotten") parts.push(`<p class="muted">${escapeHtml(COPY.memoryUntouched)}</p>`);
+  const undoId = isRecord(data) && typeof data.undoId === "string" ? data.undoId : null;
+  if (undoId !== null && undoActive(undoId)) {
+    parts.push(postForm({
+      action: `/undo/${undoId}`,
+      csrf,
+      fields: { ret: "/chat" },
+      buttons: [{ label: COPY.undo, role: "secondary" }],
+    }));
+  }
+  return parts.join("");
+}
+
 function renderCard(
   message: Message,
   goals: readonly Goal[],
@@ -298,9 +314,12 @@ function renderCard(
   now: Date,
   defaultDays: number,
   csrf: string,
+  undoActive: (undoId: string) => boolean,
 ): string {
   const card = message.card;
-  if (card === null || !isRecord(card.data)) return "";
+  if (card === null) return "";
+  if (card.kind === "memory_saved" || card.kind === "forgotten") return memoryCard(card.kind, card.data, csrf, undoActive);
+  if (!isRecord(card.data)) return "";
   if (card.kind === "goal") return goalCard(message, card.data, csrf);
   if (card.kind === "todo") return todoCard(message, card.data, goals, now, csrf);
   if (card.kind === "watch") return watchCard(message, card.data, now, defaultDays, csrf);
@@ -329,6 +348,7 @@ function sendForm(csrf: string, ctx: string | null): string {
 }
 
 export function renderChatPage(input: ChatPageInput): string {
+  const undoActive = input.undoActive ?? (() => false);
   const visible = [...input.messages].sort(compareMessage).slice(-50);
   const blocks = [
     `<p><a href="/">${escapeHtml(COPY.backBoard)}</a></p>`,
@@ -341,7 +361,16 @@ export function renderChatPage(input: ChatPageInput): string {
   if (visible.length === 0) blocks.push(`<p class="msg-lumi">${escapeHtml(COPY.chatOpening)}</p>`);
   for (const message of visible) {
     const kind = message.role === "user" ? "msg-user" : "msg-lumi";
-    const card = renderCard(message, input.goals, input.todos, input.watches, input.now, input.defaultDays, input.csrf);
+    const card = renderCard(
+      message,
+      input.goals,
+      input.todos,
+      input.watches,
+      input.now,
+      input.defaultDays,
+      input.csrf,
+      undoActive,
+    );
     blocks.push(`<article class="${kind}"><p>${escapeHtml(message.text)}</p>${card}</article>`);
   }
   if (input.running !== null) blocks.push(thinking(input.running, input.now, input.slowHintSec));

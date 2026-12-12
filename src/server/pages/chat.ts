@@ -10,6 +10,7 @@ import { renderPage, type PageInput } from "./layout.js";
 export interface ChatPageInput {
   dialog?: string;
   toast?: string;
+  top?: string;
   messages: readonly Message[];
   goals: readonly Goal[];
   todos: readonly Todo[];
@@ -382,8 +383,9 @@ export function renderChatPage(input: ChatPageInput): string {
     bubble: null,
     dialog: input.dialog,
     toast: input.toast,
+    top: input.top,
     refresh: input.running === null ? undefined : 2,
   });
 }
 
-export type ChatFrame = Pick<PageInput, "dialog" | "toast">;
+export type ChatFrame = Pick<PageInput, "dialog" | "toast" | "top">;

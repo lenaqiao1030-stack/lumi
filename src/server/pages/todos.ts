@@ -458,6 +458,7 @@ export function renderTodoDetailPage(input: {
   csrf: string;
   dialog?: string;
   toast?: string;
+  top?: string;
 }): string {
   const row = input.row;
   const body = [
@@ -472,6 +473,7 @@ export function renderTodoDetailPage(input: {
     bubble: { label: row.title, ctx: "todo:" + row.id },
     dialog: input.dialog,
     toast: input.toast,
+    top: input.top,
   });
 }
 

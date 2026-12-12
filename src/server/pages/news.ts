@@ -2,7 +2,7 @@ import { escapeHtml } from "../../page/render.js";
 import { COPY, dateWeekLabel } from "../copy.js";
 import { renderPage, type PageInput } from "./layout.js";
 
-type Frame = Pick<PageInput, "dialog" | "toast">;
+type Frame = Pick<PageInput, "dialog" | "toast" | "top">;
 
 function dayLabel(day: string): string {
   const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(day);
@@ -30,6 +30,7 @@ export function renderNewsListPage(input: Frame & { items: readonly { id: string
     bubble: true,
     dialog: input.dialog,
     toast: input.toast,
+    top: input.top,
   });
 }
 
@@ -42,5 +43,6 @@ export function renderNewsDetailPage(input: Frame & { date: string; newsBody: st
     bubble: true,
     dialog: input.dialog,
     toast: input.toast,
+    top: input.top,
   });
 }

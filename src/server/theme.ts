@@ -71,11 +71,12 @@ h2 { font-size: var(--font-size); }
   animation-name: toast-out; animation-duration: var(--motion); animation-delay: var(--undo-wait);
   animation-fill-mode: forwards;
 }
-@keyframes toast-out { to { opacity: 0; } }
+@keyframes toast-out { to { opacity: 0; visibility: hidden; } }
 @media (prefers-reduced-motion: reduce) {
   :root { --motion: 0s; --undo-wait: 0s; }
   * { animation-duration: 0s !important; animation-delay: 0s !important; transition-duration: 0s !important; }
-  .toast { animation: none; opacity: 0; }
+  .toast { animation: none; opacity: 0; visibility: hidden; }
 }
+.ask { margin-bottom: var(--space-md); }
 `.trim();
 }

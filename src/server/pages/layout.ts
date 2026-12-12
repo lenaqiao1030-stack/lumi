@@ -19,6 +19,7 @@ export interface PageInput {
   bubble: Bubble;
   dialog?: string;
   toast?: string;
+  top?: string;
   refresh?: boolean | number;
 }
 
@@ -76,6 +77,7 @@ export function renderPage(input: PageInput): string {
     "<body>",
     `<header><a class="brand" href="/">${escapeHtml(COPY.brand)}</a>${navHtml(input.nav)}</header>`,
     "<main>",
+    input.top ?? "",
     input.body,
     input.dialog ?? "",
     "</main>",

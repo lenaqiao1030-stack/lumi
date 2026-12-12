@@ -4,7 +4,7 @@ import { renderPage, type PageInput } from "./layout.js";
 import { postForm } from "./parts.js";
 
 export function renderDemoPage(
-  input: Pick<PageInput, "dialog" | "toast"> & {
+  input: Pick<PageInput, "dialog" | "toast" | "top"> & {
     now: Date;
     running: boolean;
     startedAt: string | null;
@@ -50,6 +50,7 @@ export function renderDemoPage(
     bubble: null,
     dialog: input.dialog,
     toast: input.toast,
+    top: input.top,
     refresh: input.running,
   });
 }

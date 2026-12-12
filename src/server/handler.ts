@@ -9,6 +9,7 @@ import {
   jobsFileSchema,
   messagesFileSchema,
   noticesFileSchema,
+  runsFileSchema,
   todosFileSchema,
   watchesFileSchema,
   type Briefing,
@@ -440,15 +441,22 @@ export function createHandler(ctx: HandlerContext): (req: AppRequest) => Promise
   }
 
   function detailResponse(id: string, query: URLSearchParams, override: TodoDialogState | null, status = 200): AppResponse {
-    const data = loadTodoPage(ctx.store, ctx.userId, ctx.clock.now());
+    const now = ctx.clock.now();
+    const data = loadTodoPage(ctx.store, ctx.userId, now);
     const row = data.rows.get(id);
     if (row === undefined) return notFound();
     const path = "/todos/" + id;
     const frame = frameFor(path, query);
     const custom = dialogHtml(data, path, query, override);
+    const watches = ctx.store.read("watches", watchesFileSchema, { version: 1, items: [] }).items;
+    const runs = ctx.store.read("runs", runsFileSchema, { version: 1, items: [] }).items;
     return html(status, renderTodoDetailPage({
       row,
       csrf: ctx.csrfToken,
+      userId: ctx.userId,
+      now,
+      watches,
+      runs,
       dialog: custom ?? frame.dialog,
       toast: frame.toast,
       top: frame.top,
@@ -660,19 +668,24 @@ export function createHandler(ctx: HandlerContext): (req: AppRequest) => Promise
       if (csrf === null || csrf !== ctx.csrfToken) return forbidden();
       const cardPost = /^\/cards\/([^/]+)\/(confirm|decline)$/.exec(target.pathname);
       const watchRemove = /^\/watches\/(w_[a-z0-9]{12})\/remove$/.exec(target.pathname);
+      const watchStop = /^\/watches\/(w_[a-z0-9]{12})\/stop$/.exec(target.pathname);
+      const watchPost = watchRemove ?? watchStop;
       const chatPost = target.pathname === "/chat";
-      if (todoPost !== null || undoPost !== null || goalPost !== null || noticePost !== null || clockPost || chatPost || cardPost !== null || watchRemove !== null || route.kind === "about") {
+      if (todoPost !== null || undoPost !== null || goalPost !== null || noticePost !== null || clockPost || chatPost || cardPost !== null || watchPost !== null || route.kind === "about") {
         const nonce = fields.get("nonce");
         if (nonce === null || !FORM_NONCE.test(nonce)) return badForm();
       }
       if (chatPost) return postChat(fields);
       if (route.kind === "about") return postAbout(fields);
-      if (watchRemove !== null) {
-        const watchId = watchRemove[1];
+      if (watchPost !== null) {
+        const watchId = watchPost[1];
         if (watchId === undefined) return notFound();
         const undoId = newId("u");
-        const event = await runEvent({ type: "watch_remove", payload: { watchId, undoId }, dedupeKey: "form:" + fields.get("nonce") });
-        if (event === null || event.type !== "watch_remove") return html(500, renderStatusPage(COPY.notFound, "other"));
+        const type = watchStop !== null ? "watch_stop" : "watch_remove";
+        const event = await runEvent({ type, payload: { watchId, undoId }, dedupeKey: "form:" + fields.get("nonce") });
+        if (event === null || (event.type !== "watch_stop" && event.type !== "watch_remove")) {
+          return html(500, renderStatusPage(COPY.notFound, "other"));
+        }
         const ret = safeRet(fields.get("ret"));
         const active = ctx.undoState?.isActive(undoId, ctx.clock.now()) ?? null;
         return redirect(303, active === null ? ret : withUndo(ret, undoId));
@@ -748,7 +761,20 @@ export function createHandler(ctx: HandlerContext): (req: AppRequest) => Promise
 
     const frame = frameFor(target.pathname, target.query);
     if (route.kind === "board") return boardResponse(target.query, null);
-    if (route.kind === "watches") return html(200, renderWatchesPage(frame));
+    if (route.kind === "watches") {
+      return html(200, renderWatchesPage({
+        watches: ctx.store.read("watches", watchesFileSchema, { version: 1, items: [] }).items,
+        todos: ctx.store.read("todos", todosFileSchema, { version: 1, items: [] }).items,
+        goals: ctx.store.read("goals", goalsFileSchema, { version: 1, items: [] }).items,
+        runs: ctx.store.read("runs", runsFileSchema, { version: 1, items: [] }).items,
+        userId: ctx.userId,
+        now: ctx.clock.now(),
+        csrf: ctx.csrfToken,
+        dialog: frame.dialog,
+        toast: frame.toast,
+        top: frame.top,
+      }));
+    }
     if (route.kind === "about") {
       const text = ctx.store.readText?.("memory_md", EMPTY_MEMORY_MD) ?? EMPTY_MEMORY_MD;
       return html(

@@ -21,6 +21,7 @@ export interface ShownGoal {
   contextText: string;
   keptTodos: number;
   watches: number;
+  activeWatchCount: number;
   stats: { days: number; doneTodos: number; materials: number };
 }
 
@@ -85,6 +86,9 @@ export function loadGoals(store: Store, userId: string, now: Date): ShownGoal[] 
     watches: watches.filter(
       (watch) => watch.userId === userId && watch.goalId === goal.id && watch.source === "with_goal" && watch.status === "active",
     ).length,
+    activeWatchCount: watches.filter(
+      (watch) => watch.userId === userId && watch.goalId === goal.id && watch.status === "active",
+    ).length,
     stats: goalStats(goal, todos, materials, today),
   }));
 }
@@ -113,8 +117,9 @@ export function renderGoalMaterials(): string {
   return "";
 }
 
-export function renderGoalWatches(): string {
-  return "";
+export function renderGoalWatches(count: number): string {
+  if (!Number.isInteger(count) || count < 1) return "";
+  return `<p>${escapeHtml(COPY.watchGoalCount(count))} <a href="/watches">${escapeHtml(COPY.watchManage)}</a></p>`;
 }
 
 function goalMenu(shown: ShownGoal, csrf: string, ret: string): string {
@@ -182,7 +187,7 @@ export function renderGoalDetailPage(input: {
     contextBlock(shown),
     input.todoHtml,
     renderGoalMaterials(),
-    renderGoalWatches(),
+    renderGoalWatches(shown.activeWatchCount),
   ].join("");
   return renderPage({
     title: COPY.goalDetailTitle(shown.goal.title),

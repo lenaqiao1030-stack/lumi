@@ -99,6 +99,7 @@ import {
   undoDone,
 } from "./todos.js";
 import { createUndoRegistry, type RestoreItem, type UndoRegistry } from "./undo.js";
+import { stoppedNotice } from "./watch-view.js";
 
 const ERROR_CHARS = 500;
 const REPORT_ID = /^\d{4}-\d{2}-\d{2}-ai$/;
@@ -1343,8 +1344,8 @@ export function createWorker(ctx: WorkerContext): Worker {
     succeed(event.id);
   }
 
-  function handleWatchRemove(event: Event): boolean {
-    if (event.type !== "watch_remove") return false;
+  function handleWatchEnd(event: Event): boolean {
+    if (event.type !== "watch_stop" && event.type !== "watch_remove") return false;
     const now = ctx.clock.now();
     const file = ctx.store.read("watches", watchesFileSchema, { version: 1, items: [] });
     const watch = file.items.find((item) => item.id === event.payload.watchId && item.userId === ctx.userId);
@@ -1353,10 +1354,12 @@ export function createWorker(ctx: WorkerContext): Worker {
       return true;
     }
     const before = structuredClone(watch);
+    const endReason = event.type === "watch_stop" ? "stopped" : "removed";
+    const text = event.type === "watch_stop" ? stoppedNotice(watch.query) : `已移除「${watch.query}」`;
     const next = watchSchema.safeParse({
       ...watch,
       status: "ended",
-      endReason: "removed",
+      endReason,
       endedAt: now.toISOString(),
     });
     if (!next.success) throw new Error("追踪未通过校验");
@@ -1364,7 +1367,7 @@ export function createWorker(ctx: WorkerContext): Worker {
       version: file.version,
       items: file.items.map((item) => (item.id === next.data.id ? next.data : item)),
     });
-    remember(event.payload.undoId, `已移除「${watch.query}」`, [{ store: "watches", id: watch.id, before }], now);
+    remember(event.payload.undoId, text, [{ store: "watches", id: watch.id, before }], now);
     succeed(event.id);
     return true;
   }
@@ -1407,7 +1410,7 @@ export function createWorker(ctx: WorkerContext): Worker {
     if (handleTodo(event)) return;
     if (handleGoal(event)) return;
     if (handleReminder(event)) return;
-    if (handleWatchRemove(event)) return;
+    if (handleWatchEnd(event)) return;
     if (event.type === "generate_briefing") {
       if (jobState.running) {
         succeed(event.id);

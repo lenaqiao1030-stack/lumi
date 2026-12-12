@@ -3,11 +3,20 @@ import { localDate } from "../../pa/clock.js";
 import { nextRepeatStart, repeatSlots, repeatSummary, repeatToday } from "../../pa/repeat.js";
 import { sortedOpen, timeLabel } from "../../pa/todos.js";
 import {
+  activeTodoWatches,
+  latestLine,
+  listWatchRecords,
+  runsForWatches,
+  type WatchRecordView,
+} from "../../pa/watch-view.js";
+import {
   goalsFileSchema,
   materialsFileSchema,
   todosFileSchema,
   watchesFileSchema,
+  type Run,
   type Todo,
+  type Watch,
 } from "../../schemas/index.js";
 import type { Store } from "../../store/index.js";
 import { COPY, dateWeekLabel } from "../copy.js";
@@ -437,6 +446,47 @@ export function renderTodoDialog(input: {
   });
 }
 
+function sourceHtml(sources: WatchRecordView["sources"]): string {
+  if (sources.length === 0) return "";
+  const parts = sources.map((source) => {
+    const title = source.linked
+      ? `<a href="${escapeHtml(source.url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(source.title)}</a>`
+      : escapeHtml(source.title);
+    return `${escapeHtml(source.id)} · ${title}`;
+  });
+  return `<p>${parts.join(" ")}</p>`;
+}
+
+function recordHtml(row: WatchRecordView): string {
+  const tag = row.tag.length === 0 ? "" : ` <span>${escapeHtml(row.tag)}</span>`;
+  const detail = row.detail === null ? "" : `<p>${escapeHtml(row.detail)}</p>`;
+  return `<li><p>${escapeHtml(COPY.watchLogWhen(row.when, row.query))}${tag}</p>${detail}${sourceHtml(row.sources)}</li>`;
+}
+
+export function renderTodoWatchSection(input: {
+  todoId: string;
+  userId: string;
+  watches: readonly Watch[];
+  runs: readonly Run[];
+  now: Date;
+}): string {
+  const related = input.watches.filter((watch) => watch.userId === input.userId && watch.todoId === input.todoId);
+  const runs = runsForWatches(related, input.runs, input.userId);
+  const active = activeTodoWatches(input.watches, input.todoId, input.userId);
+  if (active.length === 0 && runs.length === 0) return "";
+  const rows = active.map((watch) => {
+    const auto = watch.source === "auto" ? `<span>${escapeHtml(COPY.watchAuto)}</span>` : "";
+    const line = latestLine(runs.filter((run) => run.watchId === watch.id), input.now);
+    return `<li><p>${escapeHtml(watch.query)}${auto}</p><p>${escapeHtml(line)}</p></li>`;
+  });
+  const records = listWatchRecords(related, runs);
+  const list = rows.length === 0 ? "" : `<ul>${rows.join("")}</ul>`;
+  const log = records.length === 0
+    ? ""
+    : `<details><summary>${escapeHtml(COPY.watchLog)}</summary><ul>${records.map((row) => recordHtml(row)).join("")}</ul></details>`;
+  return `<section><div class="news-head"><h2>${escapeHtml(COPY.watchActive)}</h2><a href="/watches">${escapeHtml(COPY.watchManage)}</a></div>${list}${log}</section>`;
+}
+
 function metaLine(row: TodoRow): string {
   const parts: string[] = [];
   if (row.status === "done") parts.push(COPY.todoDonePrefix);
@@ -456,6 +506,10 @@ function metaLine(row: TodoRow): string {
 export function renderTodoDetailPage(input: {
   row: TodoRow;
   csrf: string;
+  userId: string;
+  now: Date;
+  watches: readonly Watch[];
+  runs: readonly Run[];
   dialog?: string;
   toast?: string;
   top?: string;
@@ -465,6 +519,13 @@ export function renderTodoDetailPage(input: {
     `<p><a href="/">${escapeHtml(COPY.backBoard)}</a></p>`,
     `<header class="todo-head"><h1>${escapeHtml(row.title)}</h1>${menu(row, input.csrf, `/todos/${row.id}`, "detail")}</header>`,
     metaLine(row),
+    renderTodoWatchSection({
+      todoId: row.id,
+      userId: input.userId,
+      watches: input.watches,
+      runs: input.runs,
+      now: input.now,
+    }),
   ].join("");
   return renderPage({
     title: COPY.todoDetailTitle(row.title),

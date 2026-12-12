@@ -429,22 +429,39 @@ describe("pa worker chat", () => {
     expect(lumi).toBeDefined();
   });
 
-  it("AC-18: 不点确认时不新建目标、待办与追踪", async () => {
-    const boot = bootChat({
+  it("AC-17: 除 card_confirm 与合格 autoWatch 外不新建 Goal、Todo、Watch;autoWatch 不新建 Goal 与 Todo", async () => {
+    const { answerWithAutoWatch } = await import("../helpers/chat-more-harness.js");
+    const withoutConfirm = bootChat({
       runChat: async () => ({ ok: true, output: validGoalOutput(), tokens: 1 }),
     });
     const before = {
-      goals: boot.store.read("goals", goalsFileSchema, { version: 1, items: [] }).items,
-      todos: boot.store.read("todos", todosFileSchema, { version: 1, items: [] }).items,
-      watches: boot.store.read("watches", watchesFileSchema, { version: 1, items: [] }).items,
+      goals: withoutConfirm.store.read("goals", goalsFileSchema, { version: 1, items: [] }).items,
+      todos: withoutConfirm.store.read("todos", todosFileSchema, { version: 1, items: [] }).items,
+      watches: withoutConfirm.store.read("watches", watchesFileSchema, { version: 1, items: [] }).items,
     };
-    enqueueChatSend(boot.store, "目标", boot.clock.now());
-    await boot.worker.runOnce();
+    enqueueChatSend(withoutConfirm.store, "目标", withoutConfirm.clock.now());
+    await withoutConfirm.worker.runOnce();
     await flushMicrotasks();
-    await boot.worker.runOnce();
-    expect(boot.store.read("goals", goalsFileSchema, { version: 1, items: [] }).items).toEqual(before.goals);
-    expect(boot.store.read("todos", todosFileSchema, { version: 1, items: [] }).items).toEqual(before.todos);
-    expect(boot.store.read("watches", watchesFileSchema, { version: 1, items: [] }).items).toEqual(before.watches);
+    await withoutConfirm.worker.runOnce();
+    expect(withoutConfirm.store.read("goals", goalsFileSchema, { version: 1, items: [] }).items).toEqual(before.goals);
+    expect(withoutConfirm.store.read("todos", todosFileSchema, { version: 1, items: [] }).items).toEqual(before.todos);
+    expect(withoutConfirm.store.read("watches", watchesFileSchema, { version: 1, items: [] }).items).toEqual(before.watches);
+
+    const auto = bootChat({
+      runChat: async () => ({ ok: true, output: answerWithAutoWatch(), tokens: 1 }),
+    });
+    seedStore(auto.store, { goals: [makeGoal()], todos: [makeTodo()] });
+    const autoBefore = {
+      goals: auto.store.read("goals", goalsFileSchema, { version: 1, items: [] }).items.length,
+      todos: auto.store.read("todos", todosFileSchema, { version: 1, items: [] }).items.length,
+    };
+    enqueueChatSend(auto.store, "聊聊", auto.clock.now());
+    await auto.worker.runOnce();
+    await flushMicrotasks();
+    await auto.worker.runOnce();
+    expect(auto.store.read("goals", goalsFileSchema, { version: 1, items: [] }).items).toHaveLength(autoBefore.goals);
+    expect(auto.store.read("todos", todosFileSchema, { version: 1, items: [] }).items).toHaveLength(autoBefore.todos);
+    expect(auto.store.read("watches", watchesFileSchema, { version: 1, items: [] }).items).toHaveLength(1);
   });
 
   it("AC-27: 默认 assistant.timeoutSec 为 60", () => {

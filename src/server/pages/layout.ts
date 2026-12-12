@@ -19,7 +19,7 @@ export interface PageInput {
   bubble: Bubble;
   dialog?: string;
   toast?: string;
-  refresh?: boolean;
+  refresh?: boolean | number;
 }
 
 function isGoal(bubble: Bubble): bubble is { kind: "goal"; ctx: string } {
@@ -52,8 +52,16 @@ function bubbleHtml(bubble: Bubble): string {
   return `<a class="bubble" href="${escapeHtml(href)}"><span>${escapeHtml(lines[0])}</span><span>${escapeHtml(lines[1])}</span></a>`;
 }
 
+function refreshTag(refresh: boolean | number | undefined): string {
+  if (refresh === true) return '<meta http-equiv="refresh" content="15">';
+  if (typeof refresh === "number" && Number.isInteger(refresh) && refresh > 0) {
+    return `<meta http-equiv="refresh" content="${String(refresh)}">`;
+  }
+  return "";
+}
+
 export function renderPage(input: PageInput): string {
-  const refresh = input.refresh === true ? '<meta http-equiv="refresh" content="15">' : "";
+  const refresh = refreshTag(input.refresh);
   return [
     "<!DOCTYPE html>",
     '<html lang="zh-CN">',

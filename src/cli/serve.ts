@@ -1,7 +1,12 @@
 import { randomBytes } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname } from "node:path";
+import { runChat } from "../assistant/chat.js";
+import { createJsonlTraceSink, redactSecrets } from "../assistant/harness/trace.js";
 import { createKimiSearchProvider } from "../tools/index.js";
 import { ModelConfigError } from "../model/index.js";
+import type { ModelClient } from "../agent/index.js";
+import type { SearchProvider } from "../tools/index.js";
 import { createAdjustableClock, createClockOffset, localDate } from "../pa/clock.js";
 import { createScanner, reminderSources, type TimerData } from "../pa/timers.js";
 import { createUndoRegistry } from "../pa/undo.js";
@@ -79,10 +84,6 @@ export async function runServe(deps: CliDeps): Promise<number> {
     return 2;
   }
   const configured = readConfig(deps.env);
-  if (!configured.ok) {
-    deps.stderr(`${configured.message}\n`);
-    return 2;
-  }
   const limits = readLimits(deps.env);
   if (!limits.ok) {
     deps.stderr(`${limits.message}\n`);
@@ -98,25 +99,30 @@ export async function runServe(deps: CliDeps): Promise<number> {
     return 2;
   }
 
-  const { config } = configured;
-  const secrets = [config.LUMI_LLM_API_KEY, config.LUMI_SEARCH_API_KEY];
-  let model;
-  let search;
-  try {
-    model = deps.model ?? createModel(config, deps.fetchImpl);
-    search =
-      deps.searchProvider ??
-      createKimiSearchProvider({
-        baseUrl: config.LUMI_SEARCH_BASE_URL,
-        apiKey: config.LUMI_SEARCH_API_KEY,
-        fetchImpl: deps.fetchImpl,
-      });
-  } catch (error) {
-    if (error instanceof ModelConfigError) {
-      deps.stderr(`配置错误: ${redact(error.message, secrets)}\n`);
-      return 2;
+  let secrets: string[] = [];
+  let model: ModelClient | undefined;
+  let search: SearchProvider | undefined;
+  if (!configured.ok) {
+    deps.stderr(`${configured.message}\n`);
+  } else {
+    const { config } = configured;
+    secrets = [config.LUMI_LLM_API_KEY, config.LUMI_SEARCH_API_KEY];
+    try {
+      model = deps.model ?? createModel(config, deps.fetchImpl);
+      search =
+        deps.searchProvider ??
+        createKimiSearchProvider({
+          baseUrl: config.LUMI_SEARCH_BASE_URL,
+          apiKey: config.LUMI_SEARCH_API_KEY,
+          fetchImpl: deps.fetchImpl,
+        });
+    } catch (error) {
+      if (error instanceof ModelConfigError) {
+        deps.stderr(`配置错误: ${redact(error.message, secrets)}\n`);
+        return 2;
+      }
+      throw error;
     }
-    throw error;
   }
 
   const store = createFileStore("data");
@@ -153,13 +159,26 @@ export async function runServe(deps: CliDeps): Promise<number> {
   const cursor = { ms: null as number | null };
   const csrfToken = randomBytes(16).toString("hex");
 
+  const traces = new Map<string, string>();
+  function persistTrace(path: string, content: string): void {
+    if (deps.writeFile !== undefined) {
+      deps.writeFile(path, content);
+      return;
+    }
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, content);
+  }
+  const chatModel = model;
+  const chatSearch = search;
+
   const runBriefingJob = async (): Promise<BriefingJobResult> => {
+    if (chatModel === undefined || chatSearch === undefined) return { reportId: null, error: "未配置晨会任务" };
     const now = clock.now();
     try {
       await runDaily({
         deps: { ...deps, now: () => clock.now() },
-        model,
-        search,
+        model: chatModel,
+        search: chatSearch,
         limits: limits.limits,
         secrets,
         userId: user.userId,
@@ -192,6 +211,22 @@ export async function runServe(deps: CliDeps): Promise<number> {
       deps.stderr(text);
     },
     runBriefingJob,
+    runChat:
+      chatModel === undefined
+        ? undefined
+        : (input) =>
+            runChat(input, {
+              model: chatModel,
+              rules: parsedRules.rules,
+              trace: createJsonlTraceSink((line) => {
+                if (!/^j_[a-z0-9]{12}$/.test(input.jobId)) return;
+                const path = `data/traces/${input.jobId}.jsonl`;
+                const next = (traces.get(path) ?? "") + redactSecrets(line, secrets);
+                traces.set(path, next);
+                persistTrace(path, next);
+              }),
+              now: () => clock.now(),
+            }),
     undo,
     clockDrive: {
       realNow: deps.now,

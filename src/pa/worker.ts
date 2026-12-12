@@ -1,18 +1,19 @@
 import { readFileSync } from "node:fs";
 import type { Limits, ModelClient } from "../agent/index.js";
 import type { CliDeps } from "../cli/run.js";
+import { chatOutputSchema, type ChatOutput } from "../schemas/chat.js";
 import {
   briefingsFileSchema,
   clockFileSchema,
   eventsFileSchema,
   goalSchema,
   goalsFileSchema,
-  type Goal,
-  type GoalsFile,
+  jobsFileSchema,
   materialSchema,
   materialsFileSchema,
   memoryFactSchema,
   memoryFileSchema,
+  messagesFileSchema,
   noticeSchema,
   noticesFileSchema,
   reportSchema,
@@ -26,8 +27,14 @@ import {
   type Briefing,
   type Event,
   type EventsFile,
+  type Goal,
+  type GoalsFile,
+  type Job,
+  type JobsFile,
   type Material,
   type MemoryFile,
+  type Message,
+  type MessagesFile,
   type Notice,
   type NoticesFile,
   type Suggestion,
@@ -38,8 +45,19 @@ import {
 import type { Store } from "../store/index.js";
 import type { SearchProvider } from "../tools/index.js";
 import type { ClockOffset } from "./clock.js";
+import {
+  buildChatInput,
+  confirmGoalCard,
+  confirmTodoCard,
+  correctTodoCard,
+  parseGoalCard,
+  parseTodoCard,
+  type ChatBuildData,
+  type ChatJobInput,
+} from "./chat.js";
 import { localDate } from "./clock.js";
 import { newBriefingId, newId } from "./ids.js";
+import { finishJob, newChatJob, staleJobs } from "./jobs.js";
 import { enqueue, markDone, markFailed, type EnqueueInput } from "./inbox.js";
 import { repeatToday } from "./repeat.js";
 import { DEFAULT_RULES, type Rules } from "./rules.js";
@@ -110,7 +128,15 @@ export interface BriefingJobState {
 export interface WorkerRules {
   decide: { dailyMax: number };
   undo: { seconds: number };
+  assistant?: Rules["assistant"];
+  watch?: Rules["watch"];
 }
+
+type ChatRun =
+  | { ok: true; output: ChatOutput; tokens: number }
+  | { ok: false; error: string; tokens: number };
+
+const CHAT_STUCK = "这句我没想明白，卡住了。";
 
 export interface ClockDrive {
   realNow: () => Date;
@@ -133,6 +159,7 @@ export interface WorkerContext {
   rules?: WorkerRules;
   clockDrive?: ClockDrive;
   runBriefingJob?: () => Promise<BriefingJobResult>;
+  runChat?: (input: ChatJobInput) => Promise<ChatRun>;
   runDaily?: (input: {
     deps: CliDeps;
     model: ModelClient;
@@ -822,6 +849,315 @@ export function createWorker(ctx: WorkerContext): Worker {
     return false;
   }
 
+  function chatRules(): Rules {
+    return {
+      ...DEFAULT_RULES,
+      decide: { ...DEFAULT_RULES.decide, ...rules.decide },
+      undo: { ...DEFAULT_RULES.undo, ...rules.undo },
+      assistant: rules.assistant ?? DEFAULT_RULES.assistant,
+      watch: rules.watch ?? DEFAULT_RULES.watch,
+    };
+  }
+
+  function readMessages(): MessagesFile {
+    return ctx.store.read("messages", messagesFileSchema, { version: 1, items: [] });
+  }
+
+  function readJobs(): JobsFile {
+    return ctx.store.read("jobs", jobsFileSchema, { version: 1, items: [] });
+  }
+
+  function allocate(prefix: "c" | "j", taken: ReadonlySet<string>): string {
+    for (let attempt = 0; attempt < 64; attempt += 1) {
+      const id = newId(prefix, randomShifted(attempt + taken.size));
+      if (!taken.has(id)) return id;
+    }
+    throw new Error("无法分配编号");
+  }
+
+  function chatBuild(messages: Message[]): ChatBuildData {
+    const memory = ctx.store.read("memory", memoryFileSchema, EMPTY_MEMORY);
+    return {
+      userId: ctx.userId,
+      aboutYou: memory.aboutYou.text,
+      memory: memory.items
+        .filter((item) => item.userId === ctx.userId)
+        .map((item) => ({ text: item.text, updatedAt: item.updatedAt })),
+      messages,
+      goals: ctx.store.read("goals", goalsFileSchema, { version: 1, items: [] }).items,
+      todos: readTodos().items,
+    };
+  }
+
+  function lumiMessage(id: string, text: string, jobId: string, card: Message["card"], iso: string): Message {
+    return {
+      id,
+      userId: ctx.userId,
+      role: "lumi",
+      text,
+      context: null,
+      card,
+      jobId,
+      createdAt: iso,
+    };
+  }
+
+  function appendMessage(message: Message): void {
+    const file = readMessages();
+    ctx.store.write("messages", messagesFileSchema, { version: 1, items: [...file.items, message] });
+  }
+
+  function replaceJob(next: Job): void {
+    const file = readJobs();
+    ctx.store.write("jobs", jobsFileSchema, {
+      version: 1,
+      items: file.items.map((item) => (item.id === next.id ? next : item)),
+    });
+  }
+
+  function replaceMessage(next: Message): void {
+    const file = readMessages();
+    ctx.store.write("messages", messagesFileSchema, {
+      version: 1,
+      items: file.items.map((item) => (item.id === next.id ? next : item)),
+    });
+  }
+
+  function tokenCount(value: unknown): number {
+    return typeof value === "number" && Number.isInteger(value) && value >= 0 ? value : 0;
+  }
+
+  function isRecord(value: unknown): value is Record<string, unknown> {
+    return typeof value === "object" && value !== null;
+  }
+
+  function commitChatDone(jobId: string, result: ChatRun): void {
+    const error = result.ok ? null : clip(result.error, ERROR_CHARS);
+    const payload = result.ok
+      ? { job: "chat" as const, jobId, ok: true, result: { output: result.output, tokens: result.tokens }, error }
+      : { job: "chat" as const, jobId, ok: false, result: { tokens: result.tokens }, error };
+    appendEvent({ userId: ctx.userId, type: "job_done", payload });
+  }
+
+  function reportChatError(error: unknown): void {
+    const message = clean(errorText(error));
+    const line = JSON.stringify({
+      level: "error",
+      run_id: null,
+      component: "pa.worker",
+      msg: "对话 job_done 入队失败",
+      error: message,
+    });
+    try {
+      ctx.stderr?.(`${line}\n`);
+    } catch {
+      // 日志输出失败时不再抛,避免变成未处理拒绝。
+    }
+  }
+
+  function watchChat(jobId: string, job: Promise<ChatRun>): void {
+    let chain = job.then(
+      (result) => result,
+      (error: unknown) => ({ ok: false as const, error: errorText(error), tokens: 0 }),
+    );
+    // 和晨会长任务一样,晚两个微任务再入队,本轮 runOnce 不会立刻消费。
+    for (let hop = 0; hop < 2; hop += 1) {
+      chain = chain.then((result) => result);
+    }
+    void chain
+      .then((result) => {
+        try {
+          commitChatDone(jobId, result);
+        } catch (error) {
+          reportChatError(error);
+        }
+        kick();
+      })
+      .catch((error: unknown) => {
+        reportChatError(error);
+      });
+  }
+
+  function handleChatSend(event: Event): void {
+    if (event.type !== "chat_send") return;
+    const running = readJobs().items.some(
+      (job) => job.userId === ctx.userId && job.kind === "chat" && job.status === "running",
+    );
+    if (running) {
+      succeed(event.id);
+      return;
+    }
+    const text = event.payload.text.trim();
+    if (text.length === 0) {
+      succeed(event.id);
+      return;
+    }
+    const now = ctx.clock.now();
+    const iso = now.toISOString();
+    const messages = readMessages();
+    const jobs = readJobs();
+    const messageId = allocate("c", new Set(messages.items.map((item) => item.id)));
+    const jobId = allocate("j", new Set(jobs.items.map((item) => item.id)));
+    const message: Message = {
+      id: messageId,
+      userId: ctx.userId,
+      role: "user",
+      text,
+      context: null,
+      card: null,
+      jobId,
+      createdAt: iso,
+    };
+    ctx.store.write("messages", messagesFileSchema, { version: 1, items: [...messages.items, message] });
+    ctx.store.write("jobs", jobsFileSchema, { version: 1, items: [...jobs.items, newChatJob(jobId, ctx.userId, messageId, iso)] });
+    succeed(event.id);
+    const input = buildChatInput(chatBuild([...messages.items, message]), message, jobId, chatRules(), now);
+    let pending: Promise<ChatRun>;
+    try {
+      const run = ctx.runChat;
+      pending = run === undefined ? Promise.resolve({ ok: false, error: "未配置对话", tokens: 0 }) : run(input);
+    } catch (error) {
+      pending = Promise.resolve({ ok: false, error: errorText(error), tokens: 0 });
+    }
+    watchChat(jobId, pending);
+  }
+
+  function handleChatDone(event: Event): void {
+    if (event.type !== "job_done" || event.payload.job !== "chat") return;
+    const payload = event.payload;
+    const job = readJobs().items.find((item) => item.id === payload.jobId && item.userId === ctx.userId);
+    if (job === undefined || job.status !== "running") {
+      succeed(event.id);
+      return;
+    }
+    const now = ctx.clock.now();
+    const iso = now.toISOString();
+    const raw = isRecord(payload.result) ? payload.result : {};
+    const tokens = tokenCount(raw.tokens);
+    const parsed = payload.ok ? chatOutputSchema.safeParse(raw.output) : null;
+    let output = parsed !== null && parsed.success ? parsed.data : null;
+    if (output?.card?.kind === "todo") {
+      const goals = ctx.store.read("goals", goalsFileSchema, { version: 1, items: [] }).items;
+      output = { ...output, card: correctTodoCard(output.card, goals, ctx.userId) };
+    }
+    replaceJob(finishJob(job, output !== null, tokens, iso));
+    const messageId = allocate("c", new Set(readMessages().items.map((item) => item.id)));
+    if (output === null) {
+      appendMessage(lumiMessage(messageId, CHAT_STUCK, job.id, null, iso));
+    } else {
+      const card =
+        output.card === null
+          ? null
+          : { kind: output.card.kind, status: "pending" as const, data: output.card, resultIds: [] as string[] };
+      appendMessage(lumiMessage(messageId, output.reply, job.id, card, iso));
+    }
+    succeed(event.id);
+  }
+
+  function pendingCard(messageId: string): Message | null {
+    const message = readMessages().items.find((item) => item.id === messageId && item.userId === ctx.userId);
+    if (message === undefined || message.role !== "lumi" || message.card === null || message.card.status !== "pending") {
+      return null;
+    }
+    return message;
+  }
+
+  function handleCardConfirm(event: Event): void {
+    if (event.type !== "card_confirm") return;
+    const message = pendingCard(event.payload.messageId);
+    if (message === null || message.card === null) {
+      succeed(event.id);
+      return;
+    }
+    const now = ctx.clock.now();
+    const book = chatRules();
+    const goalsFile = ctx.store.read("goals", goalsFileSchema, { version: 1, items: [] });
+    const watchesFile = ctx.store.read("watches", watchesFileSchema, { version: 1, items: [] });
+    if (message.card.kind === "goal") {
+      const card = parseGoalCard(message.card.data);
+      if (card === null) {
+        succeed(event.id);
+        return;
+      }
+      const planned = confirmGoalCard(
+        goalsFile,
+        watchesFile,
+        card,
+        message.id,
+        ctx.userId,
+        now,
+        ctx.random,
+        book.watch.checkAt,
+      );
+      ctx.store.write("goals", goalsFileSchema, planned.goals);
+      ctx.store.write("watches", watchesFileSchema, planned.watches);
+      replaceMessage({ ...message, card: { ...message.card, status: "confirmed", resultIds: planned.resultIds } });
+      succeed(event.id);
+      return;
+    }
+    if (message.card.kind === "todo") {
+      const card = parseTodoCard(message.card.data);
+      if (card === null) {
+        succeed(event.id);
+        return;
+      }
+      const planned = confirmTodoCard(
+        readTodos(),
+        watchesFile,
+        goalsFile.items,
+        card,
+        message.id,
+        ctx.userId,
+        now,
+        ctx.random,
+        book.watch,
+      );
+      ctx.store.write("todos", todosFileSchema, planned.todos);
+      ctx.store.write("watches", watchesFileSchema, planned.watches);
+      replaceMessage({
+        ...message,
+        card: { ...message.card, status: "confirmed", data: planned.card, resultIds: planned.resultIds },
+      });
+      succeed(event.id);
+      return;
+    }
+    succeed(event.id);
+  }
+
+  function handleCardDecline(event: Event): void {
+    if (event.type !== "card_decline") return;
+    const message = pendingCard(event.payload.messageId);
+    if (message === null || message.card === null) {
+      succeed(event.id);
+      return;
+    }
+    replaceMessage({ ...message, card: { ...message.card, status: "declined" } });
+    succeed(event.id);
+  }
+
+  function settleStaleJobs(): void {
+    const iso = ctx.clock.now().toISOString();
+    const file = readJobs();
+    const stale = staleJobs(file.items, ctx.userId);
+    if (stale.length === 0) return;
+    const failed = new Map(stale.map((job) => [job.id, finishJob(job, false, job.tokens, iso)]));
+    ctx.store.write("jobs", jobsFileSchema, {
+      version: 1,
+      items: file.items.map((job) => failed.get(job.id) ?? job),
+    });
+    const messages = readMessages();
+    const taken = new Set(messages.items.map((item) => item.id));
+    const extra: Message[] = [];
+    for (const job of stale) {
+      if (job.kind !== "chat") continue;
+      const id = allocate("c", taken);
+      taken.add(id);
+      extra.push(lumiMessage(id, CHAT_STUCK, job.id, null, iso));
+    }
+    if (extra.length === 0) return;
+    ctx.store.write("messages", messagesFileSchema, { version: 1, items: [...messages.items, ...extra] });
+  }
+
   function handle(event: Event): void {
     if (handleTodo(event)) return;
     if (handleGoal(event)) return;
@@ -846,6 +1182,22 @@ export function createWorker(ctx: WorkerContext): Worker {
     if (event.type === "job_done" && event.payload.job === "briefing") {
       writeBriefing(event.payload.reportId);
       succeed(event.id);
+      return;
+    }
+    if (event.type === "chat_send") {
+      handleChatSend(event);
+      return;
+    }
+    if (event.type === "card_confirm") {
+      handleCardConfirm(event);
+      return;
+    }
+    if (event.type === "card_decline") {
+      handleCardDecline(event);
+      return;
+    }
+    if (event.type === "job_done" && event.payload.job === "chat") {
+      handleChatDone(event);
       return;
     }
     fail(event.id, `暂不支持的事件类型:${event.type}`);
@@ -907,6 +1259,7 @@ export function createWorker(ctx: WorkerContext): Worker {
 
   function start(): void {
     if (started) return;
+    settleStaleJobs();
     started = true;
     timer = setInterval(() => {
       kick();

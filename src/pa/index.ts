@@ -24,6 +24,18 @@ export {
   type WorkerContext,
 } from "./worker.js";
 export { DEFAULT_RULES, parseRules, type Rules } from "./rules.js";
+export {
+  buildChatInput,
+  confirmGoalCard,
+  confirmTodoCard,
+  correctTodoCard,
+  nextWatchCheck,
+  parseGoalCard,
+  parseTodoCard,
+  type ChatBuildData,
+  type ChatJobInput,
+} from "./chat.js";
+export { finishJob, newChatJob, staleJobs } from "./jobs.js";
 export { nextRepeatStart, repeatSlots, repeatSummary, repeatToday } from "./repeat.js";
 export {
   TodoTransitionError,

@@ -5,9 +5,9 @@ import { runWriter, type FailReason } from "./call.js";
 import { verifySources } from "./sources.js";
 import {
   addUsage,
-  cleanDetail,
   emitTrace,
   emptyUsage,
+  redactedDetail,
   type Usage,
 } from "./trace.js";
 import { runResearcher, type Research, type ResearchDeps, type ResearchRequest } from "./researcher.js";
@@ -34,6 +34,7 @@ export type PipelineResult<T> =
 
 export type PipelineDeps = ResearchDeps & {
   onProgress?: (progress: { stage: Stage; pagesRead: number }) => void;
+  secrets?: readonly string[];
 };
 
 function clockMs(now: () => Date): number {
@@ -70,7 +71,7 @@ export async function runResearchPipeline<T>(
       task: input.task,
       ok: false,
       reason: "model_error",
-      detail: cleanDetail(detail),
+      detail: redactedDetail(detail, deps.secrets ?? []),
       durationMs: Math.max(0, clockMs(deps.now) - started),
       usage,
       pagesRead: 0,
@@ -105,7 +106,7 @@ async function runPipeline<T>(
       task: input.task,
       ok: result.ok,
       reason: result.ok ? null : result.reason,
-      detail: result.ok ? null : cleanDetail(result.detail),
+      detail: result.ok ? null : redactedDetail(result.detail, deps.secrets ?? []),
       durationMs: Math.max(0, clockMs(deps.now) - started),
       usage: result.usage,
       pagesRead,

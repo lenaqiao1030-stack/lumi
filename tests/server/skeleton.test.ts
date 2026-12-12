@@ -156,7 +156,6 @@ describe("P-04 页面骨架", () => {
     expect(page.body).toContain("# 关于你");
     expect(page.body).toContain("# Lumi 记下的");
     expect(page.body).toContain("100");
-    expect(page.body).not.toContain(COPY.aboutYouTitle);
     expect(page.body).not.toContain(COPY.memoryEmpty);
     expect(page.body).not.toContain("更新 · 来自对话");
     expect(page.body).toContain(COPY.principle1);

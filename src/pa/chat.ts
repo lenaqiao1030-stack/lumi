@@ -404,7 +404,8 @@ export function confirmTodoCard(
 }
 
 const ONCE_EDIT = new Set(["title", "date", "time", "remind", "goalId"]);
-const REPEAT_EDIT = new Set(["title", "goalId"]);
+const REPEAT_EVENT_EDIT = new Set(["title", "repeat", "goalId"]);
+const REPEAT_CARD_EDIT = new Set(["title", "goalId"]);
 const GOAL_EDIT = new Set(["title", "deadline"]);
 const WATCH_EDIT = new Set(["query", "until"]);
 
@@ -415,9 +416,10 @@ export function commitTodoEdit(
   goals: readonly Goal[],
   userId: string,
   now: Date,
+  allow?: ReadonlySet<string>,
 ): TodosFile {
-  const allow = todo.kind === "once" ? ONCE_EDIT : REPEAT_EDIT;
-  if (!Object.keys(fields).every((key) => allow.has(key))) {
+  const list = allow ?? (todo.kind === "once" ? ONCE_EDIT : REPEAT_EVENT_EDIT);
+  if (!Object.keys(fields).every((key) => list.has(key))) {
     throw new TodoTransitionError("不能修改这些字段");
   }
   if (fields.goalId !== undefined && fields.goalId !== null) {
@@ -438,20 +440,32 @@ function fieldValue(record: object, key: string): string | null {
   return null;
 }
 
+function withFrom(
+  card: EditConfirm,
+  target: object,
+): EditConfirm & { from: Record<string, string | null> } {
+  const from: Record<string, string | null> = {};
+  for (const key of Object.keys(card.changes)) from[key] = fieldValue(target, key);
+  return { ...card, from };
+}
+
 export function prepareEditCard(
   card: EditConfirm,
   data: { userId: string; todos: readonly Todo[]; goals: readonly Goal[]; watches: readonly Watch[] },
 ): (EditConfirm & { from: Record<string, string | null> }) | null {
-  const target =
-    card.target === "todo"
-      ? owned(data.todos, data.userId, card.id)
-      : card.target === "goal"
-        ? owned(data.goals, data.userId, card.id)
-        : owned(data.watches, data.userId, card.id);
-  if (target === null) return null;
-  const from: Record<string, string | null> = {};
-  for (const key of Object.keys(card.changes)) from[key] = fieldValue(target, key);
-  return { ...card, from };
+  if (card.target === "todo") {
+    const todo = owned(data.todos, data.userId, card.id);
+    if (todo === null || todo.status !== "open") return null;
+    return withFrom(card, todo);
+  }
+  if (card.target === "goal") {
+    const goal = owned(data.goals, data.userId, card.id);
+    if (goal === null || goal.status !== "active") return null;
+    return withFrom(card, goal);
+  }
+  const watch = owned(data.watches, data.userId, card.id);
+  if (watch === null || watch.status !== "active") return null;
+  return withFrom(card, watch);
 }
 
 export function prepareProgressCard(
@@ -460,7 +474,7 @@ export function prepareProgressCard(
   userId: string,
 ): ProgressConfirm | null {
   const goal = owned(goals, userId, card.goalId);
-  if (goal === null) return null;
+  if (goal === null || goal.status !== "active") return null;
   return {
     ...card,
     youDo: card.youDo.map((item) => {
@@ -579,7 +593,7 @@ export function confirmEditCard(
   if (card.target === "todo") {
     const todo = owned(todos.items, userId, card.id);
     if (todo === null || todo.status !== "open") return { ok: false };
-    const allow = todo.kind === "once" ? ONCE_EDIT : REPEAT_EDIT;
+    const allow = todo.kind === "once" ? ONCE_EDIT : REPEAT_CARD_EDIT;
     if (!allowedChanges(card.changes, allow)) return { ok: false };
     const fields: TodoEditFields = {};
     if (card.changes.title !== undefined) fields.title = card.changes.title;
@@ -590,7 +604,7 @@ export function confirmEditCard(
     try {
       return {
         ok: true,
-        todos: commitTodoEdit(todos, todo, fields, goals.items, userId, now),
+        todos: commitTodoEdit(todos, todo, fields, goals.items, userId, now, allow),
         goals,
         watches,
         resultIds: [todo.id],

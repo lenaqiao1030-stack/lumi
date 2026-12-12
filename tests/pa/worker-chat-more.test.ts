@@ -6,7 +6,7 @@ import {
   todosFileSchema,
   watchesFileSchema,
 } from "../../src/schemas/index.js";
-import { chatOutputSchema } from "../../src/schemas/chat.js";
+import { chatOutputSchema, type ChatOutput } from "../../src/schemas/chat.js";
 import {
   CHAT_USER,
   GOAL_A,
@@ -38,6 +38,35 @@ afterEach(() => {
 });
 
 type ChatBootOptions = NonNullable<Parameters<typeof bootChat>[0]>;
+type BootStore = ReturnType<typeof bootChat>["store"];
+
+function markTodoDone(store: BootStore, id: string): void {
+  const file = store.read("todos", todosFileSchema, { version: 1, items: [] });
+  store.write("todos", todosFileSchema, {
+    version: 1,
+    items: file.items.map((item) => (item.id === id ? { ...item, status: "done" as const, doneAt: ISO } : item)),
+  });
+}
+
+function markGoalEnded(store: BootStore, id: string): void {
+  const file = store.read("goals", goalsFileSchema, { version: 1, items: [] });
+  store.write("goals", goalsFileSchema, {
+    version: 1,
+    items: file.items.map((item) =>
+      item.id === id ? { ...item, status: "achieved" as const, endedAt: ISO } : item,
+    ),
+  });
+}
+
+function markWatchEnded(store: BootStore, id: string): void {
+  const file = store.read("watches", watchesFileSchema, { version: 1, items: [] });
+  store.write("watches", watchesFileSchema, {
+    version: 1,
+    items: file.items.map((item) =>
+      item.id === id ? { ...item, status: "ended" as const, endReason: "stopped" as const, endedAt: ISO } : item,
+    ),
+  });
+}
 
 async function runChatOutput(
   runChat: NonNullable<ChatBootOptions["runChat"]>,
@@ -212,6 +241,33 @@ describe("pa worker chat more", () => {
     expect(changed?.until).toBe("2027-01-01");
     expect(changed?.source).toBe("explicit");
 
+    const laterId = "w_editlater001";
+    const later = makeWatch({ id: laterId, query: "旧查询", until: "2026-12-20" });
+    const bootLater = bootChat({
+      runChat: async () => ({
+        ok: true,
+        output: validEditWatchOutput(laterId, { query: "新查询", until: "2027-01-01" }),
+        tokens: 1,
+      }),
+    });
+    seedStore(bootLater.store, { watches: [later] });
+    enqueueChatSend(bootLater.store, "改追踪", bootLater.clock.now());
+    await bootLater.worker.runOnce();
+    await flushMicrotasks();
+    await bootLater.worker.runOnce();
+    const lumiLater = lumiMessage(bootLater)!;
+    expect(lumiLater.card?.status).toBe("pending");
+    markWatchEnded(bootLater.store, laterId);
+    enqueueEvent(
+      bootLater.store,
+      { userId: CHAT_USER, type: "card_confirm", payload: { messageId: lumiLater.id, edits: null } },
+      bootLater.clock.now(),
+    );
+    await bootLater.worker.runOnce();
+    const held = bootLater.store.read("watches", watchesFileSchema, { version: 1, items: [] }).items[0];
+    expect(held?.query).toBe("旧查询");
+    expect(lumiMessage(bootLater)?.card?.status).toBe("pending");
+
     const boot2 = bootChat({
       runChat: async () => ({
         ok: true,
@@ -224,16 +280,9 @@ describe("pa worker chat more", () => {
     await boot2.worker.runOnce();
     await flushMicrotasks();
     await boot2.worker.runOnce();
-    const lumi2 = lumiMessage(boot2)!;
-    enqueueEvent(
-      boot2.store,
-      { userId: CHAT_USER, type: "card_confirm", payload: { messageId: lumi2.id, edits: null } },
-      boot2.clock.now(),
-    );
-    await boot2.worker.runOnce();
     const stale = boot2.store.read("watches", watchesFileSchema, { version: 1, items: [] }).items[0];
     expect(stale?.query).toBe("已停");
-    expect(lumiMessage(boot2)?.card?.status).toBe("pending");
+    expect(lumiMessage(boot2)?.card).toBeNull();
   });
 
   it("AC-9: 不可改字段或对象不可编辑时确认后数据不变、卡片仍 pending", async () => {
@@ -265,6 +314,91 @@ describe("pa worker chat more", () => {
     await boot.worker.runOnce();
     expect(boot.store.read("todos", todosFileSchema, { version: 1, items: [] }).items[0]?.date).toBeNull();
     expect(lumiMessage(boot)?.card?.status).toBe("pending");
+
+    const openId = "t_onceopen0001";
+    const open = makeTodo({ id: openId, title: "还能改", date: "2026-12-10", time: "09:00" });
+    const bootOpen = bootChat({
+      runChat: async () => ({
+        ok: true,
+        output: validEditTodoOutput(openId, { title: "不该写上" }),
+        tokens: 1,
+      }),
+    });
+    seedStore(bootOpen.store, { todos: [open], goals: [makeGoal()] });
+    enqueueChatSend(bootOpen.store, "改", bootOpen.clock.now());
+    await bootOpen.worker.runOnce();
+    await flushMicrotasks();
+    await bootOpen.worker.runOnce();
+    const lumiOpen = lumiMessage(bootOpen)!;
+    expect(lumiOpen.card?.status).toBe("pending");
+    markTodoDone(bootOpen.store, openId);
+    enqueueEvent(
+      bootOpen.store,
+      { userId: CHAT_USER, type: "card_confirm", payload: { messageId: lumiOpen.id, edits: null } },
+      bootOpen.clock.now(),
+    );
+    await bootOpen.worker.runOnce();
+    expect(bootOpen.store.read("todos", todosFileSchema, { version: 1, items: [] }).items[0]?.title).toBe("还能改");
+    expect(lumiMessage(bootOpen)?.card?.status).toBe("pending");
+
+    const doneId = "t_alreadydone1";
+    const done = makeTodo({ id: doneId, title: "已经完成", status: "done", doneAt: ISO });
+    const bootDone = bootChat({
+      runChat: async () => ({
+        ok: true,
+        output: validEditTodoOutput(doneId, { title: "不该出卡" }),
+        tokens: 1,
+      }),
+    });
+    seedStore(bootDone.store, { todos: [done], goals: [makeGoal()] });
+    enqueueChatSend(bootDone.store, "改", bootDone.clock.now());
+    await bootDone.worker.runOnce();
+    await flushMicrotasks();
+    await bootDone.worker.runOnce();
+    expect(lumiMessage(bootDone)?.card).toBeNull();
+    expect(bootDone.store.read("todos", todosFileSchema, { version: 1, items: [] }).items[0]?.title).toBe("已经完成");
+  });
+
+  it("回归: todo_edit 可改重复规则;对话修改卡带 repeat 不出卡", async () => {
+    const original = { everyMinutes: 60 as const, from: "09:00", to: "18:00", days: "weekdays" as const };
+    const next = { everyMinutes: 30 as const, from: "10:00", to: "17:00", days: "everyday" as const };
+    const repeat = makeTodo({
+      id: "t_repeat000002",
+      kind: "repeat",
+      date: null,
+      time: null,
+      remind: "none",
+      repeat: original,
+    });
+    const viaEdit = bootChat();
+    seedStore(viaEdit.store, { todos: [structuredClone(repeat)], goals: [makeGoal()] });
+    enqueueEvent(
+      viaEdit.store,
+      { userId: CHAT_USER, type: "todo_edit", payload: { todoId: repeat.id, fields: { repeat: next } } },
+      viaEdit.clock.now(),
+    );
+    await viaEdit.worker.runOnce();
+    expect(viaEdit.store.read("todos", todosFileSchema, { version: 1, items: [] }).items[0]?.repeat).toEqual(next);
+
+    const boot = bootChat({
+      runChat: async () => ({
+        ok: true,
+        output: {
+          reply: "要改重复。",
+          intent: "edit",
+          card: { kind: "edit", target: "todo", id: repeat.id, changes: { repeat: next } },
+          autoWatch: null,
+        } as unknown as ChatOutput,
+        tokens: 1,
+      }),
+    });
+    seedStore(boot.store, { todos: [structuredClone(repeat)], goals: [makeGoal()] });
+    enqueueChatSend(boot.store, "改重复", boot.clock.now());
+    await boot.worker.runOnce();
+    await flushMicrotasks();
+    await boot.worker.runOnce();
+    expect(lumiMessage(boot)?.card).toBeNull();
+    expect(boot.store.read("todos", todosFileSchema, { version: 1, items: [] }).items[0]?.repeat).toEqual(original);
   });
 
   it("AC-10: edit 卡 id 不属于用户时 job_done 只写回复不出卡", async () => {
@@ -340,14 +474,14 @@ describe("pa worker chat more", () => {
     const boot = bootChat({
       runChat: async () => ({ ok: true, output: validProgressOutput(GOAL_A), tokens: 1 }),
     });
-    seedStore(boot.store, {
-      goals: [makeGoal({ id: GOAL_A, status: "achieved", endedAt: ISO })],
-    });
+    seedStore(boot.store, { goals: [makeGoal({ id: GOAL_A })] });
     enqueueChatSend(boot.store, "进展", boot.clock.now());
     await boot.worker.runOnce();
     await flushMicrotasks();
     await boot.worker.runOnce();
     const lumi = lumiMessage(boot)!;
+    expect(lumi.card?.status).toBe("pending");
+    markGoalEnded(boot.store, GOAL_A);
     enqueueEvent(
       boot.store,
       { userId: CHAT_USER, type: "card_confirm", payload: { messageId: lumi.id, edits: null } },
@@ -355,7 +489,21 @@ describe("pa worker chat more", () => {
     );
     await boot.worker.runOnce();
     expect(boot.store.read("todos", todosFileSchema, { version: 1, items: [] }).items).toHaveLength(0);
+    expect(boot.store.read("goals", goalsFileSchema, { version: 1, items: [] }).items[0]?.context).toHaveLength(0);
     expect(lumiMessage(boot)?.card?.status).toBe("pending");
+
+    const ended = bootChat({
+      runChat: async () => ({ ok: true, output: validProgressOutput(GOAL_A), tokens: 1 }),
+    });
+    seedStore(ended.store, {
+      goals: [makeGoal({ id: GOAL_A, status: "achieved", endedAt: ISO })],
+    });
+    enqueueChatSend(ended.store, "进展", ended.clock.now());
+    await ended.worker.runOnce();
+    await flushMicrotasks();
+    await ended.worker.runOnce();
+    expect(lumiMessage(ended)?.card).toBeNull();
+    expect(ended.store.read("todos", todosFileSchema, { version: 1, items: [] }).items).toHaveLength(0);
   });
 
   it("AC-14: 合格 autoWatch 新建 auto 追踪并多一条告知消息", async () => {

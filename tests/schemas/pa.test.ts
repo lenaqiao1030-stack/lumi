@@ -425,6 +425,34 @@ describe("pa schemas", () => {
     ).toBe(false);
   });
 
+  it("P-19: memory_edit 支持 set_markdown 全文保存", () => {
+    const body = "# 关于你\n\n保存\n\n# Lumi 记下的\n\n";
+    const result = enqueue(
+      emptyEvents(),
+      {
+        userId: USER,
+        type: "memory_edit",
+        payload: { action: "set_markdown", text: body },
+      } as unknown as Parameters<typeof enqueue>[1],
+      NOW,
+      () => 0,
+    );
+    expect(result.created).toBe(true);
+    expect(eventSchema.safeParse(result.event).success).toBe(true);
+    const tooLong = "x".repeat(65537);
+    expect(() =>
+      enqueue(
+        emptyEvents(),
+        {
+          userId: USER,
+          type: "memory_edit",
+          payload: { action: "set_markdown", text: tooLong },
+        } as unknown as Parameters<typeof enqueue>[1],
+        NOW,
+      ),
+    ).toThrow(ZodError);
+  });
+
   it("AC-7: 每种事件都能入队;空 fields 与已删除的五种事件类型被拒绝", () => {
     const accepted: Array<[Event["type"], Event["payload"]]> = [
       ["chat_send", { text: "你好", context: null }],

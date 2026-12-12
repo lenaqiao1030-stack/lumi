@@ -80,6 +80,16 @@ export const autoWatchSchema = z.strictObject({
   category: z.enum(["work", "study", "health", "money", "relationship", "other"]),
 });
 
+export const memoryWriteSchema = z.strictObject({
+  text: z.string().min(1).max(60),
+  replaceLine: z.number().int().min(1).nullable(),
+});
+
+export const forgetSchema = z.strictObject({
+  lines: z.array(z.number().int().min(1)).max(20),
+  contextIds: z.array(z.string()).max(20),
+});
+
 const draftCardSchema = z.discriminatedUnion("kind", [
   draftGoalSchema,
   draftTodoSchema,
@@ -91,11 +101,18 @@ const draftCardSchema = z.discriminatedUnion("kind", [
 export const chatOutputSchema = z
   .strictObject({
     reply: z.string().min(1).max(300),
-    intent: z.enum(["goal", "todo", "watch", "edit", "progress", "answer", "refuse"]),
+    intent: z.enum(["goal", "todo", "watch", "edit", "progress", "answer", "refuse", "remember", "forget"]),
     card: draftCardSchema.nullable(),
     autoWatch: autoWatchSchema.nullable().optional(),
+    memory: memoryWriteSchema.nullable().optional(),
+    forget: forgetSchema.nullable().optional(),
   })
   .refine((output) => {
+    const memory = output.memory ?? null;
+    const forget = output.forget ?? null;
+    if (output.intent === "remember") return memory !== null && forget === null && output.card === null;
+    if (output.intent === "forget") return forget !== null && memory === null && output.card === null;
+    if (forget !== null) return false;
     if (output.intent === "goal") return output.card?.kind === "goal";
     if (output.intent === "todo") return output.card?.kind === "todo";
     if (output.intent === "watch") return output.card?.kind === "watch";

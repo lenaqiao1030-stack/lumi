@@ -4,8 +4,9 @@ import { describe, expect, it } from "vitest";
 import { renderReportSection } from "../../src/page/render.js";
 import { requestPath } from "../../src/cli/main.js";
 import { DEFAULT_RULES, parseRules } from "../../src/pa/rules.js";
-import { briefingsFileSchema, eventsFileSchema, memoryFileSchema, type MemoryFile, type Report } from "../../src/schemas/index.js";
-import { COPY, dateLabel } from "../../src/server/copy.js";
+import { briefingsFileSchema, eventsFileSchema, type Report } from "../../src/schemas/index.js";
+import { readMemoryMd, sampleMemoryMd, writeMemoryMd } from "../helpers/memory-md-kit.js";
+import { COPY } from "../../src/server/copy.js";
 import { renderGoals, renderReminders, renderSuggestions, renderTodos } from "../../src/server/pages/board.js";
 import { renderPage } from "../../src/server/pages/layout.js";
 import { dialog } from "../../src/server/pages/parts.js";
@@ -148,13 +149,15 @@ describe("P-04 页面骨架", () => {
     expect(detail.body).toContain('<a href="/" aria-current="page">看板</a>');
   });
 
-  it("AC-4: 没有记忆时显示空状态和五条原则;dailyMax 与记忆日期来自数据和规则", async () => {
+  it("AC-4: /about 为单块记忆文本框与原则;dailyMax 与记忆正文来自规则与 memory.md", async () => {
     const harness = createHarness();
     const page = await harness.handler(getRequest("/about", {}, harness.port));
-    expect(page.body).toContain(COPY.aboutYouEmpty);
-    expect(page.body).toContain(COPY.memoryEmpty);
-    expect(page.body).toContain(COPY.aboutYouHint);
-    expect(page.body).toContain(COPY.memoryHint);
+    expect(page.body).toContain("<textarea");
+    expect(page.body).toContain("# 关于你");
+    expect(page.body).toContain("# Lumi 记下的");
+    expect(page.body).toContain("100");
+    expect(page.body).not.toContain(COPY.memoryEmpty);
+    expect(page.body).not.toContain("更新 · 来自对话");
     expect(page.body).toContain(COPY.principle1);
     expect(page.body).toContain("每天最多 10 件");
     expect(page.body).toContain(COPY.principle3);
@@ -162,45 +165,22 @@ describe("P-04 页面骨架", () => {
     expect(page.body).toContain(COPY.principle5);
     expect(page.body).toContain('<p class="muted">版本 0.1</p>');
 
-    const parsed = parseRules('{"decide":{"dailyMax":7}}');
+    const parsed = parseRules('{"decide":{"dailyMax":7},"memory":{"loadLines":20}}');
     expect(parsed.invalidKeys).toEqual([]);
     const tuned = createHarness({ rules: parsed.rules });
-    const updatedAt = "2026-12-16T03:00:00.000Z";
-    const memory: MemoryFile = {
-      version: 1,
-      nextFactNumber: 3,
-      aboutYou: { text: "住在<上海>", savedAt: null },
-      items: [
-        {
-          id: "m1",
-          userId: "me",
-          text: "喜欢早起",
-          kind: "preference",
-          source: { messageId: null, at: updatedAt },
-          createdAt: updatedAt,
-          updatedAt,
-        },
-        {
-          id: "m2",
-          userId: "other",
-          text: "不该看见",
-          kind: "fact",
-          source: { messageId: null, at: updatedAt },
-          createdAt: updatedAt,
-          updatedAt,
-        },
-      ],
-    };
-    tuned.store.write("memory", memoryFileSchema, memory);
+    const md = sampleMemoryMd(new Date(2026, 11, 16, 3, 0, 0)).replace(
+      "在找 AI 产品经理的工作,base 北京。",
+      "住在<上海>",
+    );
+    writeMemoryMd(tuned.store, md);
     const about = await tuned.handler(getRequest("/about", {}, tuned.port));
     expect(about.body).toContain("每天最多 7 件");
     expect(about.body).not.toContain("每天最多 10 件");
+    expect(about.body).toContain("20");
     expect(about.body).toContain("住在&lt;上海&gt;");
     expect(about.body).not.toContain("住在<上海>");
-    expect(about.body).toContain("喜欢早起");
-    expect(about.body).toContain(dateLabel(new Date(updatedAt)) + " 更新 · 来自对话");
-    expect(about.body).not.toContain("不该看见");
-    expect(about.body).not.toContain(COPY.aboutYouEmpty);
+    expect(about.body).toContain("资料优先给中文来源");
+    expect(readMemoryMd(tuned.store)).toContain("住在<上海>");
   });
 
   it("AC-5: /briefings 301 到 /news;不存在的往期 404", async () => {

@@ -25,6 +25,14 @@ export {
 } from "./worker.js";
 export { DEFAULT_RULES, parseRules, type Rules } from "./rules.js";
 export {
+  EMPTY_MEMORY_MD,
+  deleteLines,
+  insertMemory,
+  loadForModel,
+  memoryBody,
+  replaceLine,
+} from "./memory-md.js";
+export {
   buildChatInput,
   confirmEditCard,
   confirmGoalCard,

@@ -1,3 +1,4 @@
+import { EMPTY_MEMORY_MD } from "../pa/memory-md.js";
 import { enqueue, newId, type EnqueueInput } from "../pa/index.js";
 import type { Rules } from "../pa/rules.js";
 import { renderReportSection } from "../page/render.js";
@@ -6,18 +7,16 @@ import {
   eventsFileSchema,
   goalsFileSchema,
   jobsFileSchema,
-  memoryFileSchema,
   messagesFileSchema,
   noticesFileSchema,
   todosFileSchema,
   watchesFileSchema,
   type Briefing,
-  type MemoryFile,
   type Report,
 } from "../schemas/index.js";
 import type { Store } from "../store/index.js";
 import { COPY } from "./copy.js";
-import { renderAboutPage, viewMemory } from "./pages/about.js";
+import { renderAboutPage } from "./pages/about.js";
 import { boardReminders, renderBoardPage, renderReminders } from "./pages/board.js";
 import { renderChatPage } from "./pages/chat.js";
 import { renderDemoPage } from "./pages/demo.js";
@@ -81,12 +80,6 @@ export interface HandlerContext {
   undoState?: UndoState;
 }
 
-const EMPTY_MEMORY: MemoryFile = {
-  version: 1,
-  nextFactNumber: 1,
-  aboutYou: { text: "", savedAt: null },
-  items: [],
-};
 const FORM_WAIT_MS = 1000;
 const BRIEFING_ID = /^b_\d{4}-\d{2}-\d{2}_[a-z0-9]{4}$/;
 const REPORT_ID = /^\d{4}-\d{2}-\d{2}-ai$/;
@@ -599,7 +592,23 @@ export function createHandler(ctx: HandlerContext): (req: AppRequest) => Promise
       now,
       slowHintSec: ctx.rules.assistant.slowHintSec,
       csrf: ctx.csrfToken,
+      undoActive: (undoId) => ctx.undoState?.isActive(undoId, now) != null,
     });
+  }
+
+  async function postAbout(fields: URLSearchParams): Promise<AppResponse> {
+    if (fields.get("action") !== "set_markdown") return badForm();
+    const text = fields.get("text") ?? "";
+    if (textChars(text) > 65536) return badForm();
+    return submit(
+      {
+        type: "memory_edit",
+        payload: { action: "set_markdown", text },
+        dedupeKey: "form:" + fields.get("nonce"),
+      },
+      "/about",
+      false,
+    );
   }
 
   function textChars(text: string): number {
@@ -649,11 +658,12 @@ export function createHandler(ctx: HandlerContext): (req: AppRequest) => Promise
       const cardPost = /^\/cards\/([^/]+)\/(confirm|decline)$/.exec(target.pathname);
       const watchRemove = /^\/watches\/(w_[a-z0-9]{12})\/remove$/.exec(target.pathname);
       const chatPost = target.pathname === "/chat";
-      if (todoPost !== null || undoPost !== null || goalPost !== null || noticePost !== null || clockPost || chatPost || cardPost !== null || watchRemove !== null) {
+      if (todoPost !== null || undoPost !== null || goalPost !== null || noticePost !== null || clockPost || chatPost || cardPost !== null || watchRemove !== null || route.kind === "about") {
         const nonce = fields.get("nonce");
         if (nonce === null || !FORM_NONCE.test(nonce)) return badForm();
       }
       if (chatPost) return postChat(fields);
+      if (route.kind === "about") return postAbout(fields);
       if (watchRemove !== null) {
         const watchId = watchRemove[1];
         if (watchId === undefined) return notFound();
@@ -737,17 +747,15 @@ export function createHandler(ctx: HandlerContext): (req: AppRequest) => Promise
     if (route.kind === "board") return boardResponse(target.query, null);
     if (route.kind === "watches") return html(200, renderWatchesPage(frame));
     if (route.kind === "about") {
-      const memory = viewMemory(
-        ctx.store.read("memory", memoryFileSchema, EMPTY_MEMORY),
-        ctx.userId,
-      );
+      const text = ctx.store.readText?.("memory_md", EMPTY_MEMORY_MD) ?? EMPTY_MEMORY_MD;
       return html(
         200,
         renderAboutPage({
           ...frame,
-          aboutText: memory.aboutText,
-          facts: memory.facts,
+          text,
+          loadLines: ctx.rules.memory.loadLines,
           dailyMax: ctx.rules.decide.dailyMax,
+          csrf: ctx.csrfToken,
         }),
       );
     }

@@ -269,7 +269,6 @@ describe("server handler", () => {
     const about = await handler(getRequest("/about", {}, port));
     expect(about.status).toBe(200);
     expect(about.body).toContain("关于 Lumi");
-    expect(about.body).toContain("还没有写。");
     expect(about.body).not.toContain("事件收件箱管可靠");
   });
 

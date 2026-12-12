@@ -44,7 +44,7 @@ async function runChatOutput(
   options: ChatBootOptions = {},
   text = "话说",
 ) {
-  const boot = bootChat(options);
+  const boot = bootChat({ ...options, runChat });
   enqueueChatSend(boot.store, text, boot.clock.now());
   await boot.worker.runOnce();
   await flushMicrotasks();
@@ -162,7 +162,6 @@ describe("pa worker chat more", () => {
 
     const viaEdit = bootChat();
     seedStore(viaEdit.store, { todos: [structuredClone(todo)], goals: [makeGoal()] });
-    viaEdit.setNow(new Date(2026, 11, 12, 10, 0, 0));
     enqueueEvent(
       viaEdit.store,
       { userId: CHAT_USER, type: "todo_edit", payload: { todoId, fields: { date: "2026-12-20", time: "14:30" } } },

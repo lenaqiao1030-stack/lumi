@@ -26,13 +26,27 @@ export {
 export { DEFAULT_RULES, parseRules, type Rules } from "./rules.js";
 export {
   buildChatInput,
+  confirmEditCard,
   confirmGoalCard,
+  confirmProgressCard,
   confirmTodoCard,
+  confirmWatchCard,
+  correctSchedule,
   correctTodoCard,
+  createAutoWatch,
+  defaultUntil,
+  gateAutoWatch,
+  linkAutoWatch,
   nextWatchCheck,
   parseGoalCard,
   parseTodoCard,
+  prepareEditCard,
+  prepareProgressCard,
+  readEditCard,
+  readProgressCard,
+  readWatchCard,
   type ChatBuildData,
+  type ChatEntry,
   type ChatJobInput,
 } from "./chat.js";
 export { finishJob, newChatJob, staleJobs } from "./jobs.js";

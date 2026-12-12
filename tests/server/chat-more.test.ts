@@ -72,7 +72,9 @@ describe("server chat more", () => {
       ctx: "todo:t_deadbeefdead",
     });
     expect(bad.headers.location).toBe("/chat");
-    const ignored = invalidBoot.store.read("events", eventsFileSchema, { version: 1, items: [] }).items.at(-1);
+    const ignored = invalidBoot.store
+      .read("events", eventsFileSchema, { version: 1, items: [] })
+      .items.find((row) => row.type === "chat_send");
     expect(ignored?.payload).toEqual({ text: "你好", context: null });
   });
 
@@ -249,7 +251,8 @@ describe("server chat more", () => {
     ] as const;
     for (const row of cases) {
       for (const status of ["pending", "confirmed", "declined"] as const) {
-        const id = `c_card${row.kind}${status[0]}`;
+        const kindCode = row.kind === "watch" ? "w" : row.kind === "edit" ? "e" : "p";
+        const id = `c_${kindCode}${status[0]}0000000000`;
         const data =
           row.kind === "watch"
             ? { query: "OpenAI 发布会", until: "2027-01-01" }

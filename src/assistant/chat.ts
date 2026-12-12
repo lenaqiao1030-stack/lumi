@@ -16,6 +16,11 @@ const ROLE_PROMPT = [
   "能替用户盯的外部信息，例如公司招聘页或发布会日期，写进 watchQuery 或 withGoalWatch。健康、钱、感情相关不写。",
   "发邮件、发消息、打电话、下单、付款这类做不到的事，intent 填 refuse，在 reply 里直说做不到，并给一个能做的替代，例如记成待办或提醒。",
   "其余情况 intent 填 answer，只回复。",
+  "用户要求盯一件外部的事、有变化告诉他时，intent 填 watch，并给出追踪卡。",
+  "用户要改已有待办或目标的时间、标题、提醒、所属目标，或改一条追踪盯的内容和截止日期时，intent 填 edit，并给出修改确认卡，id 只能用列表或入口对象里的编号，只写要改的字段。",
+  "用户说一件挂在目标下的事做完了、进展如何时，intent 填 progress，并给出进展确认卡，youDo 只写用户明确说出的下一步。",
+  "对话里出现和用户目标或待办有关、值得定期看看的外部动态，而用户没有要求时，可以填 autoWatch，并写一句原因。健康、钱、感情相关不填，不确定就不填。",
+  "有入口对象时，用户说的「这个」「它」指的就是它。",
 ].join("\n");
 
 function taskText(input: ChatJobInput): string {
@@ -56,7 +61,7 @@ export async function runChat(input: ChatJobInput, deps: CallDeps): Promise<Chat
     rolePrompt: ROLE_PROMPT,
     aboutYou: input.aboutYou,
     memory: input.memory,
-    entry: null,
+    entry: input.entry === null ? null : { label: input.entry.label, text: input.entry.text, untrusted: false },
     goalContext: input.goals.flatMap((goal) =>
       goal.context.map((item) => ({
         label: `目标「${goal.title}」· ${item.label}`,

@@ -59,6 +59,18 @@ export function dialog(input: {
   ].join("");
 }
 
+export function renderAskBar(input: { goalId: string; csrf: string; skipHref: string }): string {
+  const form = postForm({
+    action: "/chat",
+    csrf: input.csrf,
+    fields: { ctx: "goal:" + input.goalId },
+    buttons: [{ label: COPY.chatSend, role: "primary" }],
+    body: `<input name="text" maxlength="500" required>`,
+  });
+  const skip = `<a href="${escapeHtml(input.skipHref)}">${escapeHtml(COPY.askSkip)}</a>`;
+  return `<div class="ask"><p>${escapeHtml(COPY.askHow)}</p>${form}${skip}</div>`;
+}
+
 export function toast(input: { text: string; undoId: string; seconds: number; form: string }): string {
   const seconds = Number.isInteger(input.seconds) && input.seconds > 0 ? input.seconds : 0;
   return `<div class="toast" data-undo="${escapeHtml(input.undoId)}" style="animation-delay: ${seconds}s"><p>${escapeHtml(input.text)}</p>${input.form}</div>`;

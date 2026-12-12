@@ -121,7 +121,7 @@ describe("buildChatInput entry", () => {
     for (const row of cases) {
       const message = makeMessage({ text: "改一下这个", context: row.context });
       const input = buildChatInput(
-        chatBuildData({ goals: [goal], todos: [todo], messages: [message] }),
+        chatBuildData({ goals: [goal], todos: [todo], messages: [message], watches: [watch] }),
         message,
         "j_job000000001",
         DEFAULT_RULES,

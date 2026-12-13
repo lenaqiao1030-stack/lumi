@@ -1,4 +1,5 @@
 import { escapeHtml } from "../../page/render.js";
+import { shiftDate } from "../../pa/attention.js";
 import { localDate } from "../../pa/clock.js";
 import { nextRepeatStart, repeatSlots, repeatSummary, repeatToday } from "../../pa/repeat.js";
 import { sortedOpen, timeLabel } from "../../pa/todos.js";
@@ -14,14 +15,15 @@ import {
   materialsFileSchema,
   todosFileSchema,
   watchesFileSchema,
+  type Material,
   type Run,
   type Todo,
   type Watch,
 } from "../../schemas/index.js";
 import type { Store } from "../../store/index.js";
-import { COPY, dateWeekLabel } from "../copy.js";
+import { COPY, dateLabel, dateWeekLabel } from "../copy.js";
 import { renderPage } from "./layout.js";
-import { dialog, postForm, type FormButton } from "./parts.js";
+import { dialog, hint, postForm, type FormButton } from "./parts.js";
 
 export interface FieldErrors {
   title?: string;
@@ -503,6 +505,80 @@ function metaLine(row: TodoRow): string {
   return `<p class="muted">${escapeHtml(head)}${goal}</p>`;
 }
 
+function briefDayLabel(updatedAt: string, now: Date): string {
+  const at = new Date(updatedAt);
+  if (Number.isNaN(at.getTime())) return dateLabel(now);
+  const day = localDate(at);
+  const today = localDate(now);
+  if (day === today) return COPY.watchToday;
+  const yesterday = shiftDate(today, -1);
+  if (yesterday !== null && day === yesterday) return COPY.watchYesterday;
+  return dateLabel(at);
+}
+
+function httpHref(url: string): string | null {
+  try {
+    const parsed = new URL(url);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
+    return url;
+  } catch {
+    return null;
+  }
+}
+
+function renderBriefBlock(material: Material, now: Date): string {
+  if (material.content.type !== "brief") return "";
+  const recent = material.content.recent
+    .map((item) => {
+      const marks = item.sourceIds
+        .map((id) => `<a href="#src-${escapeHtml(material.id)}-${escapeHtml(id)}">[${escapeHtml(id)}]</a>`)
+        .join("");
+      const decision = item.needsDecision ? ` · <a href="/">${escapeHtml(COPY.materialsPending)}</a>` : "";
+      return `<li><p>${escapeHtml(item.text)}${marks}${decision}</p></li>`;
+    })
+    .join("");
+  const questions =
+    material.content.questions.length === 0
+      ? ""
+      : `<h3>${escapeHtml(COPY.materialsPrepare)}</h3><ul>${material.content.questions
+          .map((item) => `<li><p>${escapeHtml(item.text)}</p></li>`)
+          .join("")}</ul>`;
+  const sources = material.sources
+    .map((source) => {
+      const href = httpHref(source.url);
+      const title =
+        href === null
+          ? escapeHtml(source.title)
+          : `<a href="${escapeHtml(href)}" target="_blank" rel="noopener noreferrer">${escapeHtml(source.title)}</a>`;
+      return `<span id="src-${escapeHtml(material.id)}-${escapeHtml(source.id)}">${escapeHtml(source.id)} · ${title}</span>`;
+    })
+    .join(" ");
+  const sourceLine = sources.length === 0 ? "" : `<p>${sources}</p>`;
+  return [
+    "<section>",
+    `<div class="news-head"><h2>${escapeHtml(COPY.materialsTitle)}</h2>${hint(COPY.materialsHint)}</div>`,
+    `<p>${escapeHtml(COPY.materialsBrief(briefDayLabel(material.updatedAt, now)))}</p>`,
+    `<h3>${escapeHtml(COPY.materialsRecent)}</h3>`,
+    `<ul>${recent}</ul>`,
+    questions,
+    sourceLine,
+    "</section>",
+  ].join("");
+}
+
+export function renderTodoMaterials(input: {
+  todoId: string;
+  userId: string;
+  materials: readonly Material[];
+  now: Date;
+}): string {
+  const brief = input.materials.find(
+    (item) => item.userId === input.userId && item.todoId === input.todoId && item.type === "brief",
+  );
+  if (brief === undefined) return "";
+  return renderBriefBlock(brief, input.now);
+}
+
 export function renderTodoDetailPage(input: {
   row: TodoRow;
   csrf: string;
@@ -510,6 +586,7 @@ export function renderTodoDetailPage(input: {
   now: Date;
   watches: readonly Watch[];
   runs: readonly Run[];
+  materials?: readonly Material[];
   dialog?: string;
   toast?: string;
   top?: string;
@@ -519,6 +596,12 @@ export function renderTodoDetailPage(input: {
     `<p><a href="/">${escapeHtml(COPY.backBoard)}</a></p>`,
     `<header class="todo-head"><h1>${escapeHtml(row.title)}</h1>${menu(row, input.csrf, `/todos/${row.id}`, "detail")}</header>`,
     metaLine(row),
+    renderTodoMaterials({
+      todoId: row.id,
+      userId: input.userId,
+      materials: input.materials ?? [],
+      now: input.now,
+    }),
     renderTodoWatchSection({
       todoId: row.id,
       userId: input.userId,

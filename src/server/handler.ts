@@ -7,6 +7,7 @@ import {
   eventsFileSchema,
   goalsFileSchema,
   jobsFileSchema,
+  materialsFileSchema,
   messagesFileSchema,
   noticesFileSchema,
   runsFileSchema,
@@ -464,6 +465,7 @@ export function createHandler(ctx: HandlerContext): (req: AppRequest) => Promise
     const custom = dialogHtml(data, path, query, override);
     const watches = ctx.store.read("watches", watchesFileSchema, { version: 1, items: [] }).items;
     const runs = ctx.store.read("runs", runsFileSchema, { version: 1, items: [] }).items;
+    const materials = ctx.store.read("materials", materialsFileSchema, { version: 1, items: [] }).items;
     return html(status, renderTodoDetailPage({
       row,
       csrf: ctx.csrfToken,
@@ -471,6 +473,7 @@ export function createHandler(ctx: HandlerContext): (req: AppRequest) => Promise
       now,
       watches,
       runs,
+      materials,
       dialog: custom ?? frame.dialog,
       toast: frame.toast,
       top: frame.top,
@@ -674,7 +677,7 @@ export function createHandler(ctx: HandlerContext): (req: AppRequest) => Promise
     const undoPost = /^\/undo\/(u_[a-z0-9]{12})$/.exec(target.pathname);
     const noticePost = /^\/notices\/(n_[a-z0-9]{12})\/dismiss$/.exec(target.pathname);
     const clockPost = target.pathname === "/clock";
-    const suggestionPost = /^\/suggestions\/(s_[a-z0-9]{12})\/(keep|retain)$/.exec(target.pathname);
+    const suggestionPost = /^\/suggestions\/(s_[a-z0-9]{12})\/(keep|retain|view)$/.exec(target.pathname);
 
     if (method === "POST") {
       if (!allowedOrigin(header(req.headers, "origin"), ctx.port)) return forbidden();
@@ -754,11 +757,20 @@ export function createHandler(ctx: HandlerContext): (req: AppRequest) => Promise
       if (suggestionPost !== null) {
         const id = suggestionPost[1];
         const action = suggestionPost[2];
-        if (id === undefined || (action !== "keep" && action !== "retain")) return notFound();
-        const owned = ctx.store
+        if (id === undefined || (action !== "keep" && action !== "retain" && action !== "view")) return notFound();
+        const card = ctx.store
           .read("suggestions", suggestionsFileSchema, { version: 1, items: [] })
-          .items.some((item) => item.id === id && item.userId === ctx.userId);
-        if (!owned) return notFound();
+          .items.find((item) => item.id === id && item.userId === ctx.userId);
+        if (card === undefined) return notFound();
+        if (action === "view") {
+          await runEvent({
+            type: "suggestion_act",
+            payload: { suggestionId: id, action },
+            dedupeKey: "form:" + fields.get("nonce"),
+          });
+          if (card.kind === "ready" && card.todoId !== null) return redirect(303, "/todos/" + card.todoId);
+          return redirect(303, safeRet(fields.get("ret")));
+        }
         return submit(
           { type: "suggestion_act", payload: { suggestionId: id, action }, dedupeKey: "form:" + fields.get("nonce") },
           safeRet(fields.get("ret")),

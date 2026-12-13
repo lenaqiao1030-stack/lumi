@@ -1,4 +1,4 @@
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { describe, expect, it, afterEach, beforeEach } from "vitest";
 import { runServe } from "../../src/cli/serve.js";
 import type { CliDeps } from "../../src/cli/run.js";
@@ -177,5 +177,10 @@ describe("pnpm lumi serve watch check", () => {
     await runServe(harness);
     expect(sawCheck).toBe(true);
     expect(DEFAULT_RULES.watch.checkAt).toBe("09:00");
+  });
+
+  it("AC-23: serve 扫描器来源包含 brief 到点", () => {
+    const source = readFileSync("src/cli/serve.ts", "utf8");
+    expect(source).toContain("briefSource");
   });
 });

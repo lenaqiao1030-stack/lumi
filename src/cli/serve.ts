@@ -63,11 +63,27 @@ function readInjectedRunBrief(deps: CliDeps): ((input: BriefJobInput) => Promise
   return value as (input: BriefJobInput) => Promise<BriefRun>;
 }
 
-function readInjectedRunCheck(deps: CliDeps): ((input: CheckJobInput) => Promise<CheckRun>) | undefined {
+type CheckProgressHooks = {
+  onProgress?: (progress: { stage: "search" | "write" | "verify"; pagesRead: number }) => void;
+};
+
+export function forwardRunCheck(
+  injected: ((input: CheckJobInput, hooks?: CheckProgressHooks) => Promise<CheckRun>) | undefined,
+  pipeline: (input: CheckJobInput, hooks?: CheckProgressHooks) => Promise<CheckRun>,
+  input: CheckJobInput,
+  hooks?: CheckProgressHooks,
+): Promise<CheckRun> {
+  if (injected !== undefined) return injected(input, hooks);
+  return pipeline(input, hooks);
+}
+
+function readInjectedRunCheck(
+  deps: CliDeps,
+): ((input: CheckJobInput, hooks?: CheckProgressHooks) => Promise<CheckRun>) | undefined {
   if (!("runCheck" in deps)) return undefined;
   const value = (deps as { runCheck?: unknown }).runCheck;
   if (typeof value !== "function") return undefined;
-  return value as (input: CheckJobInput) => Promise<CheckRun>;
+  return value as (input: CheckJobInput, hooks?: CheckProgressHooks) => Promise<CheckRun>;
 }
 
 function isEnoent(error: unknown): boolean {
@@ -301,10 +317,10 @@ export async function runServe(deps: CliDeps): Promise<number> {
   const runCheck =
     !configured.ok || chatModel === undefined || chatSearch === undefined
       ? undefined
-      : async (input: CheckJobInput): Promise<CheckRun> => {
-          const execute =
-            injectedCheck ??
-            ((item: CheckJobInput) =>
+      : async (input: CheckJobInput, hooks?: CheckProgressHooks): Promise<CheckRun> => {
+          const result = await forwardRunCheck(
+            injectedCheck,
+            (item, next) =>
               runCheckJob(item, {
                 model: chatModel,
                 search: chatSearch,
@@ -315,8 +331,11 @@ export async function runServe(deps: CliDeps): Promise<number> {
                 signal: deps.signal,
                 now: () => clock.now(),
                 secrets,
-              }));
-          const result = await execute(input);
+                onProgress: next?.onProgress,
+              }),
+            input,
+            hooks,
+          );
           if (!traces.has(`data/traces/${input.jobId}.jsonl`)) {
             emitTrace(traceFor(input.jobId), () => clock.now(), {
               type: "result",

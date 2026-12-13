@@ -254,4 +254,12 @@ export const COPY = {
   watchEndRemoved: "你移除了",
   watchGoalCount: (count: number) => "正在追踪 · " + String(count) + " 项",
   watchLogWhen: (when: string, query: string) => when + " · " + query,
+  suggestTitle: "Lumi 的建议",
+  suggestPending: (title: string) => "待确认 · " + title,
+  suggestTrim: "建议清理",
+  suggestSource: (title: string) => "来源：" + title,
+  suggestIdle: (days: number) => String(days) + " 天没动",
+  suggestChangeDate: "改日期",
+  suggestKeep: "保持不变",
+  suggestRetain: "保留",
 } as const;

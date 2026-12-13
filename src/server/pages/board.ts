@@ -1,6 +1,7 @@
+import { idleDayCount, visibleSuggestions } from "../../pa/attention.js";
 import { localDate } from "../../pa/clock.js";
 import { escapeHtml } from "../../page/render.js";
-import type { Notice } from "../../schemas/index.js";
+import type { Notice, Run, Suggestion, Todo } from "../../schemas/index.js";
 import { COPY } from "../copy.js";
 import { renderPage, type Bubble, type PageInput } from "./layout.js";
 import { postForm } from "./parts.js";
@@ -57,8 +58,69 @@ export function renderTodos(section = ""): string {
   return section;
 }
 
-export function renderSuggestions(): string {
-  return "";
+export function renderSuggestions(section = ""): string {
+  return section;
+}
+
+function changeHref(todoId: string, date: string, time: string | null): string {
+  const href = "/?dialog=date:" + todoId + "&d=" + date;
+  if (time === null || time.length === 0) return href;
+  return href + "&t=" + time;
+}
+
+function sourceTitle(runId: string | null, runs: readonly Run[], userId: string): string | null {
+  if (runId === null) return null;
+  const run = runs.find((item) => item.id === runId && item.userId === userId);
+  const title = run?.sources[0]?.title;
+  if (title === undefined || title.length === 0) return null;
+  return title;
+}
+
+function suggestionArticle(card: Suggestion, todo: Todo, source: string | null, now: Date, csrf: string): string {
+  if (card.proposedDate === null) return "";
+  if (card.kind === "time_change") {
+    const href = changeHref(todo.id, card.proposedDate, card.proposedTime);
+    const sourceLine = source === null ? "" : `<p>${escapeHtml(COPY.suggestSource(source))}</p>`;
+    const keep = postForm({
+      action: "/suggestions/" + card.id + "/keep",
+      csrf,
+      fields: { ret: "/" },
+      buttons: [{ label: COPY.suggestKeep, role: "secondary" }],
+    });
+    return `<article class="suggestion"><p>${escapeHtml(COPY.suggestPending(todo.title))}</p><p>${escapeHtml(card.headline)}</p>${sourceLine}<p><a href="${escapeHtml(href)}">${escapeHtml(COPY.suggestChangeDate)}</a></p>${keep}</article>`;
+  }
+  if (card.kind !== "trim") return "";
+  const href = changeHref(todo.id, card.proposedDate, null);
+  const retain = postForm({
+    action: "/suggestions/" + card.id + "/retain",
+    csrf,
+    fields: { ret: "/" },
+    buttons: [{ label: COPY.suggestRetain, role: "secondary" }],
+  });
+  const days = escapeHtml(COPY.suggestIdle(idleDayCount(todo.lastTouchedAt, now)));
+  const remove = escapeHtml("/?dialog=delete:" + todo.id);
+  return `<article class="suggestion"><p>${escapeHtml(COPY.suggestTrim)}</p><p>${escapeHtml(todo.title)}</p><p>${days}</p><p><a href="${escapeHtml(href)}">${escapeHtml(COPY.suggestChangeDate)}</a></p><p><a href="${remove}">${escapeHtml(COPY.todoDelete)}</a></p>${retain}</article>`;
+}
+
+export function renderSuggestionSection(input: {
+  suggestions: readonly Suggestion[];
+  todos: readonly Todo[];
+  runs: readonly Run[];
+  userId: string;
+  now: Date;
+  csrf: string;
+}): string {
+  const today = localDate(input.now);
+  const visible = visibleSuggestions(input.suggestions, input.todos, input.userId, today);
+  const articles: string[] = [];
+  for (const card of visible) {
+    const todo = input.todos.find((item) => item.id === card.todoId && item.userId === input.userId);
+    if (todo === undefined) continue;
+    const html = suggestionArticle(card, todo, sourceTitle(card.runId, input.runs, input.userId), input.now, input.csrf);
+    if (html.length > 0) articles.push(html);
+  }
+  if (articles.length === 0) return "";
+  return `<section class="suggestions"><h2>${escapeHtml(COPY.suggestTitle)}</h2>${articles.join("")}</section>`;
 }
 
 export function renderNewsBlock(body: string): string {
@@ -74,13 +136,13 @@ export function renderNewsBlock(body: string): string {
   ].join("");
 }
 
-export function renderBoardPage(input: Frame & { newsBody: string; todos?: string; reminders?: string; goals?: string; bubble?: Bubble }): string {
+export function renderBoardPage(input: Frame & { newsBody: string; todos?: string; reminders?: string; goals?: string; suggestions?: string; bubble?: Bubble }): string {
   const body = [
     `<h1>${escapeHtml(COPY.boardTitle)}</h1>`,
     input.reminders ?? renderReminders(),
     renderGoals(input.goals ?? ""),
     renderTodos(input.todos ?? ""),
-    renderSuggestions(),
+    renderSuggestions(input.suggestions ?? ""),
     renderNewsBlock(input.newsBody),
   ].join("");
   return renderPage({

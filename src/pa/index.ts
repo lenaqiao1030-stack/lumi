@@ -90,11 +90,24 @@ export {
 export { createUndoRegistry, type RestoreItem, type UndoEntry, type UndoRegistry } from "./undo.js";
 export { timerDedupeKey, type TimerKind } from "../schemas/pa.js";
 export {
+  buildTimeChangeDraft,
+  idleDayCount,
+  nextMonday,
+  placeDecision,
+  shiftDate,
+  trimCandidates,
+  visibleSuggestions,
+  type DecisionDraft,
+  type Placement,
+  type TimeChangeDraft,
+} from "./attention.js";
+export {
   createScanner,
   duePoints,
   reminderSources,
   remindSource,
   repeatSource,
+  trimSource,
   watchSource,
   type DuePoint,
   type ScanCursor,

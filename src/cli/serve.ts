@@ -9,7 +9,7 @@ import { ModelConfigError } from "../model/index.js";
 import type { ModelClient } from "../agent/index.js";
 import type { SearchProvider } from "../tools/index.js";
 import { createAdjustableClock, createClockOffset, localDate } from "../pa/clock.js";
-import { createScanner, reminderSources, watchSource, type TimerData } from "../pa/timers.js";
+import { createScanner, reminderSources, trimSource, watchSource, type TimerData } from "../pa/timers.js";
 import { createUndoRegistry } from "../pa/undo.js";
 import { createWorker, type BriefingJobResult } from "../pa/worker.js";
 import {
@@ -30,7 +30,7 @@ import { createModel, readConfig, readLimits, readUserId, type CliDeps } from ".
 const REPORT_ID = /^\d{4}-\d{2}-\d{2}-ai$/;
 const ERROR_CHARS = 500;
 const JOB_TRACE = /^j_[a-z0-9]{12}$/;
-const TIMER_SOURCES = [...reminderSources, watchSource];
+const TIMER_SOURCES = [...reminderSources, watchSource, trimSource];
 
 function readInjectedRunCheck(deps: CliDeps): ((input: CheckJobInput) => Promise<CheckRun>) | undefined {
   if (!("runCheck" in deps)) return undefined;

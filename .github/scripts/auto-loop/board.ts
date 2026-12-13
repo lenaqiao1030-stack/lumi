@@ -9,6 +9,16 @@ export type BoardStage = "queued" | "running" | "waiting_quota" | "in_review" | 
 
 export type BoardColumn = BoardStage | "done";
 
+export type AcceptanceConfig = {
+  build: string;
+  start: string;
+  baseUrl: string;
+  readyPath: string;
+  readyTimeoutSeconds: number;
+  maxPages: number;
+  ownerOnlyPaths: string[];
+};
+
 export type BoardConfig = {
   version: 1;
   board: { title: string; label: string };
@@ -17,6 +27,7 @@ export type BoardConfig = {
   reconcileMinutes: number;
   stallMinutes: Record<BoardStage, number>;
   recentDoneDays: number;
+  acceptance?: AcceptanceConfig;
 };
 
 export type BoardItem = {
@@ -49,7 +60,10 @@ export type BoardMemory = {
 
 export type Stall = { specPath: string; column: BoardStage; minutes: number; reason: string };
 
-export type Kick = { specPath: string; workflow: "auto-loop-dispatch.yml" | "auto-loop-adjudicate.yml" };
+export type Kick = {
+  specPath: string;
+  workflow: "auto-loop-dispatch.yml" | "auto-loop-adjudicate.yml" | "auto-loop-accept.yml";
+};
 
 export type BoardLinks = {
   boardUrl?: string;
@@ -124,16 +138,55 @@ export function parseBoardConfig(raw: unknown): { ok: true; config: BoardConfig 
     if (!isIntInRange(value, 1, 10080)) return fail(`stallMinutes.${stage} 必须是 1 到 10080 的整数`);
     stallMinutes[stage] = value;
   }
+  const config: BoardConfig = {
+    version: 1,
+    board: { title: raw.board.title, label: raw.board.label },
+    timeZone: raw.timeZone,
+    digestHour: raw.digestHour,
+    reconcileMinutes: raw.reconcileMinutes,
+    stallMinutes,
+    recentDoneDays: raw.recentDoneDays,
+  };
+  if (!("acceptance" in raw)) return { ok: true, config };
+  const acceptance = parseAcceptance(raw.acceptance);
+  if (!acceptance.ok) return acceptance;
+  return { ok: true, config: { ...config, acceptance: acceptance.acceptance } };
+}
+
+function isLocalBaseUrl(value: string): boolean {
+  const match = /^http:\/\/(127\.0\.0\.1|localhost):(\d+)$/.exec(value);
+  const portText = match?.[2];
+  if (portText === undefined) return false;
+  const port = Number(portText);
+  return port >= 1 && port <= 65535;
+}
+
+function parseAcceptance(value: unknown): { ok: true; acceptance: AcceptanceConfig } | { ok: false; error: string } {
+  if (!isRecord(value)) return fail("acceptance 必须是对象");
+  if (!nonEmptyString(value.build)) return fail("acceptance.build 无效");
+  if (!nonEmptyString(value.start)) return fail("acceptance.start 无效");
+  if (typeof value.baseUrl !== "string" || !isLocalBaseUrl(value.baseUrl)) return fail("acceptance.baseUrl 必须是本机地址");
+  if (!nonEmptyString(value.readyPath)) return fail("acceptance.readyPath 无效");
+  if (!isIntInRange(value.readyTimeoutSeconds, 1, 600)) return fail("acceptance.readyTimeoutSeconds 必须是 1 到 600 的整数");
+  if (!isIntInRange(value.maxPages, 1, 20)) return fail("acceptance.maxPages 必须是 1 到 20 的整数");
+  if (!Array.isArray(value.ownerOnlyPaths) || value.ownerOnlyPaths.length === 0) {
+    return fail("acceptance.ownerOnlyPaths 必须是非空字符串数组");
+  }
+  const ownerOnlyPaths: string[] = [];
+  for (const item of value.ownerOnlyPaths) {
+    if (!nonEmptyString(item)) return fail("acceptance.ownerOnlyPaths 必须是非空字符串数组");
+    ownerOnlyPaths.push(item);
+  }
   return {
     ok: true,
-    config: {
-      version: 1,
-      board: { title: raw.board.title, label: raw.board.label },
-      timeZone: raw.timeZone,
-      digestHour: raw.digestHour,
-      reconcileMinutes: raw.reconcileMinutes,
-      stallMinutes,
-      recentDoneDays: raw.recentDoneDays,
+    acceptance: {
+      build: value.build,
+      start: value.start,
+      baseUrl: value.baseUrl,
+      readyPath: value.readyPath,
+      readyTimeoutSeconds: value.readyTimeoutSeconds,
+      maxPages: value.maxPages,
+      ownerOnlyPaths,
     },
   };
 }
@@ -335,6 +388,7 @@ const KICK_WORKFLOW: Partial<Record<BoardStage, Kick["workflow"]>> = {
   running: "auto-loop-dispatch.yml",
   waiting_quota: "auto-loop-dispatch.yml",
   in_review: "auto-loop-adjudicate.yml",
+  ready_to_merge: "auto-loop-accept.yml",
 };
 
 export function planKicks(stalls: readonly Stall[], memory: BoardMemory): Kick[] {
@@ -577,5 +631,6 @@ export function renderStallNotice(item: BoardItem, stall: Stall, handled: string
 export function handledLine(workflow: Kick["workflow"] | undefined): string {
   if (workflow === "auto-loop-dispatch.yml") return "已触发一次派活";
   if (workflow === "auto-loop-adjudicate.yml") return "已触发一次裁决";
+  if (workflow === "auto-loop-accept.yml") return "已触发一次验收";
   return "无";
 }

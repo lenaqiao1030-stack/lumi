@@ -204,7 +204,12 @@ describe("AUTO-07 派活从最新提交开工,运行中自己定时回看", () =
     expect(triggers).toContain("auto-loop-dispatch.yml");
     expect(triggers).toContain("auto-loop-reconcile.yml");
     const timerOptions = [...triggers.matchAll(/^\s+-\s+(auto-loop-.+\.yml)\s*$/gm)].map((match) => match[1]);
-    expect(timerOptions).toEqual(["auto-loop-adjudicate.yml", "auto-loop-dispatch.yml", "auto-loop-reconcile.yml"]);
+    expect(timerOptions).toEqual([
+      "auto-loop-adjudicate.yml",
+      "auto-loop-dispatch.yml",
+      "auto-loop-reconcile.yml",
+      "auto-loop-accept.yml",
+    ]);
     expect(triggers).toContain("default: auto-loop-adjudicate.yml");
     expect(yaml).toContain("group: auto-loop-retry-timer-${{ inputs.workflow || 'auto-loop-adjudicate.yml' }}");
     expect(yaml).toContain("cancel-in-progress: true");

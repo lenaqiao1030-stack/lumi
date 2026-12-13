@@ -9,6 +9,7 @@ const EVENT_LABEL: Record<NotifyEvent, string> = {
   ready_to_merge: "可以合并",
   auto_merged: "已自动合并",
   stalled: "卡住",
+  accepted: "已验收合并",
 };
 
 const CODE_REASON_PREFIXES = [

@@ -46,6 +46,13 @@ import {
   type Watch,
 } from "../schemas/index.js";
 import type { CheckJobInput, CheckRun } from "../assistant/check.js";
+import {
+  buildTimeChangeDraft,
+  clipChars,
+  nextMonday,
+  placeDecision,
+  trimCandidates,
+} from "./attention.js";
 import type { Store } from "../store/index.js";
 import type { SearchProvider } from "../tools/index.js";
 import type { ClockOffset } from "./clock.js";
@@ -155,11 +162,12 @@ export interface BriefingJobState {
 }
 
 export interface WorkerRules {
-  decide: { dailyMax: number };
+  decide: { dailyMax: number; urgentHours?: number };
   undo: { seconds: number };
   assistant?: Rules["assistant"];
   watch?: Rules["watch"];
   memory?: Rules["memory"];
+  trim?: Rules["trim"];
 }
 
 type ChatRun =
@@ -579,9 +587,11 @@ export function createWorker(ctx: WorkerContext): Worker {
       const beforeTodo = structuredClone(todo);
       ctx.store.write("todos", todosFileSchema, completeTodo(file, todo.id, now));
       const watches = endWatches(todo.id, "todo_done", iso);
+      const suggestions = expireSuggestions(todo.id);
       remember(event.payload.undoId, `已完成「${beforeTodo.title}」`, [
         { store: "todos", id: todo.id, before: beforeTodo },
         ...watchRestore(watches),
+        ...suggestions.map((suggestion) => ({ store: "suggestions" as const, id: suggestion.id, before: suggestion })),
       ], now);
       succeed(event.id);
       return true;
@@ -749,11 +759,15 @@ export function createWorker(ctx: WorkerContext): Worker {
       return;
     }
     if (action === "next_due") {
-      const next = duePoints(drive.sources, drive.readData(), nowMs, nowMs + 30 * 86_400_000, drive.rules)[0];
+      const points = duePoints(drive.sources, drive.readData(), nowMs, nowMs + 30 * 86_400_000, drive.rules);
+      const next = points[0];
       if (next === undefined) return;
       const at = new Date(next.scheduledFor).getTime();
       moveClock(at);
-      dispatchDue(next);
+      for (const point of points) {
+        if (point.scheduledFor !== next.scheduledFor) break;
+        dispatchDue(point);
+      }
       drive.setLastScanMs(at);
       return;
     }
@@ -778,7 +792,7 @@ export function createWorker(ctx: WorkerContext): Worker {
   }
 
   function dispatchDue(point: DuePoint): void {
-    if (point.kind === "watch") {
+    if (point.kind === "watch" || point.kind === "trim") {
       enqueueTimer(point);
       return;
     }
@@ -991,6 +1005,126 @@ export function createWorker(ctx: WorkerContext): Worker {
     return /^r_[a-z0-9]{12}$/.test(value) ? value : null;
   }
 
+  function readSuggestions() {
+    return ctx.store.read("suggestions", suggestionsFileSchema, { version: 1, items: [] });
+  }
+
+  function addTimeChange(run: Run, now: Date): void {
+    if (run.status !== "ok" || run.timeChange === null) return;
+    const watch = readWatchesFile().items.find((item) => item.id === run.watchId && item.userId === ctx.userId);
+    if (watch === undefined || watch.todoId === null) return;
+    const todo = readTodos().items.find((item) => item.id === watch.todoId && item.userId === ctx.userId);
+    if (todo === undefined) return;
+    const draft = buildTimeChangeDraft(todo, run);
+    if (draft === null) return;
+    const file = readSuggestions();
+    const items = file.items.map((item) => {
+      if (item.userId !== ctx.userId || item.todoId !== todo.id || item.kind !== "time_change") return item;
+      if (item.status !== "queued" && item.status !== "shown") return item;
+      return { ...item, status: "expired" as const };
+    });
+    const placed = placeDecision(draft, items, todo, now, chatRules());
+    const parsed = suggestionSchema.safeParse({
+      id: allocate("s", new Set(items.map((item) => item.id))),
+      userId: ctx.userId,
+      kind: "time_change" as const,
+      todoId: draft.todoId,
+      goalId: null,
+      materialId: null,
+      runId: draft.runId,
+      headline: draft.headline,
+      proposedDate: draft.proposedDate,
+      proposedTime: draft.proposedTime,
+      status: placed.status,
+      queuedFor: placed.queuedFor,
+      resolution: null,
+      createdAt: now.toISOString(),
+      shownAt: placed.shownAt,
+      resolvedAt: null,
+    });
+    if (!parsed.success) return;
+    ctx.store.write("suggestions", suggestionsFileSchema, { version: file.version, items: [...items, parsed.data] });
+  }
+
+  function handleTrimDue(): void {
+    const now = ctx.clock.now();
+    const book = chatRules();
+    const todos = readTodos();
+    const monday = nextMonday(localDate(now));
+    if (monday === null) return;
+    const candidates = trimCandidates(todos.items, ctx.userId, now, book.trim.idleDays).sort((left, right) => {
+      if (left.id < right.id) return -1;
+      if (left.id > right.id) return 1;
+      return 0;
+    });
+    if (candidates.length === 0) return;
+    const file = readSuggestions();
+    const taken = new Set(file.items.map((item) => item.id));
+    const iso = now.toISOString();
+    const created: Suggestion[] = [];
+    const asked = new Set<string>();
+    for (const todo of candidates) {
+      const placed = placeDecision({ kind: "trim", proposedDate: monday, proposedTime: null }, file.items, todo, now, book);
+      const headline = clipChars(todo.title, 40);
+      const id = allocate("s", taken);
+      taken.add(id);
+      const parsed = suggestionSchema.safeParse({
+        id,
+        userId: ctx.userId,
+        kind: "trim" as const,
+        todoId: todo.id,
+        goalId: null,
+        materialId: null,
+        runId: null,
+        headline,
+        proposedDate: monday,
+        proposedTime: null,
+        status: placed.status,
+        queuedFor: placed.queuedFor,
+        resolution: null,
+        createdAt: iso,
+        shownAt: placed.shownAt,
+        resolvedAt: null,
+      });
+      if (!parsed.success) continue;
+      created.push(parsed.data);
+      asked.add(todo.id);
+    }
+    if (created.length === 0) return;
+    ctx.store.write("suggestions", suggestionsFileSchema, { version: file.version, items: [...file.items, ...created] });
+    ctx.store.write("todos", todosFileSchema, {
+      version: todos.version,
+      items: todos.items.map((item) => (asked.has(item.id) ? { ...item, trimAsked: true } : item)),
+    });
+  }
+
+  function handleSuggestion(event: Event): boolean {
+    if (event.type !== "suggestion_act") return false;
+    const action = event.payload.action;
+    const file = readSuggestions();
+    const current = file.items.find((item) => item.id === event.payload.suggestionId && item.userId === ctx.userId);
+    const open = current !== undefined && (current.status === "queued" || current.status === "shown");
+    const keep = action === "keep" && current?.kind === "time_change";
+    const retain = action === "retain" && current?.kind === "trim";
+    if (open && current !== undefined && (keep || retain)) {
+      const resolution = keep ? ("kept" as const) : ("retained" as const);
+      const parsed = suggestionSchema.safeParse({
+        ...current,
+        status: "resolved",
+        resolution,
+        resolvedAt: ctx.clock.now().toISOString(),
+      });
+      if (parsed.success) {
+        ctx.store.write("suggestions", suggestionsFileSchema, {
+          version: file.version,
+          items: file.items.map((item) => (item.id === current.id ? parsed.data : item)),
+        });
+      }
+    }
+    succeed(event.id);
+    return true;
+  }
+
   function handleCheckDone(event: Event): void {
     if (event.type !== "job_done" || event.payload.job !== "check") return;
     const payload = event.payload;
@@ -1024,6 +1158,7 @@ export function createWorker(ctx: WorkerContext): Worker {
           writeWatch({ ...watch, nextCheckAt: failedRetryNextCheckAt(now, current, minutes) });
         }
       }
+      addTimeChange(run, now);
     }
     succeed(event.id);
     pumpQueue();
@@ -1033,6 +1168,7 @@ export function createWorker(ctx: WorkerContext): Worker {
     if (event.type === "timer_due") {
       if (event.payload.kind === "remind" || event.payload.kind === "repeat") applyDue(event.payload);
       if (event.payload.kind === "watch") handleWatchDue(event.payload);
+      if (event.payload.kind === "trim") handleTrimDue();
       succeed(event.id);
       return true;
     }
@@ -1142,6 +1278,7 @@ export function createWorker(ctx: WorkerContext): Worker {
       assistant: rules.assistant ?? DEFAULT_RULES.assistant,
       watch: rules.watch ?? DEFAULT_RULES.watch,
       memory: { ...DEFAULT_RULES.memory, ...(rules.memory ?? {}) },
+      trim: { ...DEFAULT_RULES.trim, ...(rules.trim ?? {}) },
     };
   }
 
@@ -1166,7 +1303,7 @@ export function createWorker(ctx: WorkerContext): Worker {
     return ctx.store.read("jobs", jobsFileSchema, { version: 1, items: [] });
   }
 
-  function allocate(prefix: "c" | "j", taken: ReadonlySet<string>): string {
+  function allocate(prefix: "c" | "j" | "s", taken: ReadonlySet<string>): string {
     for (let attempt = 0; attempt < 64; attempt += 1) {
       const id = newId(prefix, randomShifted(attempt + taken.size));
       if (!taken.has(id)) return id;
@@ -1737,6 +1874,7 @@ export function createWorker(ctx: WorkerContext): Worker {
       handleCheckDone(event);
       return;
     }
+    if (handleSuggestion(event)) return;
     if (event.type === "memory_edit" && event.payload.action === "set_markdown") {
       writeMemoryText(normalizeNewlines(event.payload.text));
       succeed(event.id);

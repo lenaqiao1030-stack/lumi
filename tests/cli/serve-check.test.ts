@@ -81,6 +81,22 @@ function csrfFrom(html: string): string {
   return token;
 }
 
+async function jumpNextDue(
+  handler: (req: AppRequest) => Promise<AppResponse>,
+  port: number,
+  csrf: string,
+  nonce: string,
+): Promise<AppResponse> {
+  return handler(
+    postForm(
+      "/clock",
+      { action: "next_due", ret: "/demo", csrf, nonce },
+      { host: hostHeader(port), origin: `http://127.0.0.1:${port}` },
+      port,
+    ),
+  );
+}
+
 describe("pnpm lumi serve watch check", () => {
   beforeEach(() => {
     seedServeData();
@@ -112,18 +128,9 @@ describe("pnpm lumi serve watch check", () => {
           body: "",
         });
         const csrf = csrfFrom(demo.body);
-        await opts.handler(
-          postForm(
-            "/clock",
-            { action: "next_due", ret: "/demo", csrf, nonce: "nxt123456789" },
-            { host: hostHeader(opts.port), origin: `http://127.0.0.1:${opts.port}` },
-            opts.port,
-          ),
-        );
-        await new Promise((resolve) => {
-          setTimeout(resolve, 2000);
-        });
-        ac.abort();
+        await jumpNextDue(opts.handler, opts.port, csrf, "nxt123456789");
+        await jumpNextDue(opts.handler, opts.port, csrf, "nxt223456789");
+        setTimeout(() => ac.abort(), 1000);
         return { close: async () => {} };
       },
     });
@@ -159,19 +166,11 @@ describe("pnpm lumi serve watch check", () => {
           body: "",
         });
         const csrf = csrfFrom(demo.body);
-        const redirect = await opts.handler(
-          postForm(
-            "/clock",
-            { action: "next_due", ret: "/demo", csrf, nonce: "due123456789" },
-            { host: hostHeader(opts.port), origin: `http://127.0.0.1:${opts.port}` },
-            opts.port,
-          ),
-        );
+        const redirect = await jumpNextDue(opts.handler, opts.port, csrf, "due123456789");
         expect(redirect.status).toBe(303);
-        await new Promise((resolve) => {
-          setTimeout(resolve, 2000);
-        });
-        ac.abort();
+        const again = await jumpNextDue(opts.handler, opts.port, csrf, "due223456789");
+        expect(again.status).toBe(303);
+        setTimeout(() => ac.abort(), 1000);
         return { close: async () => {} };
       },
     });

@@ -134,6 +134,19 @@ export const watchSource: TimerSource = {
   },
 };
 
+export const trimSource: TimerSource = {
+  kind: "trim",
+  due(_data, fromMs, toMs, rules) {
+    const points: DuePoint[] = [];
+    for (const date of datesBetween(fromMs, toMs)) {
+      const at = atLocal(date, rules.watch.checkAt);
+      if (at === null || at <= fromMs || at > toMs) continue;
+      points.push({ kind: "trim", targetId: null, scheduledFor: new Date(at).toISOString() });
+    }
+    return points.sort(byTime);
+  },
+};
+
 export const reminderSources: readonly TimerSource[] = [remindSource, repeatSource];
 
 export function duePoints(

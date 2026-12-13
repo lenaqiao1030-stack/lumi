@@ -10,6 +10,7 @@ import {
   messagesFileSchema,
   noticesFileSchema,
   runsFileSchema,
+  suggestionsFileSchema,
   todosFileSchema,
   watchesFileSchema,
   type Briefing,
@@ -18,7 +19,7 @@ import {
 import type { Store } from "../store/index.js";
 import { COPY } from "./copy.js";
 import { renderAboutPage } from "./pages/about.js";
-import { boardReminders, renderBoardPage, renderReminders } from "./pages/board.js";
+import { boardReminders, renderBoardPage, renderReminders, renderSuggestionSection } from "./pages/board.js";
 import { renderChatPage } from "./pages/chat.js";
 import { renderDemoPage } from "./pages/demo.js";
 import { renderNewsDetailPage, renderNewsListPage } from "./pages/news.js";
@@ -377,6 +378,18 @@ export function createHandler(ctx: HandlerContext): (req: AppRequest) => Promise
     return renderReminders(boardReminders(file.items, ctx.userId, ctx.clock.now()), ctx.csrfToken);
   }
 
+  function suggestionsHtml(): string {
+    const now = ctx.clock.now();
+    return renderSuggestionSection({
+      suggestions: ctx.store.read("suggestions", suggestionsFileSchema, { version: 1, items: [] }).items,
+      todos: ctx.store.read("todos", todosFileSchema, { version: 1, items: [] }).items,
+      runs: ctx.store.read("runs", runsFileSchema, { version: 1, items: [] }).items,
+      userId: ctx.userId,
+      now,
+      csrf: ctx.csrfToken,
+    });
+  }
+
   function goalDialog(pathname: string, query: URLSearchParams, override: GoalDialogState | null): string | undefined {
     const page = pathname.startsWith("/goals/") ? pathname : "/";
     return renderGoalDialog({
@@ -405,6 +418,7 @@ export function createHandler(ctx: HandlerContext): (req: AppRequest) => Promise
       todos: renderTodoBlock(data, ctx.csrfToken),
       reminders: remindersHtml(),
       goals: renderGoalBlock(loadGoals(ctx.store, ctx.userId, now)),
+      suggestions: suggestionsHtml(),
       dialog: todoDialog ?? goals ?? frame.dialog,
       toast: frame.toast,
       top: frame.top,
@@ -660,6 +674,7 @@ export function createHandler(ctx: HandlerContext): (req: AppRequest) => Promise
     const undoPost = /^\/undo\/(u_[a-z0-9]{12})$/.exec(target.pathname);
     const noticePost = /^\/notices\/(n_[a-z0-9]{12})\/dismiss$/.exec(target.pathname);
     const clockPost = target.pathname === "/clock";
+    const suggestionPost = /^\/suggestions\/(s_[a-z0-9]{12})\/(keep|retain)$/.exec(target.pathname);
 
     if (method === "POST") {
       if (!allowedOrigin(header(req.headers, "origin"), ctx.port)) return forbidden();
@@ -671,7 +686,7 @@ export function createHandler(ctx: HandlerContext): (req: AppRequest) => Promise
       const watchStop = /^\/watches\/(w_[a-z0-9]{12})\/stop$/.exec(target.pathname);
       const watchPost = watchRemove ?? watchStop;
       const chatPost = target.pathname === "/chat";
-      if (todoPost !== null || undoPost !== null || goalPost !== null || noticePost !== null || clockPost || chatPost || cardPost !== null || watchPost !== null || route.kind === "about") {
+      if (todoPost !== null || undoPost !== null || goalPost !== null || noticePost !== null || clockPost || chatPost || cardPost !== null || watchPost !== null || suggestionPost !== null || route.kind === "about") {
         const nonce = fields.get("nonce");
         if (nonce === null || !FORM_NONCE.test(nonce)) return badForm();
       }
@@ -736,12 +751,28 @@ export function createHandler(ctx: HandlerContext): (req: AppRequest) => Promise
           false,
         );
       }
+      if (suggestionPost !== null) {
+        const id = suggestionPost[1];
+        const action = suggestionPost[2];
+        if (id === undefined || (action !== "keep" && action !== "retain")) return notFound();
+        const owned = ctx.store
+          .read("suggestions", suggestionsFileSchema, { version: 1, items: [] })
+          .items.some((item) => item.id === id && item.userId === ctx.userId);
+        if (!owned) return notFound();
+        return submit(
+          { type: "suggestion_act", payload: { suggestionId: id, action }, dedupeKey: "form:" + fields.get("nonce") },
+          safeRet(fields.get("ret")),
+          false,
+        );
+      }
       if (route.kind === "generate") return enqueueGenerate(fields);
       if (route.kind === "unknown") return notFound();
       return methodNotAllowed("GET");
     }
 
-    if (todoPost !== null || undoPost !== null || goalPost !== null || noticePost !== null || clockPost) return methodNotAllowed("POST");
+    if (todoPost !== null || undoPost !== null || goalPost !== null || noticePost !== null || clockPost || suggestionPost !== null) {
+      return methodNotAllowed("POST");
+    }
     if (todoGet !== null) {
       if (method !== "GET") return methodNotAllowed("GET");
       const id = todoGet[1];

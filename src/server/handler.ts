@@ -610,10 +610,11 @@ export function createHandler(ctx: HandlerContext): (req: AppRequest) => Promise
     const goals = ctx.store.read("goals", goalsFileSchema, { version: 1, items: [] }).items.filter((item) => item.userId === ctx.userId);
     const todos = ctx.store.read("todos", todosFileSchema, { version: 1, items: [] }).items.filter((item) => item.userId === ctx.userId);
     const watches = ctx.store.read("watches", watchesFileSchema, { version: 1, items: [] }).items.filter((item) => item.userId === ctx.userId);
+    const jobs = ctx.store.read("jobs", jobsFileSchema, { version: 1, items: [] }).items.filter((item) => item.userId === ctx.userId);
+    const runs = ctx.store.read("runs", runsFileSchema, { version: 1, items: [] }).items.filter((item) => item.userId === ctx.userId);
     const resolved = resolveCtx(ctxRaw);
-    const running = ctx.store
-      .read("jobs", jobsFileSchema, { version: 1, items: [] })
-      .items.filter((item) => item.userId === ctx.userId && item.kind === "chat" && item.status === "running")
+    const running = jobs
+      .filter((item) => item.kind === "chat" && item.status === "running")
       .sort((left, right) => (left.startedAt < right.startedAt ? 1 : left.startedAt > right.startedAt ? -1 : 0))[0];
     return renderChatPage({
       ...frame,
@@ -621,6 +622,8 @@ export function createHandler(ctx: HandlerContext): (req: AppRequest) => Promise
       goals,
       todos,
       watches,
+      jobs,
+      runs,
       context: resolved === null ? null : { title: resolved.title, value: `${resolved.kind}:${resolved.id}` },
       defaultDays: ctx.rules.watch.defaultDays,
       running: running === undefined ? null : { startedAt: running.startedAt },

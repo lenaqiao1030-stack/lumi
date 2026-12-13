@@ -78,5 +78,8 @@ h2 { font-size: var(--font-size); }
   .toast { animation: none; opacity: 0; visibility: hidden; }
 }
 .ask { margin-bottom: var(--space-md); }
+.steps { margin: var(--space-sm) 0; padding-left: var(--space-md); }
+.step-done { color: var(--color-muted); }
+.step-doing { color: var(--color-text); }
 `.trim();
 }

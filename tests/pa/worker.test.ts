@@ -18,6 +18,7 @@ import {
   noticeSchema,
   noticesFileSchema,
   goalsFileSchema,
+  jobsFileSchema,
   materialsFileSchema,
   suggestionsFileSchema,
   todoSchema,
@@ -882,16 +883,16 @@ describe("todo worker", () => {
     expect(noticesOf(store)).toEqual([]);
   });
 
-  it("AC-14: 后续种类在登记前收到的 timer_due 被标 done,数据不变", async () => {
+  it("AC-14: watch 的 timer_due 标记事件完成并进入检查流程", async () => {
     const live = clockHarness(new Date(2026, 11, 16, 10, 0, 0, 0));
-    const todo = repeatTodo();
-    live.store.write("todos", todosFileSchema, { version: 1, items: [todo] });
-    live.push("timer_due", { kind: "watch", targetId: "w_watch0000001", scheduledFor: localIso(2026, 12, 16, 10, 0) });
+    const watch = goalWatch("w_watch0000001", "explicit", null, null);
+    live.store.write("watches", watchesFileSchema, { version: 1, items: [watch] });
+    live.push("timer_due", { kind: "watch", targetId: watch.id, scheduledFor: localIso(2026, 12, 16, 10, 0) });
     await live.worker.runOnce();
     const event = live.store.read("events", eventsFileSchema, emptyEvents()).items[0];
     expect(event?.status).toBe("done");
-    expect(live.store.read("todos", todosFileSchema, { version: 1, items: [] }).items).toEqual([todo]);
-    expect(noticesOf(live.store)).toEqual([]);
+    const jobs = live.store.read("jobs", jobsFileSchema, { version: 1, items: [] }).items;
+    expect(jobs.some((job) => job.kind === "check" && job.targetId === watch.id)).toBe(true);
   });
 });
 

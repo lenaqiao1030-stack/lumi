@@ -464,7 +464,7 @@ describe("pa worker chat", () => {
     expect(auto.store.read("watches", watchesFileSchema, { version: 1, items: [] }).items).toHaveLength(1);
   });
 
-  it("AC-27: 默认 assistant.timeoutSec 为 60", () => {
-    expect(DEFAULT_RULES.assistant.timeoutSec).toBe(60);
+  it("AC-27: 默认 assistant.timeoutSec 为 90", () => {
+    expect(DEFAULT_RULES.assistant.timeoutSec).toBe(90);
   });
 });

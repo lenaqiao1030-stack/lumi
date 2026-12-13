@@ -161,7 +161,7 @@ describe("server brief", () => {
 
   it("AC-14: 没有 question 不显示值得准备的;没有速览不显示资料块;非 http(s) 来源不加链接", async () => {
     const harness = boot();
-    harness.store.write("todos", todosFileSchema, { version: 1, items: [todo(), todo({ id: "t_empty000001", title: "无资料" })] });
+    harness.store.write("todos", todosFileSchema, { version: 1, items: [todo(), todo({ id: "t_empty0000001", title: "无资料" })] });
     const noQuestions = detailMaterial();
     noQuestions.content = {
       type: "brief",
@@ -171,7 +171,7 @@ describe("server brief", () => {
     harness.store.write("materials", materialsFileSchema, { version: 1, items: [noQuestions] });
     const withBrief = await harness.handler(getRequest(`/todos/${TODO}`, {}, harness.port));
     expect(withBrief.body).not.toContain("值得准备的");
-    const bare = await harness.handler(getRequest("/todos/t_empty000001", {}, harness.port));
+    const bare = await harness.handler(getRequest("/todos/t_empty0000001", {}, harness.port));
     expect(bare.body).not.toContain("速览 ·");
     expect(bare.body).not.toMatch(/<section[^>]*>[\s\S]*资料[\s\S]*最近两周/);
     const unsafe = detailMaterial();

@@ -221,10 +221,10 @@ describe("pa worker material brief", () => {
       sources: [{ id: "s1", title: "页", url: "https://example.com/a" }],
       tokens: 2,
     };
-    live.store.write("jobs", jobsFileSchema, { version: 1, items: [makeRunningCheckJob(watch.id, { id: "j_checkrel001" })] });
+    live.store.write("jobs", jobsFileSchema, { version: 1, items: [makeRunningCheckJob(watch.id, { id: "j_checkrel0001" })] });
     live.push("job_done", {
       job: "check",
-      jobId: "j_checkrel001",
+      jobId: "j_checkrel0001",
       ok: true,
       result: { output: relevant.ok ? relevant.output : null, sources: relevant.sources, tokens: 2, retryOf: null },
       error: null,
@@ -238,10 +238,10 @@ describe("pa worker material brief", () => {
 
     const noBrief = bootBriefWorker({ real: now });
     const seeded = seedBrief(noBrief);
-    noBrief.store.write("jobs", jobsFileSchema, { version: 1, items: [makeRunningCheckJob(seeded.watch.id, { id: "j_checkrel002" })] });
+    noBrief.store.write("jobs", jobsFileSchema, { version: 1, items: [makeRunningCheckJob(seeded.watch.id, { id: "j_checkrel0002" })] });
     noBrief.push("job_done", {
       job: "check",
-      jobId: "j_checkrel002",
+      jobId: "j_checkrel0002",
       ok: true,
       result: { output: relevant.ok ? relevant.output : null, sources: relevant.sources, tokens: 2, retryOf: null },
       error: null,
@@ -256,10 +256,10 @@ describe("pa worker material brief", () => {
       const weakLive = bootBriefWorker({ real: now });
       const row = seedBrief(weakLive);
       weakLive.store.write("materials", materialsFileSchema, { version: 1, items: [briefMaterial(row.todo.id)] });
-      weakLive.store.write("jobs", jobsFileSchema, { version: 1, items: [makeRunningCheckJob(row.watch.id, { id: "j_checkweak01" })] });
+      weakLive.store.write("jobs", jobsFileSchema, { version: 1, items: [makeRunningCheckJob(row.watch.id, { id: "j_checkweak001" })] });
       weakLive.push("job_done", {
         job: "check",
-        jobId: "j_checkweak01",
+        jobId: "j_checkweak001",
         ok: true,
         result: {
           output:

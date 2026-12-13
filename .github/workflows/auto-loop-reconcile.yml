@@ -1,0 +1,42 @@
+name: Auto Loop Reconcile
+
+# 调度员只读跟踪 Issue 与 PR,只写看板 Issue。不使用 Cursor、Claude、Kimi 的密钥。
+on:
+  workflow_dispatch:
+  workflow_run:
+    workflows: ["Auto Loop Dispatch", "Auto Loop Adjudicate"]
+    types: [completed]
+  schedule:
+    - cron: "7,37 * * * *"
+
+permissions:
+  contents: read
+  issues: write
+  pull-requests: read
+  actions: write
+
+concurrency:
+  group: auto-loop-reconcile
+  cancel-in-progress: false
+
+jobs:
+  reconcile:
+    name: reconcile
+    if: vars.AUTO_LOOP_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: auto-loop
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: lts/*
+      - name: Reconcile
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          WECOM_WEBHOOK_URL: ${{ secrets.WECOM_WEBHOOK_URL }}
+        run: node .github/scripts/auto-loop/reconcile.ts

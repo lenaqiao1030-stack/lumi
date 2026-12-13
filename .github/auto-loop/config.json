@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "board": { "title": "Lumi 自动开发看板", "label": "auto-loop-board" },
+  "timeZone": "Asia/Shanghai",
+  "digestHour": 9,
+  "reconcileMinutes": 30,
+  "stallMinutes": {
+    "queued": 30,
+    "running": 120,
+    "waiting_quota": 360,
+    "in_review": 90,
+    "ready_to_merge": 120,
+    "needs_human": 720
+  },
+  "recentDoneDays": 7
+}

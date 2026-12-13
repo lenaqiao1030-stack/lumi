@@ -10,6 +10,7 @@ import {
   goalsFileSchema,
   jobsFileSchema,
   materialSchema,
+  runsFileSchema,
   materialsFileSchema,
   memoryFactSchema,
   memoryFileSchema,
@@ -31,6 +32,8 @@ import {
   type GoalsFile,
   type Job,
   type JobsFile,
+  type Run,
+  type RunsFile,
   type Material,
   type MemoryFile,
   type Message,
@@ -42,6 +45,7 @@ import {
   type TodosFile,
   type Watch,
 } from "../schemas/index.js";
+import type { CheckJobInput, CheckRun } from "../assistant/check.js";
 import type { Store } from "../store/index.js";
 import type { SearchProvider } from "../tools/index.js";
 import type { ClockOffset } from "./clock.js";
@@ -57,6 +61,7 @@ import {
   createAutoWatch,
   gateAutoWatch,
   linkAutoWatch,
+  nextWatchCheck,
   parseGoalCard,
   parseTodoCard,
   prepareEditCard,
@@ -67,6 +72,12 @@ import {
   type ChatBuildData,
   type ChatJobInput,
 } from "./chat.js";
+import {
+  buildCheckInput,
+  failedRetryNextCheckAt,
+  materializeCheckRun,
+  planCheckAttempt,
+} from "./check.js";
 import { localDate } from "./clock.js";
 import { newBriefingId, newId } from "./ids.js";
 import {
@@ -156,6 +167,14 @@ type ChatRun =
   | { ok: false; error: string; tokens: number };
 
 const CHAT_STUCK = "这句我没想明白，卡住了。";
+const CHECK_UNCONFIGURED = "未配置追踪";
+
+interface PendingCheck {
+  watchId: string;
+  attempt: 1 | 2;
+  retryOf: string | null;
+  scheduledFor: string;
+}
 const MEMORY_NOT_FOUND = "没找到对应的记忆。文件里没加载到的内容，可以在「关于 Lumi」里自己删。";
 
 export interface ClockDrive {
@@ -180,6 +199,7 @@ export interface WorkerContext {
   clockDrive?: ClockDrive;
   runBriefingJob?: () => Promise<BriefingJobResult>;
   runChat?: (input: ChatJobInput) => Promise<ChatRun>;
+  runCheck?: (input: CheckJobInput) => Promise<CheckRun>;
   runDaily?: (input: {
     deps: CliDeps;
     model: ModelClient;
@@ -235,6 +255,7 @@ export function createWorker(ctx: WorkerContext): Worker {
   let pumping = false;
   let kickAgain = false;
   let timer: ReturnType<typeof setInterval> | null = null;
+  const checkQueue: PendingCheck[] = [];
 
   function readEvents(): EventsFile {
     return ctx.store.read("events", eventsFileSchema, emptyEvents());
@@ -732,7 +753,7 @@ export function createWorker(ctx: WorkerContext): Worker {
       if (next === undefined) return;
       const at = new Date(next.scheduledFor).getTime();
       moveClock(at);
-      applyDue(next);
+      dispatchDue(next);
       drive.setLastScanMs(at);
       return;
     }
@@ -740,7 +761,7 @@ export function createWorker(ctx: WorkerContext): Worker {
     const points = duePoints(drive.sources, drive.readData(), nowMs, nextMs, drive.rules);
     for (const point of points) {
       moveClock(new Date(point.scheduledFor).getTime());
-      applyDue(point);
+      dispatchDue(point);
     }
     moveClock(nextMs);
     drive.setLastScanMs(nextMs);
@@ -756,9 +777,262 @@ export function createWorker(ctx: WorkerContext): Worker {
     });
   }
 
+  function dispatchDue(point: DuePoint): void {
+    if (point.kind === "watch") {
+      enqueueTimer(point);
+      return;
+    }
+    applyDue(point);
+  }
+
+  function readWatchesFile() {
+    return ctx.store.read("watches", watchesFileSchema, { version: 1, items: [] });
+  }
+
+  function ownActiveWatch(watchId: string | null): Watch | null {
+    if (watchId === null) return null;
+    const watch = readWatchesFile().items.find((item) => item.id === watchId && item.userId === ctx.userId);
+    if (watch === undefined || watch.status !== "active") return null;
+    return watch;
+  }
+
+  function writeWatch(next: Watch): void {
+    const parsed = watchSchema.safeParse(next);
+    if (!parsed.success) throw new Error("追踪未通过校验");
+    const file = readWatchesFile();
+    ctx.store.write("watches", watchesFileSchema, {
+      version: file.version,
+      items: file.items.map((item) => (item.id === parsed.data.id ? parsed.data : item)),
+    });
+  }
+
+  function readRuns(): RunsFile {
+    return ctx.store.read("runs", runsFileSchema, { version: 1, items: [] });
+  }
+
+  function latestRun(watchId: string): Run | undefined {
+    const runs = readRuns().items.filter((item) => item.userId === ctx.userId && item.watchId === watchId);
+    runs.sort((left, right) => {
+      if (left.createdAt < right.createdAt) return 1;
+      if (left.createdAt > right.createdAt) return -1;
+      if (left.id < right.id) return 1;
+      if (left.id > right.id) return -1;
+      return 0;
+    });
+    return runs[0];
+  }
+
+  function runningCheck(): Job | null {
+    return (
+      readJobs().items.find((job) => job.userId === ctx.userId && job.kind === "check" && job.status === "running") ??
+      null
+    );
+  }
+
+  function enqueuePending(item: PendingCheck): void {
+    if (checkQueue.some((queued) => queued.watchId === item.watchId)) return;
+    checkQueue.push(item);
+    checkQueue.sort((left, right) => {
+      if (left.scheduledFor < right.scheduledFor) return -1;
+      if (left.scheduledFor > right.scheduledFor) return 1;
+      return 0;
+    });
+  }
+
+  function freshRunId(taken: ReadonlySet<string>): string {
+    for (let attempt = 0; attempt < 64; attempt += 1) {
+      const id = newId("r", randomShifted(attempt + taken.size));
+      if (!taken.has(id)) return id;
+    }
+    throw new Error("无法分配追踪记录编号");
+  }
+
+  function checkErrorText(error: string): string {
+    const clipped = clip(error, ERROR_CHARS);
+    return clipped.length === 0 ? "检查失败" : clipped;
+  }
+
+  function commitCheckDone(jobId: string, retryOf: string | null, result: CheckRun): void {
+    const error = result.ok ? null : checkErrorText(result.error);
+    const payload = {
+      job: "check" as const,
+      jobId,
+      ok: result.ok,
+      result: {
+        output: result.ok ? result.output : null,
+        sources: result.ok ? result.sources : [],
+        tokens: result.tokens,
+        retryOf,
+      },
+      error,
+    };
+    appendEvent({ userId: ctx.userId, type: "job_done", payload });
+  }
+
+  function reportCheckError(error: unknown): void {
+    const message = clean(errorText(error));
+    const line = JSON.stringify({
+      level: "error",
+      run_id: null,
+      component: "pa.worker",
+      msg: "追踪 job_done 入队失败",
+      error: message,
+    });
+    try {
+      ctx.stderr?.(`${line}\n`);
+    } catch {
+      // 日志输出失败时不再抛,避免变成未处理拒绝。
+    }
+  }
+
+  function watchCheck(jobId: string, retryOf: string | null, job: Promise<CheckRun>): void {
+    let chain = job.then(
+      (result) => result,
+      (error: unknown) => ({ ok: false as const, error: errorText(error), tokens: 0 }),
+    );
+    for (let hop = 0; hop < 2; hop += 1) {
+      chain = chain.then((result) => result);
+    }
+    void chain
+      .then((result) => {
+        try {
+          commitCheckDone(jobId, retryOf, result);
+        } catch (error) {
+          reportCheckError(error);
+        }
+        kick();
+      })
+      .catch((error: unknown) => {
+        reportCheckError(error);
+      });
+  }
+
+  function launchCheck(jobId: string, retryOf: string | null, input: CheckJobInput): void {
+    let pending: Promise<CheckRun>;
+    try {
+      const run = ctx.runCheck;
+      pending =
+        run === undefined
+          ? Promise.resolve({ ok: false, error: CHECK_UNCONFIGURED, tokens: 0 })
+          : Promise.resolve(run(input));
+    } catch (error) {
+      pending = Promise.resolve({ ok: false, error: errorText(error), tokens: 0 });
+    }
+    watchCheck(jobId, retryOf, pending);
+  }
+
+  function beginCheck(watch: Watch, attempt: 1 | 2, retryOf: string | null): void {
+    const now = ctx.clock.now();
+    const iso = now.toISOString();
+    const jobs = readJobs();
+    const jobId = allocate("j", new Set(jobs.items.map((item) => item.id)));
+    const job: Job = {
+      id: jobId,
+      userId: ctx.userId,
+      kind: "check",
+      status: "running",
+      progress: { stage: "search", pagesRead: 0 },
+      messageId: null,
+      targetId: watch.id,
+      attempt,
+      startedAt: iso,
+      endedAt: null,
+      tokens: 0,
+    };
+    ctx.store.write("jobs", jobsFileSchema, { version: 1, items: [...jobs.items, job] });
+    const input: CheckJobInput = {
+      ...buildCheckInput(watch, readTodos().items, readGoals().items, localDate(now)),
+      jobId,
+    };
+    launchCheck(jobId, retryOf, input);
+  }
+
+  function pumpQueue(): void {
+    if (runningCheck() !== null) return;
+    while (checkQueue.length > 0) {
+      const next = checkQueue.shift();
+      if (next === undefined) return;
+      const watch = ownActiveWatch(next.watchId);
+      if (watch === null) continue;
+      beginCheck(watch, next.attempt, next.retryOf);
+      return;
+    }
+  }
+
+  function handleWatchDue(payload: { targetId: string | null; scheduledFor: string }): void {
+    const current = payload.targetId === null
+      ? null
+      : readWatchesFile().items.find((item) => item.id === payload.targetId && item.userId === ctx.userId);
+    if (current === undefined || current === null || current.status !== "active") return;
+    const now = ctx.clock.now();
+    const today = localDate(now);
+    if (current.until !== null && current.until < today) {
+      writeWatch({ ...current, status: "ended", endReason: "expired", endedAt: now.toISOString() });
+      return;
+    }
+    const book = chatRules();
+    const updated = { ...current, nextCheckAt: nextWatchCheck(now, book.watch.checkAt) };
+    writeWatch(updated);
+    const plan = planCheckAttempt(latestRun(current.id));
+    if (runningCheck() !== null) {
+      enqueuePending({
+        watchId: current.id,
+        attempt: plan.attempt,
+        retryOf: plan.retryOf,
+        scheduledFor: payload.scheduledFor,
+      });
+      return;
+    }
+    beginCheck(updated, plan.attempt, plan.retryOf);
+  }
+
+  function readRetryOf(value: unknown): string | null {
+    if (typeof value !== "string") return null;
+    return /^r_[a-z0-9]{12}$/.test(value) ? value : null;
+  }
+
+  function handleCheckDone(event: Event): void {
+    if (event.type !== "job_done" || event.payload.job !== "check") return;
+    const payload = event.payload;
+    const job = readJobs().items.find((item) => item.id === payload.jobId && item.userId === ctx.userId);
+    if (job !== undefined && job.kind === "check" && job.status === "running" && job.targetId !== null) {
+      const now = ctx.clock.now();
+      const iso = now.toISOString();
+      const raw = isRecord(payload.result) ? payload.result : {};
+      const tokens = tokenCount(raw.tokens);
+      const retryOf = readRetryOf(raw.retryOf);
+      const runs = readRuns();
+      const run = materializeCheckRun({
+        userId: ctx.userId,
+        watchId: job.targetId,
+        jobId: job.id,
+        scheduledFor: job.startedAt,
+        ok: payload.ok,
+        output: raw.output,
+        sources: raw.sources,
+        retryOf,
+        createdAt: iso,
+        runId: freshRunId(new Set(runs.items.map((item) => item.id))),
+      });
+      ctx.store.write("runs", runsFileSchema, { version: 1, items: [...runs.items, run] });
+      replaceJob(finishJob(job, run.status === "ok", tokens, iso));
+      if (run.status === "failed" && job.attempt === 1) {
+        const watch = ownActiveWatch(job.targetId);
+        if (watch !== null) {
+          const minutes = chatRules().watch.retryMinutes;
+          const current = watch.nextCheckAt ?? nextWatchCheck(now, chatRules().watch.checkAt);
+          writeWatch({ ...watch, nextCheckAt: failedRetryNextCheckAt(now, current, minutes) });
+        }
+      }
+    }
+    succeed(event.id);
+    pumpQueue();
+  }
+
   function handleReminder(event: Event): boolean {
     if (event.type === "timer_due") {
       if (event.payload.kind === "remind" || event.payload.kind === "repeat") applyDue(event.payload);
+      if (event.payload.kind === "watch") handleWatchDue(event.payload);
       succeed(event.id);
       return true;
     }
@@ -1235,6 +1509,13 @@ export function createWorker(ctx: WorkerContext): Worker {
     return message;
   }
 
+  function enqueueConfirmedWatch(before: readonly Watch[], after: readonly Watch[], now: Date): void {
+    const known = new Set(before.map((item) => item.id));
+    const created = after.find((item) => item.userId === ctx.userId && !known.has(item.id));
+    if (created === undefined) return;
+    enqueueTimer({ kind: "watch", targetId: created.id, scheduledFor: now.toISOString() });
+  }
+
   function handleCardConfirm(event: Event): void {
     if (event.type !== "card_confirm") return;
     const message = pendingCard(event.payload.messageId);
@@ -1265,6 +1546,7 @@ export function createWorker(ctx: WorkerContext): Worker {
       ctx.store.write("goals", goalsFileSchema, planned.goals);
       ctx.store.write("watches", watchesFileSchema, planned.watches);
       replaceMessage({ ...message, card: { ...message.card, status: "confirmed", resultIds: planned.resultIds } });
+      enqueueConfirmedWatch(watchesFile.items, planned.watches.items, now);
       succeed(event.id);
       return;
     }
@@ -1291,6 +1573,7 @@ export function createWorker(ctx: WorkerContext): Worker {
         ...message,
         card: { ...message.card, status: "confirmed", data: planned.card, resultIds: planned.resultIds },
       });
+      enqueueConfirmedWatch(watchesFile.items, planned.watches.items, now);
       succeed(event.id);
       return;
     }
@@ -1303,6 +1586,7 @@ export function createWorker(ctx: WorkerContext): Worker {
       const planned = confirmWatchCard(watchesFile, card, ctx.userId, now, ctx.random, book.watch);
       ctx.store.write("watches", watchesFileSchema, planned.watches);
       replaceMessage({ ...message, card: { ...message.card, status: "confirmed", resultIds: planned.resultIds } });
+      enqueueConfirmedWatch(watchesFile.items, planned.watches.items, now);
       succeed(event.id);
       return;
     }
@@ -1447,6 +1731,10 @@ export function createWorker(ctx: WorkerContext): Worker {
     }
     if (event.type === "job_done" && event.payload.job === "chat") {
       handleChatDone(event);
+      return;
+    }
+    if (event.type === "job_done" && event.payload.job === "check") {
+      handleCheckDone(event);
       return;
     }
     if (event.type === "memory_edit" && event.payload.action === "set_markdown") {

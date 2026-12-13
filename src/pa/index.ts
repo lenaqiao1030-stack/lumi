@@ -58,6 +58,12 @@ export {
   type ChatJobInput,
 } from "./chat.js";
 export { finishJob, newChatJob, staleJobs } from "./jobs.js";
+export {
+  buildCheckInput,
+  failedRetryNextCheckAt,
+  materializeCheckRun,
+  planCheckAttempt,
+} from "./check.js";
 export { nextRepeatStart, repeatSlots, repeatSummary, repeatToday } from "./repeat.js";
 export {
   TodoTransitionError,
@@ -89,6 +95,7 @@ export {
   reminderSources,
   remindSource,
   repeatSource,
+  watchSource,
   type DuePoint,
   type ScanCursor,
   type ScannerContext,

@@ -2,13 +2,14 @@ import { randomBytes } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { runChat } from "../assistant/chat.js";
-import { createJsonlTraceSink, redactSecrets } from "../assistant/harness/trace.js";
+import { runCheck as runCheckJob, type CheckJobInput, type CheckRun } from "../assistant/check.js";
+import { createJsonlTraceSink, emitTrace, redactSecrets } from "../assistant/harness/trace.js";
 import { createKimiSearchProvider } from "../tools/index.js";
 import { ModelConfigError } from "../model/index.js";
 import type { ModelClient } from "../agent/index.js";
 import type { SearchProvider } from "../tools/index.js";
 import { createAdjustableClock, createClockOffset, localDate } from "../pa/clock.js";
-import { createScanner, reminderSources, type TimerData } from "../pa/timers.js";
+import { createScanner, reminderSources, watchSource, type TimerData } from "../pa/timers.js";
 import { createUndoRegistry } from "../pa/undo.js";
 import { createWorker, type BriefingJobResult } from "../pa/worker.js";
 import {
@@ -28,6 +29,15 @@ import { createModel, readConfig, readLimits, readUserId, type CliDeps } from ".
 
 const REPORT_ID = /^\d{4}-\d{2}-\d{2}-ai$/;
 const ERROR_CHARS = 500;
+const JOB_TRACE = /^j_[a-z0-9]{12}$/;
+const TIMER_SOURCES = [...reminderSources, watchSource];
+
+function readInjectedRunCheck(deps: CliDeps): ((input: CheckJobInput) => Promise<CheckRun>) | undefined {
+  if (!("runCheck" in deps)) return undefined;
+  const value = (deps as { runCheck?: unknown }).runCheck;
+  if (typeof value !== "function") return undefined;
+  return value as (input: CheckJobInput) => Promise<CheckRun>;
+}
 
 function isEnoent(error: unknown): boolean {
   return typeof error === "object" && error !== null && "code" in error && error.code === "ENOENT";
@@ -171,6 +181,55 @@ export async function runServe(deps: CliDeps): Promise<number> {
   const chatModel = model;
   const chatSearch = search;
 
+  function appendTrace(jobId: string, line: string): void {
+    if (!JOB_TRACE.test(jobId)) return;
+    const path = `data/traces/${jobId}.jsonl`;
+    const next = (traces.get(path) ?? "") + redactSecrets(line, secrets);
+    traces.set(path, next);
+    persistTrace(path, next);
+  }
+
+  function traceFor(jobId: string) {
+    return createJsonlTraceSink((line) => {
+      appendTrace(jobId, line);
+    });
+  }
+
+  const injectedCheck = configured.ok ? readInjectedRunCheck(deps) : undefined;
+  const runCheck =
+    !configured.ok || chatModel === undefined || chatSearch === undefined
+      ? undefined
+      : async (input: CheckJobInput): Promise<CheckRun> => {
+          const execute =
+            injectedCheck ??
+            ((item: CheckJobInput) =>
+              runCheckJob(item, {
+                model: chatModel,
+                search: chatSearch,
+                fetchImpl: deps.fetchImpl,
+                resolveHost: deps.resolveHost,
+                rules: parsedRules.rules,
+                trace: traceFor(item.jobId),
+                signal: deps.signal,
+                now: () => clock.now(),
+                secrets,
+              }));
+          const result = await execute(input);
+          if (!traces.has(`data/traces/${input.jobId}.jsonl`)) {
+            emitTrace(traceFor(input.jobId), () => clock.now(), {
+              type: "result",
+              task: "check",
+              ok: result.ok,
+              reason: result.ok ? null : "check_failed",
+              detail: result.ok ? null : result.error,
+              durationMs: 0,
+              usage: { inputTokens: result.tokens, outputTokens: 0 },
+              pagesRead: 0,
+            });
+          }
+          return result;
+        };
+
   const runBriefingJob = async (): Promise<BriefingJobResult> => {
     if (chatModel === undefined || chatSearch === undefined) return { reportId: null, error: "未配置晨会任务" };
     const now = clock.now();
@@ -218,21 +277,16 @@ export async function runServe(deps: CliDeps): Promise<number> {
             runChat(input, {
               model: chatModel,
               rules: parsedRules.rules,
-              trace: createJsonlTraceSink((line) => {
-                if (!/^j_[a-z0-9]{12}$/.test(input.jobId)) return;
-                const path = `data/traces/${input.jobId}.jsonl`;
-                const next = (traces.get(path) ?? "") + redactSecrets(line, secrets);
-                traces.set(path, next);
-                persistTrace(path, next);
-              }),
+              trace: traceFor(input.jobId),
               now: () => clock.now(),
             }),
+    runCheck,
     undo,
     clockDrive: {
       realNow: deps.now,
       offset,
       rules: parsedRules.rules,
-      sources: reminderSources,
+      sources: TIMER_SOURCES,
       readData: readTimerData,
       setLastScanMs(ms) {
         cursor.ms = ms;
@@ -240,7 +294,7 @@ export async function runServe(deps: CliDeps): Promise<number> {
     },
   });
   const scanner = createScanner({
-    sources: reminderSources,
+    sources: TIMER_SOURCES,
     readData: readTimerData,
     rules: parsedRules.rules,
     nowMs: () => clock.now().getTime(),

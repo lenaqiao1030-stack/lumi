@@ -112,7 +112,7 @@ export function makeFailedRun(watchId: string, overrides: Partial<Run> = {}): Ru
 
 export function makeRunningCheckJob(watchId: string, overrides: Partial<Job> = {}): Job {
   return {
-    id: "j_checkrunning1",
+    id: "j_checkrunning",
     userId: USER,
     kind: "check",
     status: "running",

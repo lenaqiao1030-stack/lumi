@@ -4,7 +4,7 @@
 - 风险等级:R2
 - 派活方式:自动
 - 对应设计章节:specs/AUTO-01-dispatch.md、specs/AUTO-03-r2-auto.md、specs/AUTO-06-retry-timer.md、specs/AUTO-07-dispatch-fresh-and-poll.md(本 spec 已写全所需信息)
-- 依赖的前置 spec:specs/AUTO-08-size-limit-1500.md
+- 依赖的前置 spec:AUTO-08
 - 推荐模型:grok-4.7
 
 ## 1. 背景与目标

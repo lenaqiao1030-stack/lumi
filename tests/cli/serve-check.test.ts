@@ -179,8 +179,9 @@ describe("pnpm lumi serve watch check", () => {
     expect(DEFAULT_RULES.watch.checkAt).toBe("09:00");
   });
 
-  it("AC-23: serve 扫描器来源包含 brief 到点", () => {
+  it("AC-23: serve 扫描器来源包含 brief 与 list 到点", () => {
     const source = readFileSync("src/cli/serve.ts", "utf8");
     expect(source).toContain("briefSource");
+    expect(source).toContain("listSource");
   });
 });

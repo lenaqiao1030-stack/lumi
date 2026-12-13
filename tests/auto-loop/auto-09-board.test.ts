@@ -428,10 +428,10 @@ describe("AUTO-09 看板纯逻辑", () => {
       }),
       boardItem("specs/P-99-human.md", "needs_human", {
         specId: "P-99",
-        title: "长标题".repeat(20) + "\n换行<tag>",
+        title: "<tag>\n换行" + "长标题".repeat(20),
       }),
     ];
-    const memory = memoryFor("specs/P-21-track.md", "running", minutesAgo(NOW, 130), {
+    const memory = memoryFor("specs/P-21-track.md", "running", minutesAgo(NOW, 30), {
       alertedAt: null,
       kickedAt: null,
     });

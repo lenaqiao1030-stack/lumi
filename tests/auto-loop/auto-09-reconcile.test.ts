@@ -95,7 +95,7 @@ describe("AUTO-09 调度员 reconcile", () => {
     const memoryJson = {
       version: 1,
       lastRunAt: null,
-      lastDigestDate: null,
+      lastDigestDate: "2026-12-13",
       stages: { [path]: { column: "running", since, alertedAt: null, kickedAt: null } },
     };
 
@@ -126,8 +126,8 @@ describe("AUTO-09 调度员 reconcile", () => {
         `<!-- auto-loop-board ${JSON.stringify({
           version: 1,
           lastRunAt: null,
-          lastDigestDate: null,
-          stages: { [path]: { column: "in_review", since: minutesAgo(NOW, 100), alertedAt: NOW, kickedAt: null } },
+          lastDigestDate: "2026-12-13",
+          stages: { [path]: { column: "in_review", since: minutesAgo(NOW, 100), alertedAt: null, kickedAt: null } },
         })} -->`,
       ),
     );

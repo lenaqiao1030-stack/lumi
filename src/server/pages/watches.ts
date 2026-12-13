@@ -1,21 +1,85 @@
 import { escapeHtml } from "../../page/render.js";
+import {
+  endReasonText,
+  groupWatches,
+  latestLine,
+  relationLink,
+} from "../../pa/watch-view.js";
+import type { Goal, Run, Todo, Watch } from "../../schemas/index.js";
 import { COPY } from "../copy.js";
-import { renderPage, type PageInput } from "./layout.js";
-import { hint } from "./parts.js";
+import { renderPage } from "./layout.js";
+import { hint, postForm } from "./parts.js";
 
-export function renderWatchesPage(frame: Pick<PageInput, "dialog" | "toast" | "top">): string {
-  const body = [
-    `<h1>${escapeHtml(COPY.watchesTitle)}</h1>`,
-    hint(COPY.watchesHint),
-    `<p>${escapeHtml(COPY.watchesEmpty)}</p>`,
-  ].join("");
+export interface WatchesPageInput {
+  watches: readonly Watch[];
+  todos: readonly Todo[];
+  goals: readonly Goal[];
+  runs: readonly Run[];
+  userId: string;
+  now: Date;
+  csrf: string;
+  dialog?: string;
+  toast?: string;
+  top?: string;
+}
+
+function ownRuns(runs: readonly Run[], watchId: string, userId: string): Run[] {
+  return runs.filter((run) => run.watchId === watchId && run.userId === userId);
+}
+
+function watchMenu(watch: Watch, csrf: string): string {
+  const edit = `<a class="menu-item" href="/chat?ctx=watch:${escapeHtml(watch.id)}">${escapeHtml(COPY.watchModify)}</a>`;
+  const stopping = watch.source !== "auto";
+  const form = postForm({
+    action: `/watches/${watch.id}/${stopping ? "stop" : "remove"}`,
+    csrf,
+    fields: { ret: "/watches" },
+    buttons: [{ label: stopping ? COPY.watchStop : COPY.watchRemove, role: "menu" }],
+  });
+  return `<details class="menu"><summary aria-label="${escapeHtml(COPY.todoMore)}">···</summary>${edit}${form}</details>`;
+}
+
+function watchRow(watch: Watch, input: WatchesPageInput): string {
+  const reason = watch.source === "auto" && watch.reason !== null
+    ? `<span>${escapeHtml(COPY.watchReason + watch.reason)}</span>`
+    : "";
+  const link = relationLink(watch, input.todos, input.goals, input.userId);
+  const line = latestLine(ownRuns(input.runs, watch.id, input.userId), input.now);
+  const linked = link === null ? "" : ` · <a href="${escapeHtml(link.href)}">${escapeHtml(link.title)}</a>`;
+  return `<li><p>${escapeHtml(watch.query)}${reason}</p><p>${escapeHtml(line)}${linked}</p>${watchMenu(watch, input.csrf)}</li>`;
+}
+
+function groupSection(title: string, rows: readonly string[]): string {
+  if (rows.length === 0) return "";
+  return `<section><h2>${escapeHtml(title)}</h2><ul>${rows.join("")}</ul></section>`;
+}
+
+function endedSection(ended: readonly Watch[]): string {
+  if (ended.length === 0) return "";
+  const rows = ended
+    .map((watch) => `<li>${escapeHtml(watch.query)} · ${escapeHtml(endReasonText(watch.endReason))}</li>`)
+    .join("");
+  return `<details><summary>${escapeHtml(COPY.watchEnded(ended.length))}</summary><ul>${rows}</ul></details>`;
+}
+
+export function renderWatchesPage(input: WatchesPageInput): string {
+  const groups = groupWatches(input.watches, input.userId);
+  const empty = groups.added.length === 0 && groups.auto.length === 0 && groups.ended.length === 0;
+  const content = empty
+    ? `<p>${escapeHtml(COPY.watchesEmpty)}</p>`
+    : [
+        groupSection(COPY.watchAdded, groups.added.map((watch) => watchRow(watch, input))),
+        groupSection(COPY.watchAuto, groups.auto.map((watch) => watchRow(watch, input))),
+        endedSection(groups.ended),
+      ].join("");
+  const body = [`<h1>${escapeHtml(COPY.watchesTitle)}</h1>`, hint(COPY.watchesHint), content].join("");
   return renderPage({
     title: COPY.watchesTitle,
     nav: "watches",
     body,
     bubble: true,
-    dialog: frame.dialog,
-    toast: frame.toast,
-    top: frame.top,
+    dialog: input.dialog,
+    toast: input.toast,
+    top: input.top,
   });
 }

@@ -95,3 +95,16 @@ export {
   type TimerData,
   type TimerSource,
 } from "./timers.js";
+export {
+  activeTodoWatches,
+  endReasonText,
+  groupWatches,
+  latestLine,
+  listWatchRecords,
+  relationLink,
+  runsForWatches,
+  stoppedNotice,
+  type WatchGroups,
+  type WatchRecordView,
+  type WatchRelation,
+} from "./watch-view.js";

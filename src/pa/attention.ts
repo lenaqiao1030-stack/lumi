@@ -1,6 +1,6 @@
 import type { Run, Suggestion, Todo } from "../schemas/index.js";
 import { localDate } from "./clock.js";
-import type { Rules } from "./rules.js";
+import { DEFAULT_RULES, type Rules } from "./rules.js";
 
 const DAY_MS = 86_400_000;
 const DATE = /^(\d{4})-(\d{2})-(\d{2})$/;
@@ -176,11 +176,28 @@ function onBoard(item: Suggestion, today: string): boolean {
   return item.status === "queued" && item.queuedFor !== null && item.queuedFor <= today;
 }
 
+function startOfLocalDay(isoDate: string): number | null {
+  const match = DATE.exec(isoDate);
+  if (match === null) return null;
+  return new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]), 0, 0, 0, 0).getTime();
+}
+
+function readyVisible(item: Suggestion, today: string, now: Date | undefined): boolean {
+  if (item.status !== "shown" || item.shownAt === null) return false;
+  const shown = new Date(item.shownAt).getTime();
+  if (Number.isNaN(shown)) return false;
+  const limit = DEFAULT_RULES.ready.autoHideHours * 3_600_000;
+  if (now !== undefined) return now.getTime() - shown <= limit;
+  const start = startOfLocalDay(today);
+  return start !== null && shown >= start;
+}
+
 export function visibleSuggestions(
   suggestions: readonly Suggestion[],
   todos: readonly Todo[],
   userId: string,
   today: string,
+  now?: Date,
 ): Suggestion[] {
   const open = new Set(
     todos.filter((todo) => todo.userId === userId && todo.status === "open").map((todo) => todo.id),
@@ -188,6 +205,7 @@ export function visibleSuggestions(
   return suggestions
     .filter((item) => {
       if (item.userId !== userId || item.todoId === null || !open.has(item.todoId)) return false;
+      if (item.kind === "ready") return readyVisible(item, today, now);
       return onBoard(item, today);
     })
     .sort((left, right) => {

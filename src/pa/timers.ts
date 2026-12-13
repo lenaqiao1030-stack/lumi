@@ -1,6 +1,7 @@
-import type { Goal, SettingsFile, Todo, Watch } from "../schemas/index.js";
+import type { Goal, Material, SettingsFile, Todo, Watch } from "../schemas/index.js";
 import type { TimerKind } from "../schemas/pa.js";
 import { localDate } from "./clock.js";
+import { isScheduledBriefTodo } from "./material.js";
 import { repeatSlots } from "./repeat.js";
 import type { Rules } from "./rules.js";
 
@@ -15,6 +16,7 @@ export interface TimerData {
   goals: Goal[];
   watches: Watch[];
   settings: SettingsFile;
+  materials?: readonly Material[];
 }
 
 export interface TimerSource {
@@ -129,6 +131,26 @@ export const watchSource: TimerSource = {
       const at = new Date(watch.nextCheckAt).getTime();
       if (Number.isNaN(at) || at <= fromMs || at > toMs) continue;
       points.push({ kind: "watch", targetId: watch.id, scheduledFor: watch.nextCheckAt });
+    }
+    return points.sort(byTime);
+  },
+};
+
+export const briefSource: TimerSource = {
+  kind: "brief",
+  due(data, fromMs, toMs, rules) {
+    const materials = data.materials ?? [];
+    const points: DuePoint[] = [];
+    for (const todo of data.todos) {
+      if (!isScheduledBriefTodo(todo, data.watches, materials) || todo.date === null) continue;
+      const start = shiftDays(todo.date, -rules.brief.daysBefore);
+      if (start === null) continue;
+      for (const date of datesBetween(fromMs, toMs)) {
+        if (date < start || date > todo.date) continue;
+        const at = atLocal(date, rules.watch.checkAt);
+        if (at === null || at <= fromMs || at > toMs) continue;
+        points.push({ kind: "brief", targetId: todo.id, scheduledFor: new Date(at).toISOString() });
+      }
     }
     return points.sort(byTime);
   },

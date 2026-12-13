@@ -77,6 +77,15 @@ function sourceTitle(runId: string | null, runs: readonly Run[], userId: string)
 }
 
 function suggestionArticle(card: Suggestion, todo: Todo, source: string | null, now: Date, csrf: string): string {
+  if (card.kind === "ready") {
+    const view = postForm({
+      action: "/suggestions/" + card.id + "/view",
+      csrf,
+      fields: { ret: "/" },
+      buttons: [{ label: COPY.suggestView, role: "primary" }],
+    });
+    return `<article class="suggestion"><p>${escapeHtml(COPY.suggestReady(todo.title))}</p><p>${escapeHtml(COPY.suggestBrief)}</p>${view}</article>`;
+  }
   if (card.proposedDate === null) return "";
   if (card.kind === "time_change") {
     const href = changeHref(todo.id, card.proposedDate, card.proposedTime);
@@ -111,7 +120,7 @@ export function renderSuggestionSection(input: {
   csrf: string;
 }): string {
   const today = localDate(input.now);
-  const visible = visibleSuggestions(input.suggestions, input.todos, input.userId, today);
+  const visible = visibleSuggestions(input.suggestions, input.todos, input.userId, today, input.now);
   const articles: string[] = [];
   for (const card of visible) {
     const todo = input.todos.find((item) => item.id === card.todoId && item.userId === input.userId);

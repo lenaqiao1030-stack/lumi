@@ -18,6 +18,7 @@ import {
   noticeSchema,
   noticesFileSchema,
   reportSchema,
+  sourceSchema,
   suggestionSchema,
   suggestionsFileSchema,
   timerDedupeKey,
@@ -46,6 +47,7 @@ import {
   type Watch,
 } from "../schemas/index.js";
 import type { CheckJobInput, CheckRun } from "../assistant/check.js";
+import { briefOutputSchema, type BriefJobInput, type BriefRun } from "../assistant/material.js";
 import {
   buildTimeChangeDraft,
   clipChars,
@@ -96,6 +98,7 @@ import {
   replaceLine,
 } from "./memory-md.js";
 import { finishJob, newChatJob, staleJobs } from "./jobs.js";
+import { buildBriefJobInput, isLiveBriefTodo, shouldCreateReadySuggestion, writeBriefMaterial } from "./material.js";
 import { enqueue, markDone, markFailed, type EnqueueInput } from "./inbox.js";
 import { repeatToday } from "./repeat.js";
 import { DEFAULT_RULES, type Rules } from "./rules.js";
@@ -176,9 +179,12 @@ type ChatRun =
 
 const CHAT_STUCK = "这句我没想明白，卡住了。";
 const CHECK_UNCONFIGURED = "未配置追踪";
+const MATERIAL_UNCONFIGURED = "未配置资料";
+const READY_HEADLINE = "速览写好了";
 
-interface PendingCheck {
-  watchId: string;
+interface PendingWork {
+  kind: "check" | "material";
+  targetId: string;
   attempt: 1 | 2;
   retryOf: string | null;
   scheduledFor: string;
@@ -208,6 +214,7 @@ export interface WorkerContext {
   runBriefingJob?: () => Promise<BriefingJobResult>;
   runChat?: (input: ChatJobInput) => Promise<ChatRun>;
   runCheck?: (input: CheckJobInput) => Promise<CheckRun>;
+  runBrief?: (input: BriefJobInput) => Promise<BriefRun>;
   runDaily?: (input: {
     deps: CliDeps;
     model: ModelClient;
@@ -263,7 +270,7 @@ export function createWorker(ctx: WorkerContext): Worker {
   let pumping = false;
   let kickAgain = false;
   let timer: ReturnType<typeof setInterval> | null = null;
-  const checkQueue: PendingCheck[] = [];
+  const workQueue: PendingWork[] = [];
 
   function readEvents(): EventsFile {
     return ctx.store.read("events", eventsFileSchema, emptyEvents());
@@ -792,7 +799,7 @@ export function createWorker(ctx: WorkerContext): Worker {
   }
 
   function dispatchDue(point: DuePoint): void {
-    if (point.kind === "watch" || point.kind === "trim") {
+    if (point.kind === "watch" || point.kind === "trim" || point.kind === "brief") {
       enqueueTimer(point);
       return;
     }
@@ -836,17 +843,23 @@ export function createWorker(ctx: WorkerContext): Worker {
     return runs[0];
   }
 
-  function runningCheck(): Job | null {
+  function runningBackground(): Job | null {
     return (
-      readJobs().items.find((job) => job.userId === ctx.userId && job.kind === "check" && job.status === "running") ??
-      null
+      readJobs().items.find(
+        (job) =>
+          job.userId === ctx.userId &&
+          (job.kind === "check" || job.kind === "material") &&
+          job.status === "running",
+      ) ?? null
     );
   }
 
-  function enqueuePending(item: PendingCheck): void {
-    if (checkQueue.some((queued) => queued.watchId === item.watchId)) return;
-    checkQueue.push(item);
-    checkQueue.sort((left, right) => {
+  function enqueueWork(item: PendingWork): void {
+    if (workQueue.some((queued) => queued.kind === item.kind && queued.targetId === item.targetId)) return;
+    const running = runningBackground();
+    if (running !== null && running.kind === item.kind && running.targetId === item.targetId) return;
+    workQueue.push(item);
+    workQueue.sort((left, right) => {
       if (left.scheduledFor < right.scheduledFor) return -1;
       if (left.scheduledFor > right.scheduledFor) return 1;
       return 0;
@@ -962,13 +975,19 @@ export function createWorker(ctx: WorkerContext): Worker {
   }
 
   function pumpQueue(): void {
-    if (runningCheck() !== null) return;
-    while (checkQueue.length > 0) {
-      const next = checkQueue.shift();
+    if (runningBackground() !== null) return;
+    while (workQueue.length > 0) {
+      const next = workQueue.shift();
       if (next === undefined) return;
-      const watch = ownActiveWatch(next.watchId);
-      if (watch === null) continue;
-      beginCheck(watch, next.attempt, next.retryOf);
+      if (next.kind === "check") {
+        const watch = ownActiveWatch(next.targetId);
+        if (watch === null) continue;
+        beginCheck(watch, next.attempt, next.retryOf);
+        return;
+      }
+      const todo = findOwnTodo(next.targetId);
+      if (todo === null || !isLiveBriefTodo(todo, readWatchesFile().items)) continue;
+      if (!beginMaterial(todo)) continue;
       return;
     }
   }
@@ -988,9 +1007,10 @@ export function createWorker(ctx: WorkerContext): Worker {
     const updated = { ...current, nextCheckAt: nextWatchCheck(now, book.watch.checkAt) };
     writeWatch(updated);
     const plan = planCheckAttempt(latestRun(current.id));
-    if (runningCheck() !== null) {
-      enqueuePending({
-        watchId: current.id,
+    if (runningBackground() !== null) {
+      enqueueWork({
+        kind: "check",
+        targetId: current.id,
         attempt: plan.attempt,
         retryOf: plan.retryOf,
         scheduledFor: payload.scheduledFor,
@@ -998,6 +1018,142 @@ export function createWorker(ctx: WorkerContext): Worker {
       return;
     }
     beginCheck(updated, plan.attempt, plan.retryOf);
+  }
+
+  function findBrief(todoId: string): Material | null {
+    return (
+      ctx.store
+        .read("materials", materialsFileSchema, { version: 1, items: [] })
+        .items.find((item) => item.userId === ctx.userId && item.todoId === todoId && item.type === "brief") ?? null
+    );
+  }
+
+  function readBriefSources(value: unknown): Material["sources"] | null {
+    if (!Array.isArray(value)) return null;
+    const sources: Material["sources"] = [];
+    for (const item of value) {
+      const parsed = sourceSchema.safeParse(item);
+      if (!parsed.success) return null;
+      sources.push(parsed.data);
+    }
+    return sources;
+  }
+
+  function beginMaterial(todo: Todo): boolean {
+    const now = ctx.clock.now();
+    const iso = now.toISOString();
+    const jobs = readJobs();
+    const jobId = allocate("j", new Set(jobs.items.map((item) => item.id)));
+    const assembled = buildBriefJobInput({
+      jobId,
+      today: localDate(now),
+      todo,
+      watches: readWatchesFile().items,
+      goals: readGoals().items,
+      rules: chatRules(),
+    });
+    if (assembled === null) return false;
+    const job: Job = {
+      id: jobId,
+      userId: ctx.userId,
+      kind: "material",
+      status: "running",
+      progress: { stage: "search", pagesRead: 0 },
+      messageId: null,
+      targetId: todo.id,
+      attempt: 1,
+      startedAt: iso,
+      endedAt: null,
+      tokens: 0,
+    };
+    ctx.store.write("jobs", jobsFileSchema, { version: 1, items: [...jobs.items, job] });
+    launchBrief(jobId, assembled);
+    return true;
+  }
+
+  function launchBrief(jobId: string, input: BriefJobInput): void {
+    let pending: Promise<BriefRun>;
+    try {
+      const run = ctx.runBrief;
+      pending =
+        run === undefined
+          ? Promise.resolve({ ok: false, error: MATERIAL_UNCONFIGURED, tokens: 0 })
+          : Promise.resolve(run(input));
+    } catch (error) {
+      pending = Promise.resolve({ ok: false, error: errorText(error), tokens: 0 });
+    }
+    watchBrief(jobId, pending);
+  }
+
+  function watchBrief(jobId: string, job: Promise<BriefRun>): void {
+    let chain = job.then(
+      (result) => result,
+      (error: unknown) => ({ ok: false as const, error: errorText(error), tokens: 0 }),
+    );
+    for (let hop = 0; hop < 2; hop += 1) {
+      chain = chain.then((result) => result);
+    }
+    void chain
+      .then((result) => {
+        try {
+          commitBriefDone(jobId, result);
+        } catch (error) {
+          reportCheckError(error);
+        }
+        kick();
+      })
+      .catch((error: unknown) => {
+        reportCheckError(error);
+      });
+  }
+
+  function commitBriefDone(jobId: string, result: BriefRun): void {
+    const error = result.ok ? null : checkErrorText(result.error);
+    appendEvent({
+      userId: ctx.userId,
+      type: "job_done",
+      payload: {
+        job: "material",
+        jobId,
+        ok: result.ok,
+        result: {
+          output: result.ok ? result.output : null,
+          sources: result.ok ? result.sources : [],
+          tokens: result.tokens,
+        },
+        error,
+      },
+    });
+  }
+
+  function handleBriefDue(payload: { targetId: string | null; scheduledFor: string }): void {
+    const todo = findOwnTodo(payload.targetId);
+    if (todo === null || !isLiveBriefTodo(todo, readWatchesFile().items)) return;
+    if (runningBackground() !== null) {
+      enqueueWork({
+        kind: "material",
+        targetId: todo.id,
+        attempt: 1,
+        retryOf: null,
+        scheduledFor: payload.scheduledFor,
+      });
+      return;
+    }
+    beginMaterial(todo);
+  }
+
+  function queueBriefRewrite(run: Run, now: Date): void {
+    if (run.status !== "ok" || run.outcome !== "relevant") return;
+    const watch = readWatchesFile().items.find((item) => item.id === run.watchId && item.userId === ctx.userId);
+    if (watch === undefined || watch.todoId === null) return;
+    if (findBrief(watch.todoId) === null) return;
+    const scheduledFor = now.toISOString();
+    appendEvent({
+      userId: ctx.userId,
+      type: "timer_due",
+      payload: { kind: "brief", targetId: watch.todoId, scheduledFor },
+      dedupeKey: timerDedupeKey("brief", watch.todoId, scheduledFor),
+    });
   }
 
   function readRetryOf(value: unknown): string | null {
@@ -1106,8 +1262,9 @@ export function createWorker(ctx: WorkerContext): Worker {
     const open = current !== undefined && (current.status === "queued" || current.status === "shown");
     const keep = action === "keep" && current?.kind === "time_change";
     const retain = action === "retain" && current?.kind === "trim";
-    if (open && current !== undefined && (keep || retain)) {
-      const resolution = keep ? ("kept" as const) : ("retained" as const);
+    const view = action === "view" && current?.kind === "ready";
+    if (open && current !== undefined && (keep || retain || view)) {
+      const resolution = keep ? ("kept" as const) : retain ? ("retained" as const) : ("viewed" as const);
       const parsed = suggestionSchema.safeParse({
         ...current,
         status: "resolved",
@@ -1159,6 +1316,86 @@ export function createWorker(ctx: WorkerContext): Worker {
         }
       }
       addTimeChange(run, now);
+      queueBriefRewrite(run, now);
+    }
+    succeed(event.id);
+    pumpQueue();
+  }
+
+  function saveMaterial(next: Material, created: boolean): void {
+    const file = ctx.store.read("materials", materialsFileSchema, { version: 1, items: [] });
+    const items = created ? [...file.items, next] : file.items.map((item) => (item.id === next.id ? next : item));
+    ctx.store.write("materials", materialsFileSchema, { version: file.version, items });
+  }
+
+  function handleMaterialDone(event: Event): void {
+    if (event.type !== "job_done" || event.payload.job !== "material") return;
+    const payload = event.payload;
+    const job = readJobs().items.find((item) => item.id === payload.jobId && item.userId === ctx.userId);
+    if (job !== undefined && job.kind === "material" && job.status === "running" && job.targetId !== null) {
+      const now = ctx.clock.now();
+      const iso = now.toISOString();
+      const raw = isRecord(payload.result) ? payload.result : {};
+      const tokens = tokenCount(raw.tokens);
+      const output = payload.ok ? briefOutputSchema.safeParse(raw.output) : null;
+      const sources = payload.ok ? readBriefSources(raw.sources) : null;
+      const todo = findOwnTodo(job.targetId);
+      const ready =
+        output !== null && output.success && sources !== null && todo !== null && todo.status === "open";
+      if (!ready || output === null || !output.success || sources === null || todo === null) {
+        replaceJob(finishJob(job, false, tokens, iso));
+      } else {
+        const existing = findBrief(todo.id);
+        const taken = new Set(
+          ctx.store.read("materials", materialsFileSchema, { version: 1, items: [] }).items.map((item) => item.id),
+        );
+        const material = writeBriefMaterial({
+          existing,
+          id: existing?.id ?? allocate("m", taken),
+          userId: ctx.userId,
+          todoId: todo.id,
+          now: iso,
+          draft: output.data,
+          sources,
+        });
+        const parsedMaterial = materialSchema.safeParse(material);
+        if (!parsedMaterial.success) {
+          replaceJob(finishJob(job, false, tokens, iso));
+        } else if (shouldCreateReadySuggestion(existing)) {
+          const file = readSuggestions();
+          const suggestion = suggestionSchema.safeParse({
+            id: allocate("s", new Set(file.items.map((item) => item.id))),
+            userId: ctx.userId,
+            kind: "ready",
+            todoId: todo.id,
+            goalId: null,
+            materialId: parsedMaterial.data.id,
+            runId: null,
+            headline: READY_HEADLINE,
+            proposedDate: null,
+            proposedTime: null,
+            status: "shown",
+            queuedFor: null,
+            resolution: null,
+            createdAt: iso,
+            shownAt: iso,
+            resolvedAt: null,
+          });
+          if (!suggestion.success) {
+            replaceJob(finishJob(job, false, tokens, iso));
+          } else {
+            saveMaterial(parsedMaterial.data, true);
+            ctx.store.write("suggestions", suggestionsFileSchema, {
+              version: file.version,
+              items: [...file.items, suggestion.data],
+            });
+            replaceJob(finishJob(job, true, tokens, iso));
+          }
+        } else {
+          saveMaterial(parsedMaterial.data, false);
+          replaceJob(finishJob(job, true, tokens, iso));
+        }
+      }
     }
     succeed(event.id);
     pumpQueue();
@@ -1169,6 +1406,7 @@ export function createWorker(ctx: WorkerContext): Worker {
       if (event.payload.kind === "remind" || event.payload.kind === "repeat") applyDue(event.payload);
       if (event.payload.kind === "watch") handleWatchDue(event.payload);
       if (event.payload.kind === "trim") handleTrimDue();
+      if (event.payload.kind === "brief") handleBriefDue(event.payload);
       succeed(event.id);
       return true;
     }
@@ -1303,7 +1541,7 @@ export function createWorker(ctx: WorkerContext): Worker {
     return ctx.store.read("jobs", jobsFileSchema, { version: 1, items: [] });
   }
 
-  function allocate(prefix: "c" | "j" | "s", taken: ReadonlySet<string>): string {
+  function allocate(prefix: "c" | "j" | "s" | "m", taken: ReadonlySet<string>): string {
     for (let attempt = 0; attempt < 64; attempt += 1) {
       const id = newId(prefix, randomShifted(attempt + taken.size));
       if (!taken.has(id)) return id;
@@ -1872,6 +2110,10 @@ export function createWorker(ctx: WorkerContext): Worker {
     }
     if (event.type === "job_done" && event.payload.job === "check") {
       handleCheckDone(event);
+      return;
+    }
+    if (event.type === "job_done" && event.payload.job === "material") {
+      handleMaterialDone(event);
       return;
     }
     if (handleSuggestion(event)) return;

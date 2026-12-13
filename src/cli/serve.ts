@@ -3,14 +3,29 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { runChat } from "../assistant/chat.js";
 import { runCheck as runCheckJob, type CheckJobInput, type CheckRun } from "../assistant/check.js";
-import { runBrief as runBriefJob, type BriefJobInput, type BriefRun } from "../assistant/material.js";
+import {
+  runBrief as runBriefJob,
+  runList as runListJob,
+  type BriefJobInput,
+  type BriefRun,
+  type ListJobInput,
+  type ListRun,
+} from "../assistant/material.js";
 import { createJsonlTraceSink, emitTrace, redactSecrets } from "../assistant/harness/trace.js";
 import { createKimiSearchProvider } from "../tools/index.js";
 import { ModelConfigError } from "../model/index.js";
 import type { ModelClient } from "../agent/index.js";
 import type { SearchProvider } from "../tools/index.js";
 import { createAdjustableClock, createClockOffset, localDate } from "../pa/clock.js";
-import { briefSource, createScanner, reminderSources, trimSource, watchSource, type TimerData } from "../pa/timers.js";
+import {
+  briefSource,
+  createScanner,
+  listSource,
+  reminderSources,
+  trimSource,
+  watchSource,
+  type TimerData,
+} from "../pa/timers.js";
 import { createUndoRegistry } from "../pa/undo.js";
 import { createWorker, type BriefingJobResult } from "../pa/worker.js";
 import {
@@ -32,7 +47,14 @@ import { createModel, readConfig, readLimits, readUserId, type CliDeps } from ".
 const REPORT_ID = /^\d{4}-\d{2}-\d{2}-ai$/;
 const ERROR_CHARS = 500;
 const JOB_TRACE = /^j_[a-z0-9]{12}$/;
-const TIMER_SOURCES = [...reminderSources, watchSource, trimSource, briefSource];
+const TIMER_SOURCES = [...reminderSources, watchSource, trimSource, briefSource, listSource];
+
+function readInjectedRunList(deps: CliDeps): ((input: ListJobInput) => Promise<ListRun>) | undefined {
+  if (!("runList" in deps)) return undefined;
+  const value = (deps as { runList?: unknown }).runList;
+  if (typeof value !== "function") return undefined;
+  return value as (input: ListJobInput) => Promise<ListRun>;
+}
 
 function readInjectedRunBrief(deps: CliDeps): ((input: BriefJobInput) => Promise<BriefRun>) | undefined {
   if (!("runBrief" in deps)) return undefined;
@@ -205,6 +227,41 @@ export async function runServe(deps: CliDeps): Promise<number> {
     });
   }
 
+  const injectedList = configured.ok ? readInjectedRunList(deps) : undefined;
+  const runList =
+    !configured.ok || chatModel === undefined || chatSearch === undefined
+      ? undefined
+      : async (input: ListJobInput): Promise<ListRun> => {
+          const execute =
+            injectedList ??
+            ((item: ListJobInput) =>
+              runListJob(item, {
+                model: chatModel,
+                search: chatSearch,
+                fetchImpl: deps.fetchImpl,
+                resolveHost: deps.resolveHost,
+                rules: parsedRules.rules,
+                trace: traceFor(item.jobId),
+                signal: deps.signal,
+                now: () => clock.now(),
+                secrets,
+              }));
+          const result = await execute(input);
+          if (!traces.has(`data/traces/${input.jobId}.jsonl`)) {
+            emitTrace(traceFor(input.jobId), () => clock.now(), {
+              type: "result",
+              task: "list",
+              ok: result.ok,
+              reason: result.ok ? null : "list_failed",
+              detail: result.ok ? null : result.error,
+              durationMs: 0,
+              usage: { inputTokens: result.tokens, outputTokens: 0 },
+              pagesRead: 0,
+            });
+          }
+          return result;
+        };
+
   const injectedBrief = configured.ok ? readInjectedRunBrief(deps) : undefined;
   const runBrief =
     !configured.ok || chatModel === undefined || chatSearch === undefined
@@ -327,6 +384,7 @@ export async function runServe(deps: CliDeps): Promise<number> {
             }),
     runCheck,
     runBrief,
+    runList,
     undo,
     clockDrive: {
       realNow: deps.now,

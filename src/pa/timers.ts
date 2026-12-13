@@ -1,7 +1,7 @@
 import type { Goal, Material, SettingsFile, Todo, Watch } from "../schemas/index.js";
 import type { TimerKind } from "../schemas/pa.js";
 import { localDate } from "./clock.js";
-import { isScheduledBriefTodo } from "./material.js";
+import { isScheduledBriefTodo, isScheduledListGoal } from "./material.js";
 import { repeatSlots } from "./repeat.js";
 import type { Rules } from "./rules.js";
 
@@ -150,6 +150,23 @@ export const briefSource: TimerSource = {
         const at = atLocal(date, rules.watch.checkAt);
         if (at === null || at <= fromMs || at > toMs) continue;
         points.push({ kind: "brief", targetId: todo.id, scheduledFor: new Date(at).toISOString() });
+      }
+    }
+    return points.sort(byTime);
+  },
+};
+
+export const listSource: TimerSource = {
+  kind: "list",
+  due(data, fromMs, toMs, rules) {
+    const materials = data.materials ?? [];
+    const points: DuePoint[] = [];
+    for (const goal of data.goals) {
+      for (const date of datesBetween(fromMs, toMs)) {
+        const at = atLocal(date, rules.list.at);
+        if (at === null || at <= fromMs || at > toMs) continue;
+        if (!isScheduledListGoal(goal, data.watches, materials, at)) continue;
+        points.push({ kind: "list", targetId: goal.id, scheduledFor: new Date(at).toISOString() });
       }
     }
     return points.sort(byTime);

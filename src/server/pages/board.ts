@@ -1,7 +1,7 @@
 import { idleDayCount, visibleSuggestions } from "../../pa/attention.js";
 import { localDate } from "../../pa/clock.js";
 import { escapeHtml } from "../../page/render.js";
-import type { Notice, Run, Suggestion, Todo } from "../../schemas/index.js";
+import type { Goal, Notice, Run, Suggestion, Todo } from "../../schemas/index.js";
 import { COPY } from "../copy.js";
 import { renderPage, type Bubble, type PageInput } from "./layout.js";
 import { postForm } from "./parts.js";
@@ -76,6 +76,16 @@ function sourceTitle(runId: string | null, runs: readonly Run[], userId: string)
   return title;
 }
 
+function goalReadyArticle(card: Suggestion, goal: Goal, csrf: string): string {
+  const view = postForm({
+    action: "/suggestions/" + card.id + "/view",
+    csrf,
+    fields: { ret: "/" },
+    buttons: [{ label: COPY.suggestView, role: "primary" }],
+  });
+  return `<article class="suggestion"><p>${escapeHtml(COPY.suggestReady(goal.title))}</p><p>${escapeHtml(COPY.suggestList)}</p>${view}</article>`;
+}
+
 function suggestionArticle(card: Suggestion, todo: Todo, source: string | null, now: Date, csrf: string): string {
   if (card.kind === "ready") {
     const view = postForm({
@@ -118,11 +128,18 @@ export function renderSuggestionSection(input: {
   userId: string;
   now: Date;
   csrf: string;
+  goals?: readonly Goal[];
 }): string {
   const today = localDate(input.now);
-  const visible = visibleSuggestions(input.suggestions, input.todos, input.userId, today, input.now);
+  const visible = visibleSuggestions(input.suggestions, input.todos, input.userId, today, input.now, input.goals);
   const articles: string[] = [];
   for (const card of visible) {
+    if (card.kind === "ready" && card.todoId === null && card.goalId !== null) {
+      const goal = (input.goals ?? []).find((item) => item.id === card.goalId && item.userId === input.userId);
+      if (goal === undefined) continue;
+      articles.push(goalReadyArticle(card, goal, input.csrf));
+      continue;
+    }
     const todo = input.todos.find((item) => item.id === card.todoId && item.userId === input.userId);
     if (todo === undefined) continue;
     const html = suggestionArticle(card, todo, sourceTitle(card.runId, input.runs, input.userId), input.now, input.csrf);

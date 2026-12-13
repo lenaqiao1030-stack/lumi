@@ -108,6 +108,7 @@ export {
   remindSource,
   repeatSource,
   briefSource,
+  listSource,
   trimSource,
   watchSource,
   type DuePoint,
@@ -131,12 +132,17 @@ export {
 } from "./watch-view.js";
 export {
   buildBriefJobInput,
+  buildListJobInput,
   hasBriefMaterial,
   isLiveBriefTodo,
   isScheduledBriefTodo,
+  isScheduledListGoal,
+  latestListMaterial,
   shouldCreateReadySuggestion,
   writeBriefMaterial,
+  writeListMaterial,
   type BriefAssembly,
   type BriefDraft,
   type BriefSourceRef,
+  type ListDraft,
 } from "./material.js";

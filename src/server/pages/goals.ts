@@ -1,4 +1,5 @@
 import { escapeHtml } from "../../page/render.js";
+import { shiftDate } from "../../pa/attention.js";
 import { localDate } from "../../pa/clock.js";
 import { goalStats, parseContextLines, type GoalEditFields } from "../../pa/goals.js";
 import {
@@ -7,9 +8,10 @@ import {
   todosFileSchema,
   watchesFileSchema,
   type Goal,
+  type Material,
 } from "../../schemas/index.js";
 import type { Store } from "../../store/index.js";
-import { COPY } from "../copy.js";
+import { COPY, dateLabel } from "../copy.js";
 import { renderPage } from "./layout.js";
 import { dialog, hint, postForm } from "./parts.js";
 import { renderTodoList, type TodoPageData } from "./todos.js";
@@ -113,8 +115,57 @@ export function renderGoalBlock(goals: readonly ShownGoal[]): string {
   return `<section class="goals">${list}${folded}</section>`;
 }
 
-export function renderGoalMaterials(): string {
-  return "";
+function listDayLabel(updatedAt: string, now: Date): string {
+  const at = new Date(updatedAt);
+  if (Number.isNaN(at.getTime())) return dateLabel(now);
+  const day = localDate(at);
+  const today = localDate(now);
+  if (day === today) return COPY.watchToday;
+  const yesterday = shiftDate(today, -1);
+  if (yesterday !== null && day === yesterday) return COPY.watchYesterday;
+  return dateLabel(at);
+}
+
+function httpHref(url: string): string | null {
+  try {
+    const parsed = new URL(url);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
+    return url;
+  } catch {
+    return null;
+  }
+}
+
+function renderListItem(
+  item: { title: string; meta: string; sourceId: string },
+  sources: readonly { id: string; url: string }[],
+): string {
+  const source = sources.find((entry) => entry.id === item.sourceId);
+  const href = source === undefined ? null : httpHref(source.url);
+  const meta = item.meta.length === 0 ? "" : " · " + escapeHtml(item.meta);
+  const link =
+    href === null
+      ? ""
+      : ` · <a href="${escapeHtml(href)}" target="_blank" rel="noopener noreferrer">${escapeHtml(COPY.materialsOriginal)}</a>`;
+  return `<p>${escapeHtml(item.title)}${meta}${link}</p>`;
+}
+
+export function renderGoalMaterials(material?: Material | null, now?: Date): string {
+  if (material == null || material.type !== "list" || material.content.type !== "list") return "";
+  const at = now ?? new Date();
+  const items = material.content.items;
+  const body =
+    items.length === 0
+      ? `<p>${escapeHtml(COPY.listEmpty)}</p>`
+      : items.map((item) => renderListItem(item, material.sources)).join("");
+  return [
+    "<section>",
+    `<div class="news-head"><h2>${escapeHtml(COPY.materialsTitle)}</h2>${hint(COPY.materialsHint)}</div>`,
+    `<p>${escapeHtml(COPY.materialsList(listDayLabel(material.updatedAt, at)))}</p>`,
+    body,
+    `<p class="muted">${escapeHtml(COPY.listAsk)}</p>`,
+    "</section>",
+  ].join("");
 }
 
 export function renderGoalWatches(count: number): string {
@@ -175,6 +226,8 @@ export function renderGoalDetailPage(input: {
   shown: ShownGoal;
   todoHtml: string;
   csrf: string;
+  listMaterial?: Material | null;
+  now?: Date;
   dialog?: string;
   toast?: string;
   top?: string;
@@ -186,7 +239,7 @@ export function renderGoalDetailPage(input: {
     statusLine(shown),
     contextBlock(shown),
     input.todoHtml,
-    renderGoalMaterials(),
+    renderGoalMaterials(input.listMaterial, input.now),
     renderGoalWatches(shown.activeWatchCount),
   ].join("");
   return renderPage({

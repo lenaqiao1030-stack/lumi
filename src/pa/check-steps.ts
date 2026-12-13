@@ -33,6 +33,10 @@ function withSeen(pagesRead: number, rest: readonly CheckStep[]): CheckStep[] {
   return [{ state: "done", text: COPY.stepPagesSeen(pagesRead) }, ...rest];
 }
 
+function stepText(text: string): string {
+  return text.trimEnd();
+}
+
 function missedLine(job: Job, watch: Watch, now: Date): string {
   const when = job.endedAt ?? job.startedAt;
   const failed: Run = {
@@ -84,10 +88,10 @@ export function firstCheckSteps(
   }
   const matched = runs.filter((run) => run.jobId === job.id);
   if (job.status === "done" && matched.length > 0) {
-    return { steps: withSeen(pages, [{ state: "done", text: latestLine(matched, now) }]), live: false };
+    return { steps: withSeen(pages, [{ state: "done", text: stepText(latestLine(matched, now)) }]), live: false };
   }
   if (job.status === "failed" || job.status === "done") {
-    return { steps: withSeen(pages, [{ state: "done", text: missedLine(job, watch, now) }]), live: false };
+    return { steps: withSeen(pages, [{ state: "done", text: stepText(missedLine(job, watch, now)) }]), live: false };
   }
   return null;
 }

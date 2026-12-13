@@ -133,11 +133,11 @@ describe("first check steps", () => {
     });
     const relevantView = firstCheckSteps(watch, [job], [relevant], NOW, WAIT);
     const line = latestLine([relevant], NOW);
-    expect(relevantView?.live).toBe(false);
-    expect(relevantView?.steps.at(-1)?.text).toBe(line);
-    expect(relevantView?.steps.at(-1)?.text.trimEnd()).toBe("今天：面试改到 12月18日");
-    expect(relevantView?.steps.at(-1)?.text).not.toContain("[s1]");
     expect(line).toBe(COPY.watchDayLine(COPY.watchToday, "面试改到 12月18日 "));
+    expect(relevantView?.live).toBe(false);
+    expect(relevantView?.steps.at(-1)?.text).toBe("今天：面试改到 12月18日");
+    expect(relevantView?.steps.at(-1)?.text).not.toContain("[s1]");
+    expect(relevantView?.steps.at(-1)?.text.endsWith(" ")).toBe(false);
   });
 
   it("AC-9: Job failed 或 done 但没有 Run 时，最后一步是没查成，不再刷新", () => {

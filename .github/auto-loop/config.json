@@ -12,5 +12,14 @@
     "ready_to_merge": 120,
     "needs_human": 720
   },
-  "recentDoneDays": 7
+  "recentDoneDays": 7,
+  "acceptance": {
+    "build": "pnpm install --frozen-lockfile && pnpm exec tsc -p tsconfig.build.json",
+    "start": "node dist/cli/main.js serve",
+    "baseUrl": "http://127.0.0.1:4173",
+    "readyPath": "/",
+    "readyTimeoutSeconds": 60,
+    "maxPages": 8,
+    "ownerOnlyPaths": [".github/**", ".cursor/**", "AGENTS.md", "specs/_template.md"]
+  }
 }

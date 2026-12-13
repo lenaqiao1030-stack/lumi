@@ -12,7 +12,7 @@ export type CountedRetryPlan =
   | { kind: "schedule"; retryCount: number; minutes: number; note: string }
   | { kind: "human"; reason: string };
 
-const TIMER_WORKFLOWS = new Set<string>(["auto-loop-adjudicate.yml", "auto-loop-dispatch.yml", "auto-loop-reconcile.yml"]);
+const TIMER_WORKFLOWS = new Set<string>(["auto-loop-adjudicate.yml", "auto-loop-dispatch.yml", "auto-loop-reconcile.yml", "auto-loop-accept.yml"]);
 
 export type RetryTimerRun = {
   repo: string;

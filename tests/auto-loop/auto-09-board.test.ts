@@ -360,9 +360,12 @@ describe("AUTO-09 看板纯逻辑", () => {
         .filter((kick: { workflow: string }) => kick.workflow === "auto-loop-adjudicate.yml")
         .map((kick: { specPath: string }) => kick.specPath),
     ).toEqual(["specs/d.md"]);
+    expect(kicks.some((kick: { specPath: string }) => kick.specPath === "specs/f.md")).toBe(false);
     expect(
-      kicks.some((kick: { specPath: string }) => kick.specPath === "specs/e.md" || kick.specPath === "specs/f.md"),
-    ).toBe(false);
+      kicks
+        .filter((kick: { workflow: string }) => kick.workflow === "auto-loop-accept.yml")
+        .map((kick: { specPath: string }) => kick.specPath),
+    ).toEqual(["specs/e.md"]);
   });
 
   it("AC-9: planKicks 为每个可踢的 spec 各返回一条 kick", () => {
@@ -456,11 +459,16 @@ describe("AUTO-09 看板纯逻辑", () => {
     expect(body).toContain("…");
   });
 
-  it("AC-21: 计时 workflow 选项恰为三个且含 auto-loop-reconcile.yml", () => {
+  it("AC-21: 计时 workflow 选项恰为四个且含 auto-loop-reconcile.yml 与 auto-loop-accept.yml", () => {
     const yaml = readFileSync(TIMER_WORKFLOW, "utf8");
     const inputBlock = yaml.slice(yaml.indexOf("workflow:"), yaml.indexOf("permissions:"));
     const options = [...inputBlock.matchAll(/^\s+-\s+(.+\.yml)\s*$/gm)].map((match) => match[1]);
-    expect(options).toEqual(["auto-loop-adjudicate.yml", "auto-loop-dispatch.yml", "auto-loop-reconcile.yml"]);
+    expect(options).toEqual([
+      "auto-loop-adjudicate.yml",
+      "auto-loop-dispatch.yml",
+      "auto-loop-reconcile.yml",
+      "auto-loop-accept.yml",
+    ]);
     expect(inputBlock).toContain("auto-loop-reconcile.yml");
     const runBlocks = [...yaml.matchAll(/run:\s*\|([\s\S]*?)(?=\n\S|\n*$)/g)].map((match) => match[1] ?? "");
     expect(runBlocks.some((block) => block.includes("auto-loop-reconcile.yml"))).toBe(true);

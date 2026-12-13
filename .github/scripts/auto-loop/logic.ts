@@ -28,7 +28,7 @@ export const CURSOR_TRANSIENT_REASON =
 export const CURSOR_QUOTA_REASON =
   "Cursor 额度或限流,之后的裁决运行会自动重试,也可手动运行 gh workflow run auto-loop-adjudicate.yml -R lenaqiao1030-stack/lumi";
 
-export type NotifyEvent = "needs_human" | "ready_to_merge" | "auto_merged" | "stalled";
+export type NotifyEvent = "needs_human" | "ready_to_merge" | "auto_merged" | "stalled" | "accepted";
 
 /** R2 两步派活。旧状态没有这个字段时按 impl 读取。 */
 export type LoopPhase = "tests" | "impl";

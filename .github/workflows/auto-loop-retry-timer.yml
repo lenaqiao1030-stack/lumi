@@ -14,6 +14,7 @@ on:
           - auto-loop-adjudicate.yml
           - auto-loop-dispatch.yml
           - auto-loop-reconcile.yml
+          - auto-loop-accept.yml
         default: auto-loop-adjudicate.yml
 permissions:
   actions: write
@@ -44,7 +45,7 @@ jobs:
             exit 1
           fi
           case "$TARGET" in
-            auto-loop-adjudicate.yml|auto-loop-dispatch.yml|auto-loop-reconcile.yml)
+            auto-loop-adjudicate.yml|auto-loop-dispatch.yml|auto-loop-reconcile.yml|auto-loop-accept.yml)
               ;;
             *)
               exit 1

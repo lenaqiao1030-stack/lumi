@@ -240,6 +240,7 @@ export function bootChatWithRunCheck(
     random: options.random ?? (() => 0),
     rules: options.rules ?? DEFAULT_RULES,
     undo,
+    runChat: options.runChat,
     runCheck,
     runBriefingJob: async () => ({ reportId: null }),
   } as CheckWorkerContext);

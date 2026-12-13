@@ -120,6 +120,20 @@ export const repeatSource: TimerSource = {
   },
 };
 
+export const watchSource: TimerSource = {
+  kind: "watch",
+  due(data, fromMs, toMs) {
+    const points: DuePoint[] = [];
+    for (const watch of data.watches) {
+      if (watch.status !== "active" || watch.nextCheckAt === null) continue;
+      const at = new Date(watch.nextCheckAt).getTime();
+      if (Number.isNaN(at) || at <= fromMs || at > toMs) continue;
+      points.push({ kind: "watch", targetId: watch.id, scheduledFor: watch.nextCheckAt });
+    }
+    return points.sort(byTime);
+  },
+};
+
 export const reminderSources: readonly TimerSource[] = [remindSource, repeatSource];
 
 export function duePoints(

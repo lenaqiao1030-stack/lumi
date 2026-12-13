@@ -1,4 +1,4 @@
-import type { Run, Suggestion, Todo } from "../schemas/index.js";
+import type { Goal, Run, Suggestion, Todo } from "../schemas/index.js";
 import { localDate } from "./clock.js";
 import { DEFAULT_RULES, type Rules } from "./rules.js";
 
@@ -198,13 +198,22 @@ export function visibleSuggestions(
   userId: string,
   today: string,
   now?: Date,
+  goals?: readonly Goal[],
 ): Suggestion[] {
   const open = new Set(
     todos.filter((todo) => todo.userId === userId && todo.status === "open").map((todo) => todo.id),
   );
+  const activeGoals = new Set(
+    (goals ?? []).filter((goal) => goal.userId === userId && goal.status === "active").map((goal) => goal.id),
+  );
   return suggestions
     .filter((item) => {
-      if (item.userId !== userId || item.todoId === null || !open.has(item.todoId)) return false;
+      if (item.userId !== userId) return false;
+      if (item.kind === "ready" && item.todoId === null && item.goalId !== null) {
+        if (!activeGoals.has(item.goalId)) return false;
+        return readyVisible(item, today, now);
+      }
+      if (item.todoId === null || !open.has(item.todoId)) return false;
       if (item.kind === "ready") return readyVisible(item, today, now);
       return onBoard(item, today);
     })

@@ -1,5 +1,5 @@
 import { EMPTY_MEMORY_MD } from "../pa/memory-md.js";
-import { enqueue, newId, type EnqueueInput } from "../pa/index.js";
+import { enqueue, latestListMaterial, newId, type EnqueueInput } from "../pa/index.js";
 import type { Rules } from "../pa/rules.js";
 import { renderReportSection } from "../page/render.js";
 import {
@@ -385,6 +385,7 @@ export function createHandler(ctx: HandlerContext): (req: AppRequest) => Promise
       suggestions: ctx.store.read("suggestions", suggestionsFileSchema, { version: 1, items: [] }).items,
       todos: ctx.store.read("todos", todosFileSchema, { version: 1, items: [] }).items,
       runs: ctx.store.read("runs", runsFileSchema, { version: 1, items: [] }).items,
+      goals: ctx.store.read("goals", goalsFileSchema, { version: 1, items: [] }).items,
       userId: ctx.userId,
       now,
       csrf: ctx.csrfToken,
@@ -445,10 +446,16 @@ export function createHandler(ctx: HandlerContext): (req: AppRequest) => Promise
       : renderTodoDialog({ state: todoOverride, csrf: ctx.csrfToken, ret: path, closeHref: path, goals: data.goals });
     const customGoal = goalDialog(path, query, goalOverride);
     const picked = todoOverride !== null ? todoDialog : goalOverride !== null ? customGoal : todoDialog ?? customGoal ?? frame.dialog;
+    const listMaterial = latestListMaterial(
+      { id, userId: ctx.userId },
+      ctx.store.read("materials", materialsFileSchema, { version: 1, items: [] }).items,
+    );
     return html(status, renderGoalDetailPage({
       shown,
       todoHtml: renderGoalTodoSection(data, id, ctx.csrfToken, path),
       csrf: ctx.csrfToken,
+      listMaterial: listMaterial ?? null,
+      now,
       dialog: picked,
       toast: frame.toast,
       top: frame.top,
@@ -769,6 +776,7 @@ export function createHandler(ctx: HandlerContext): (req: AppRequest) => Promise
             dedupeKey: "form:" + fields.get("nonce"),
           });
           if (card.kind === "ready" && card.todoId !== null) return redirect(303, "/todos/" + card.todoId);
+          if (card.kind === "ready" && card.goalId !== null) return redirect(303, "/goals/" + card.goalId);
           return redirect(303, safeRet(fields.get("ret")));
         }
         return submit(

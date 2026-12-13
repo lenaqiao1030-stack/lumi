@@ -269,16 +269,20 @@ describe("pa worker", () => {
       const current = memory.read("events", eventsFileSchema, emptyEvents());
       const follow = enqueue(
         current,
-        { userId: USER, type: "job_progress", payload: { jobId: "j_aaaaaaaaaaaa", stage: "search", pagesRead: 0 } },
+        {
+          userId: USER,
+          type: "settings_save",
+          payload: { briefing: { time: "08:00", interests: "", relatedFirst: true } },
+        },
         NOW,
         () => 0.4,
       );
       memory.write("events", eventsFileSchema, follow.file);
       expect(await worker.runOnce()).toBe(true);
       const after = memory.read("events", eventsFileSchema, emptyEvents());
-      const continued = after.items.find((item) => item.type === "job_progress");
+      const continued = after.items.find((item) => item.type === "settings_save");
       expect(continued?.status).toBe("failed");
-      expect(continued?.error).toContain("暂不支持的事件类型:job_progress");
+      expect(continued?.error).toContain("暂不支持的事件类型:settings_save");
       await flushMicrotasks();
       expect(rejections).toEqual([]);
     } finally {
@@ -291,7 +295,11 @@ describe("pa worker", () => {
 
     const unknown = enqueue(
       emptyEvents(),
-      { userId: USER, type: "job_progress", payload: { jobId: "j_aaaaaaaaaaaa", stage: "search", pagesRead: 0 } },
+      {
+        userId: USER,
+        type: "settings_save",
+        payload: { briefing: { time: "08:00", interests: "", relatedFirst: true } },
+      },
       NOW,
       () => 0,
     );
@@ -305,7 +313,7 @@ describe("pa worker", () => {
     await worker.runOnce();
     const failed = store.read("events", eventsFileSchema, emptyEvents()).items[0];
     expect(failed?.status).toBe("failed");
-    expect(failed?.error).toContain("暂不支持的事件类型:job_progress");
+    expect(failed?.error).toContain("暂不支持的事件类型:settings_save");
 
     const memory = createMemoryStore();
     const broken = enqueue(

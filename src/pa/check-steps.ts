@@ -1,0 +1,97 @@
+import type { Job, Run, Watch } from "../schemas/index.js";
+import { COPY } from "../server/copy.js";
+import { latestLine } from "./watch-view.js";
+
+export type StepState = "done" | "doing";
+
+export interface CheckStep {
+  state: StepState;
+  text: string;
+}
+
+export interface CheckStepsView {
+  steps: CheckStep[];
+  live: boolean;
+}
+
+function earliestCheck(watch: Watch, jobs: readonly Job[]): Job | undefined {
+  const matched = jobs.filter(
+    (job) => job.kind === "check" && job.targetId === watch.id && job.startedAt >= watch.createdAt,
+  );
+  matched.sort((left, right) => {
+    if (left.startedAt < right.startedAt) return -1;
+    if (left.startedAt > right.startedAt) return 1;
+    if (left.id < right.id) return -1;
+    if (left.id > right.id) return 1;
+    return 0;
+  });
+  return matched[0];
+}
+
+function withSeen(pagesRead: number, rest: readonly CheckStep[]): CheckStep[] {
+  if (pagesRead <= 0) return [...rest];
+  return [{ state: "done", text: COPY.stepPagesSeen(pagesRead) }, ...rest];
+}
+
+function stepText(text: string): string {
+  return text.trimEnd();
+}
+
+function missedLine(job: Job, watch: Watch, now: Date): string {
+  const when = job.endedAt ?? job.startedAt;
+  const failed: Run = {
+    id: "r_missedline001",
+    userId: watch.userId,
+    watchId: watch.id,
+    scheduledFor: job.startedAt,
+    status: "failed",
+    outcome: null,
+    timeChange: null,
+    body: null,
+    sources: [],
+    retryOf: null,
+    jobId: job.id,
+    createdAt: when,
+  };
+  return latestLine([failed], now);
+}
+
+export function firstCheckSteps(
+  watch: Watch,
+  jobs: readonly Job[],
+  runs: readonly Run[],
+  now: Date,
+  waitMinutes: number,
+): CheckStepsView | null {
+  const job = earliestCheck(watch, jobs);
+  if (job === undefined) {
+    if (watch.status !== "active") return null;
+    const elapsed = now.getTime() - new Date(watch.createdAt).getTime();
+    if (!Number.isFinite(elapsed) || elapsed > waitMinutes * 60_000) return null;
+    return { steps: [{ state: "doing", text: COPY.stepPrepare }], live: true };
+  }
+  const pages = job.progress.pagesRead;
+  if (job.status === "running" && job.progress.stage === "search") {
+    return { steps: [{ state: "doing", text: COPY.stepSearch(pages) }], live: true };
+  }
+  if (job.status === "running" && job.progress.stage === "write") {
+    return { steps: withSeen(pages, [{ state: "doing", text: COPY.stepCompare }]), live: true };
+  }
+  if (job.status === "running" && job.progress.stage === "verify") {
+    return {
+      steps: withSeen(pages, [
+        { state: "done", text: COPY.stepCompared },
+        { state: "doing", text: COPY.stepVerify },
+      ]),
+      live: true,
+    };
+  }
+  const matched = runs.filter((run) => run.jobId === job.id);
+  if (job.status === "done" && matched.length > 0) {
+    return { steps: withSeen(pages, [{ state: "done", text: stepText(latestLine(matched, now)) }]), live: false };
+  }
+  if (job.status === "failed" || job.status === "done") {
+    return { steps: withSeen(pages, [{ state: "done", text: stepText(missedLine(job, watch, now)) }]), live: false };
+  }
+  return null;
+}

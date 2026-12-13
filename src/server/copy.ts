@@ -183,6 +183,13 @@ export const COPY = {
   chatThinking: "Lumi 正在想…",
   chatThinkingHard: "Lumi 正在苦思冥想…",
   chatStuck: "这句我没想明白，卡住了。",
+  stepPrepare: "Lumi 准备去查了…",
+  stepSearch: (pagesRead: number) =>
+    pagesRead > 0 ? "Lumi 正在到处翻资料… 已看了 " + String(pagesRead) + " 个网页" : "Lumi 正在到处翻资料…",
+  stepPagesSeen: (pagesRead: number) => "看了 " + String(pagesRead) + " 个网页",
+  stepCompare: "Lumi 正在比对有没有新变化…",
+  stepCompared: "比对过了",
+  stepVerify: "Lumi 正在一条条核对来源…",
   chatYouDo: "你要做",
   chatGiveLumi: "交给 Lumi",
   chatWatch: "追踪：",

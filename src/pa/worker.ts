@@ -230,7 +230,10 @@ export interface WorkerContext {
   clockDrive?: ClockDrive;
   runBriefingJob?: () => Promise<BriefingJobResult>;
   runChat?: (input: ChatJobInput) => Promise<ChatRun>;
-  runCheck?: (input: CheckJobInput) => Promise<CheckRun>;
+  runCheck?: (
+    input: CheckJobInput,
+    hooks?: { onProgress?: (progress: { stage: "search" | "write" | "verify"; pagesRead: number }) => void },
+  ) => Promise<CheckRun>;
   runBrief?: (input: BriefJobInput) => Promise<BriefRun>;
   runList?: (input: ListJobInput) => Promise<ListRun>;
   runDaily?: (input: {
@@ -953,13 +956,27 @@ export function createWorker(ctx: WorkerContext): Worker {
   }
 
   function launchCheck(jobId: string, retryOf: string | null, input: CheckJobInput): void {
+    const hooks = {
+      onProgress(progress: { stage: "search" | "write" | "verify"; pagesRead: number }): void {
+        try {
+          appendEvent({
+            userId: ctx.userId,
+            type: "job_progress",
+            payload: { jobId, stage: progress.stage, pagesRead: progress.pagesRead },
+          });
+          kick();
+        } catch {
+          // 进度回调失败不影响检查。
+        }
+      },
+    };
     let pending: Promise<CheckRun>;
     try {
       const run = ctx.runCheck;
       pending =
         run === undefined
           ? Promise.resolve({ ok: false, error: CHECK_UNCONFIGURED, tokens: 0 })
-          : Promise.resolve(run(input));
+          : Promise.resolve(run(input, hooks));
     } catch (error) {
       pending = Promise.resolve({ ok: false, error: errorText(error), tokens: 0 });
     }
@@ -2291,6 +2308,21 @@ export function createWorker(ctx: WorkerContext): Worker {
     ctx.store.write("messages", messagesFileSchema, { version: 1, items: [...messages.items, ...extra] });
   }
 
+  function applyJobProgress(event: Event): void {
+    if (event.type !== "job_progress") return;
+    const job = readJobs().items.find((item) => item.id === event.payload.jobId && item.userId === ctx.userId);
+    if (job !== undefined && job.status === "running") {
+      replaceJob({
+        ...job,
+        progress: {
+          stage: event.payload.stage,
+          pagesRead: Math.max(job.progress.pagesRead, event.payload.pagesRead),
+        },
+      });
+    }
+    succeed(event.id);
+  }
+
   function handle(event: Event): void {
     if (handleTodo(event)) return;
     if (handleGoal(event)) return;
@@ -2340,6 +2372,10 @@ export function createWorker(ctx: WorkerContext): Worker {
     }
     if (event.type === "job_done" && event.payload.job === "material") {
       handleMaterialDone(event);
+      return;
+    }
+    if (event.type === "job_progress") {
+      applyJobProgress(event);
       return;
     }
     if (handleSuggestion(event)) return;

@@ -1,8 +1,9 @@
 import { localDate } from "../../pa/clock.js";
 import { defaultUntil } from "../../pa/chat.js";
+import { firstCheckSteps, type CheckStepsView } from "../../pa/check-steps.js";
 import { timeLabel } from "../../pa/todos.js";
 import { escapeHtml } from "../../page/render.js";
-import type { Goal, Message, Todo, Watch } from "../../schemas/index.js";
+import type { Goal, Job, Message, Run, Todo, Watch } from "../../schemas/index.js";
 import { clock, COPY } from "../copy.js";
 import { postForm } from "./parts.js";
 import { renderPage, type PageInput } from "./layout.js";
@@ -15,6 +16,8 @@ export interface ChatPageInput {
   goals: readonly Goal[];
   todos: readonly Todo[];
   watches: readonly Watch[];
+  jobs: readonly Job[];
+  runs: readonly Run[];
   context: { title: string; value: string } | null;
   defaultDays: number;
   running: { startedAt: string } | null;
@@ -307,6 +310,41 @@ function memoryCard(kind: string, data: unknown, csrf: string, undoActive: (undo
   return parts.join("");
 }
 
+interface StepSource {
+  watches: readonly Watch[];
+  jobs: readonly Job[];
+  runs: readonly Run[];
+  now: Date;
+  noteLive(): void;
+}
+
+function stepsList(view: CheckStepsView): string {
+  const items = view.steps
+    .map((step) => {
+      const cls = step.state === "done" ? "step-done" : "step-doing";
+      return `<li class="${cls}">${escapeHtml(step.text)}</li>`;
+    })
+    .join("");
+  return `<ol class="steps">${items}</ol>`;
+}
+
+function checkStepsHtml(message: Message, source: StepSource): string {
+  const card = message.card;
+  if (card === null || card.status !== "confirmed") return "";
+  if (card.kind !== "todo" && card.kind !== "goal" && card.kind !== "watch") return "";
+  const blocks: string[] = [];
+  for (const id of card.resultIds) {
+    if (!id.startsWith("w_")) continue;
+    const watch = source.watches.find((item) => item.id === id);
+    if (watch === undefined) continue;
+    const view = firstCheckSteps(watch, source.jobs, source.runs, source.now, 10);
+    if (view === null) continue;
+    if (view.live) source.noteLive();
+    blocks.push(stepsList(view));
+  }
+  return blocks.join("");
+}
+
 function renderCard(
   message: Message,
   goals: readonly Goal[],
@@ -316,18 +354,20 @@ function renderCard(
   defaultDays: number,
   csrf: string,
   undoActive: (undoId: string) => boolean,
+  steps: StepSource,
 ): string {
   const card = message.card;
   if (card === null) return "";
-  if (card.kind === "memory_saved" || card.kind === "forgotten") return memoryCard(card.kind, card.data, csrf, undoActive);
-  if (!isRecord(card.data)) return "";
-  if (card.kind === "goal") return goalCard(message, card.data, csrf);
-  if (card.kind === "todo") return todoCard(message, card.data, goals, now, csrf);
-  if (card.kind === "watch") return watchCard(message, card.data, now, defaultDays, csrf);
-  if (card.kind === "edit") return editCard(message, card.data, goals, todos, watches, csrf);
-  if (card.kind === "progress") return progressCard(message, card.data, now, csrf);
-  if (card.kind === "auto_watch") return autoWatchCard(message, card.data, watches, csrf);
-  return "";
+  let body = "";
+  if (card.kind === "memory_saved" || card.kind === "forgotten") body = memoryCard(card.kind, card.data, csrf, undoActive);
+  else if (!isRecord(card.data)) body = "";
+  else if (card.kind === "goal") body = goalCard(message, card.data, csrf);
+  else if (card.kind === "todo") body = todoCard(message, card.data, goals, now, csrf);
+  else if (card.kind === "watch") body = watchCard(message, card.data, now, defaultDays, csrf);
+  else if (card.kind === "edit") body = editCard(message, card.data, goals, todos, watches, csrf);
+  else if (card.kind === "progress") body = progressCard(message, card.data, now, csrf);
+  else if (card.kind === "auto_watch") body = autoWatchCard(message, card.data, watches, csrf);
+  return body + checkStepsHtml(message, steps);
 }
 
 function thinking(running: { startedAt: string }, now: Date, slowHintSec: number): string {
@@ -351,6 +391,16 @@ function sendForm(csrf: string, ctx: string | null): string {
 export function renderChatPage(input: ChatPageInput): string {
   const undoActive = input.undoActive ?? (() => false);
   const visible = [...input.messages].sort(compareMessage).slice(-50);
+  let stepsLive = false;
+  const steps: StepSource = {
+    watches: input.watches,
+    jobs: input.jobs,
+    runs: input.runs,
+    now: input.now,
+    noteLive() {
+      stepsLive = true;
+    },
+  };
   const blocks = [
     `<p><a href="/">${escapeHtml(COPY.backBoard)}</a></p>`,
     `<h1>${escapeHtml(COPY.chatTitle)}</h1>`,
@@ -371,6 +421,7 @@ export function renderChatPage(input: ChatPageInput): string {
       input.defaultDays,
       input.csrf,
       undoActive,
+      steps,
     );
     blocks.push(`<article class="${kind}"><p>${escapeHtml(message.text)}</p>${card}</article>`);
   }
@@ -384,7 +435,7 @@ export function renderChatPage(input: ChatPageInput): string {
     dialog: input.dialog,
     toast: input.toast,
     top: input.top,
-    refresh: input.running === null ? undefined : 2,
+    refresh: input.running !== null || stepsLive ? 2 : undefined,
   });
 }
 

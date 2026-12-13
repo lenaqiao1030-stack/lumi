@@ -114,8 +114,8 @@ describe("pnpm lumi serve watch check", () => {
         const csrf = csrfFrom(demo.body);
         await opts.handler(
           postForm(
-            "/demo",
-            { action: "next_due", csrf, nonce: "nxt123456789" },
+            "/clock",
+            { action: "next_due", ret: "/demo", csrf, nonce: "nxt123456789" },
             { host: hostHeader(opts.port), origin: `http://127.0.0.1:${opts.port}` },
             opts.port,
           ),
@@ -161,8 +161,8 @@ describe("pnpm lumi serve watch check", () => {
         const csrf = csrfFrom(demo.body);
         const redirect = await opts.handler(
           postForm(
-            "/demo",
-            { action: "next_due", csrf, nonce: "due123456789" },
+            "/clock",
+            { action: "next_due", ret: "/demo", csrf, nonce: "due123456789" },
             { host: hostHeader(opts.port), origin: `http://127.0.0.1:${opts.port}` },
             opts.port,
           ),

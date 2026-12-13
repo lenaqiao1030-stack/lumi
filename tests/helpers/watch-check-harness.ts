@@ -1,4 +1,4 @@
-import { createAdjustableClock, createClockOffset, enqueue, nextWatchCheck } from "../../src/pa/index.js";
+import { createAdjustableClock, createClockOffset, enqueue, newId, nextWatchCheck } from "../../src/pa/index.js";
 import { DEFAULT_RULES } from "../../src/pa/rules.js";
 import { createWorker, type WorkerContext } from "../../src/pa/worker.js";
 import type { CheckJobInput, CheckRun } from "../../src/assistant/check.js";
@@ -29,6 +29,41 @@ import { createMemoryStore, type Store } from "../../src/store/index.js";
 import { reminderSources, type TimerSource } from "../../src/pa/timers.js";
 
 export const USER = "me";
+
+function countingRandom(): () => number {
+  let n = 0;
+  return () => {
+    n += 1;
+    return (n % 36) / 36;
+  };
+}
+
+function withUniqueEventIds(store: Store, random: () => number): void {
+  const write = store.write.bind(store);
+  store.write = ((name, schema, value) => {
+    if (name !== "events" || typeof value !== "object" || value === null || !("items" in value)) {
+      write(name, schema, value);
+      return;
+    }
+    const file = value as unknown as { version: number; items: { id: string }[] };
+    if (!Array.isArray(file.items)) {
+      write(name, schema, value);
+      return;
+    }
+    const seen = new Set<string>();
+    const items = file.items.map((item) => {
+      if (!seen.has(item.id)) {
+        seen.add(item.id);
+        return item;
+      }
+      let id = newId("e", random);
+      while (seen.has(id)) id = newId("e", random);
+      seen.add(id);
+      return { ...item, id };
+    });
+    write(name, schema, { ...file, items } as unknown as typeof value);
+  }) as typeof store.write;
+}
 
 export function emptyEvents(): EventsFile {
   return { version: 1, items: [] };
@@ -151,6 +186,8 @@ export function bootWatchCheck(options: {
   const offset = createClockOffset(0);
   const clock = createAdjustableClock(() => real, offset);
   const store = createMemoryStore();
+  const random = countingRandom();
+  withUniqueEventIds(store, random);
   const cursor = { ms: null as number | null };
   let serial = 0;
   const runCheckCalls: CheckJobInput[] = [];
@@ -164,7 +201,7 @@ export function bootWatchCheck(options: {
     store,
     clock,
     userId: USER,
-    random: () => 0,
+    random,
     rules: options.rules ?? DEFAULT_RULES,
     runCheck,
     clockDrive: {
@@ -224,6 +261,8 @@ export function bootChatWithRunCheck(
   } = {},
 ): ChatBoot {
   const boot = bootChat(options);
+  const random = options.random ?? countingRandom();
+  withUniqueEventIds(boot.store, random);
   const undo = createUndoRegistry();
   const runCheck =
     options.runCheck ??
@@ -237,7 +276,7 @@ export function bootChatWithRunCheck(
     store: boot.store,
     clock: boot.clock,
     userId: CHAT_USER,
-    random: options.random ?? (() => 0),
+    random,
     rules: options.rules ?? DEFAULT_RULES,
     undo,
     runChat: options.runChat,
@@ -265,12 +304,14 @@ export function bootChatWithRunCheck(
 
 export function bootWorkerWithoutRunCheck(now: Date) {
   const store = createMemoryStore();
+  const random = countingRandom();
+  withUniqueEventIds(store, random);
   const clock = { now: () => now };
   const worker = createWorker({
     store,
     clock,
     userId: USER,
-    random: () => 0,
+    random,
     runBriefingJob: async () => ({ reportId: null }),
   });
   function push(type: Event["type"], payload: Event["payload"]): void {

@@ -113,26 +113,24 @@ describe("pa worker watch check", () => {
       }),
     );
     live.store.write("watches", watchesFileSchema, { version: 1, items: watches });
-    live.store.write("jobs", jobsFileSchema, {
-      version: 1,
-      items: [makeRunningCheckJob(watches[0]!.id)],
-    });
-    for (const watch of watches.slice(1)) {
+    for (const watch of watches) {
       live.push("timer_due", {
-      kind: "watch",
-      targetId: watch.id,
-      scheduledFor: watch.nextCheckAt ?? now.toISOString(),
-    });
+        kind: "watch",
+        targetId: watch.id,
+        scheduledFor: watch.nextCheckAt ?? now.toISOString(),
+      });
       await live.worker.runOnce();
     }
-    expect(jobsOf(live.store).filter((job) => job.kind === "check" && job.status === "running")).toHaveLength(1);
+    const running = jobsOf(live.store).filter((job) => job.kind === "check" && job.status === "running");
+    expect(running).toHaveLength(1);
+    expect(running[0]?.targetId).toBe(watches[0]!.id);
     gate.resolve({ ok: true, output: OK_OUTPUT, sources: [], tokens: 2 });
-    await flushMicrotasks();
-    await live.worker.runOnce();
-    await flushMicrotasks();
-    await live.worker.runOnce();
+    for (let step = 0; step < 6; step += 1) {
+      await flushMicrotasks();
+      await live.worker.runOnce();
+    }
     const checkJobs = jobsOf(live.store).filter((job) => job.kind === "check");
-    expect(checkJobs.length).toBeGreaterThanOrEqual(2);
+    expect(checkJobs.map((job) => job.targetId)).toEqual(watches.map((watch) => watch.id));
   });
 
   it("AC-10: 同一条追踪排队两次只跑一次;排队期间停止的不再检查", async () => {

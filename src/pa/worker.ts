@@ -89,7 +89,7 @@ import {
   replaceLine,
 } from "./memory-md.js";
 import { finishJob, newChatJob, staleJobs } from "./jobs.js";
-import { enqueue, type EnqueueInput } from "./inbox.js";
+import { enqueue, markDone, markFailed, type EnqueueInput } from "./inbox.js";
 import { repeatToday } from "./repeat.js";
 import { DEFAULT_RULES, type Rules } from "./rules.js";
 import { duePoints, type DuePoint, type TimerData, type TimerSource } from "./timers.js";
@@ -256,7 +256,6 @@ export function createWorker(ctx: WorkerContext): Worker {
   let kickAgain = false;
   let timer: ReturnType<typeof setInterval> | null = null;
   const checkQueue: PendingCheck[] = [];
-  const checkInflight = new Set<string>();
 
   function readEvents(): EventsFile {
     return ctx.store.read("events", eventsFileSchema, emptyEvents());
@@ -307,29 +306,14 @@ export function createWorker(ctx: WorkerContext): Worker {
 
   function fail(eventId: string, message: string): void {
     const file = readEvents();
-    const now = ctx.clock.now().toISOString();
-    const error = clean(message);
-    let changed = false;
-    const items = file.items.map((item) => {
-      if (item.id !== eventId || item.status !== "pending") return item;
-      changed = true;
-      return { ...item, status: "failed" as const, processedAt: now, error };
-    });
-    if (!changed) return;
-    writeEvents({ version: file.version, items });
+    const current = file.items.find((item) => item.id === eventId);
+    if (current === undefined || current.status !== "pending") return;
+    writeEvents(markFailed(file, eventId, ctx.clock.now(), clean(message)));
   }
 
   function succeed(eventId: string): void {
     const file = readEvents();
-    const now = ctx.clock.now().toISOString();
-    let changed = false;
-    const items = file.items.map((item) => {
-      if (item.id !== eventId || item.status !== "pending") return item;
-      changed = true;
-      return { ...item, status: "done" as const, processedAt: now };
-    });
-    if (!changed) return;
-    writeEvents({ version: file.version, items });
+    writeEvents(markDone(file, eventId, ctx.clock.now()));
   }
 
   function reportFromDisk(date: string): BriefingJobResult {
@@ -924,7 +908,6 @@ export function createWorker(ctx: WorkerContext): Worker {
   }
 
   function launchCheck(jobId: string, retryOf: string | null, input: CheckJobInput): void {
-    checkInflight.add(jobId);
     let pending: Promise<CheckRun>;
     try {
       const run = ctx.runCheck;
@@ -964,18 +947,6 @@ export function createWorker(ctx: WorkerContext): Worker {
     launchCheck(jobId, retryOf, input);
   }
 
-  // 存储里已有 running check、但本进程没挂过完成回调时,补上 runCheck,队列才能在 job_done 之后继续。
-  function adoptOrphan(job: Job): void {
-    if (checkInflight.has(job.id) || job.targetId === null) return;
-    const watch = ownActiveWatch(job.targetId);
-    if (watch === null) return;
-    const input: CheckJobInput = {
-      ...buildCheckInput(watch, readTodos().items, readGoals().items, localDate(ctx.clock.now())),
-      jobId: job.id,
-    };
-    launchCheck(job.id, null, input);
-  }
-
   function pumpQueue(): void {
     if (runningCheck() !== null) return;
     while (checkQueue.length > 0) {
@@ -1003,9 +974,7 @@ export function createWorker(ctx: WorkerContext): Worker {
     const updated = { ...current, nextCheckAt: nextWatchCheck(now, book.watch.checkAt) };
     writeWatch(updated);
     const plan = planCheckAttempt(latestRun(current.id));
-    const running = runningCheck();
-    if (running !== null) {
-      if (running.targetId !== current.id) adoptOrphan(running);
+    if (runningCheck() !== null) {
       enqueuePending({
         watchId: current.id,
         attempt: plan.attempt,
@@ -1056,7 +1025,6 @@ export function createWorker(ctx: WorkerContext): Worker {
         }
       }
     }
-    if (job !== undefined) checkInflight.delete(job.id);
     succeed(event.id);
     pumpQueue();
   }

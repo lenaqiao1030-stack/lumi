@@ -22,7 +22,7 @@ import {
   watchesFileSchema,
 } from "../schemas/index.js";
 import { createFileStore } from "../store/index.js";
-import { createHandler, type AppRequest, type AppResponse } from "../server/handler.js";
+import { createHandler } from "../server/handler.js";
 import { parseRules } from "../pa/rules.js";
 import { runDaily } from "./daily.js";
 import { createModel, readConfig, readLimits, readUserId, type CliDeps } from "./run.js";
@@ -37,15 +37,6 @@ function readInjectedRunCheck(deps: CliDeps): ((input: CheckJobInput) => Promise
   const value = (deps as { runCheck?: unknown }).runCheck;
   if (typeof value !== "function") return undefined;
   return value as (input: CheckJobInput) => Promise<CheckRun>;
-}
-
-function forwardDemoClock(handler: (req: AppRequest) => Promise<AppResponse>) {
-  return async (req: AppRequest): Promise<AppResponse> => {
-    if (req.method.toUpperCase() !== "POST" || req.path !== "/demo") return handler(req);
-    const action = new URLSearchParams(req.body).get("action");
-    if (action !== "plus_day" && action !== "next_due" && action !== "reset") return handler(req);
-    return handler({ ...req, path: "/clock" });
-  };
 }
 
 function isEnoent(error: unknown): boolean {
@@ -344,7 +335,7 @@ export async function runServe(deps: CliDeps): Promise<number> {
 
   let server: { close(): Promise<void> };
   try {
-    server = await deps.listen({ host: "127.0.0.1", port, handler: forwardDemoClock(handler) });
+    server = await deps.listen({ host: "127.0.0.1", port, handler });
   } catch (error) {
     deps.stderr(`${redact(errorText(error), secrets)}\n`);
     return 1;

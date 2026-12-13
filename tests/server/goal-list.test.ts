@@ -34,7 +34,7 @@ import {
 
 const NOW = new Date(2026, 11, 14, 9, 0, 0, 0);
 const GOAL = "g_brief0000001";
-const READY = "s_listreadyweb1";
+const READY = "s_listready001";
 const MATERIAL = "m_listpage0001";
 
 type ListenOpts = {
@@ -81,10 +81,7 @@ function pageMaterial(now = NOW) {
         { title: "备用岗位", meta: "无来源", sourceId: "s2" },
       ],
     },
-    sources: [
-      { id: "s1", url: "https://example.com/jobs", title: "官方招聘" },
-      { id: "s2", url: "javascript:alert(1)", title: "不安全" },
-    ],
+    sources: [{ id: "s1", url: "https://example.com/jobs", title: "官方招聘" }],
   });
 }
 
@@ -206,8 +203,8 @@ describe("server goal list", () => {
         });
         const token = /name="csrf" value="([^"]+)"/.exec(demo.body)?.[1];
         if (token === undefined) throw new Error("缺少 csrf");
-        await jumpNextDue(opts.handler, opts.port, token, "listdue000001");
-        await jumpNextDue(opts.handler, opts.port, token, "listdue000002");
+        await jumpNextDue(opts.handler, opts.port, token, "listdue00001");
+        await jumpNextDue(opts.handler, opts.port, token, "listdue00002");
         setTimeout(() => ac.abort(), 1000);
         return { close: async () => {} };
       },

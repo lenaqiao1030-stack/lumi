@@ -106,7 +106,7 @@ describe("pa worker list", () => {
     const now = new Date(2026, 11, 14, 9, 2, 0);
     const live = bootListWorker({ real: now });
     const { goal } = seedListGoal(live);
-    const jobId = "j_materiallist1";
+    const jobId = "j_matlist00001";
     live.store.write("jobs", jobsFileSchema, {
       version: 1,
       items: [makeRunningMaterialJob(goal.id, { id: jobId })],
@@ -144,9 +144,9 @@ describe("pa worker list", () => {
     const now = new Date(2026, 11, 14, 9, 2, 0);
     const live = bootListWorker({ real: now });
     const { goal } = seedListGoal(live);
-    const existing = listMaterial(goal.id, { id: "m_existinglist1" });
+    const existing = listMaterial(goal.id, { id: "m_existlist001" });
     const oldReady = {
-      id: "s_oldreadylist1",
+      id: "s_oldready0001",
       userId: "me",
       kind: "ready" as const,
       todoId: null,
@@ -165,7 +165,7 @@ describe("pa worker list", () => {
     };
     live.store.write("materials", materialsFileSchema, { version: 1, items: [existing] });
     live.store.write("suggestions", suggestionsFileSchema, { version: 1, items: [oldReady] });
-    const jobId = "j_materiallist2";
+    const jobId = "j_matlist00002";
     live.store.write("jobs", jobsFileSchema, {
       version: 1,
       items: [makeRunningMaterialJob(goal.id, { id: jobId })],
@@ -187,7 +187,7 @@ describe("pa worker list", () => {
     const now = new Date(2026, 11, 14, 9, 2, 0);
     const live = bootListWorker({ real: now });
     const { goal } = seedListGoal(live);
-    const existing = listMaterial(goal.id);
+    const existing = listMaterial(goal.id, { updatedAt: new Date(2026, 11, 6, 9, 0, 0).toISOString() });
     const ready = {
       id: "s_listready008",
       userId: "me",
@@ -210,7 +210,7 @@ describe("pa worker list", () => {
     live.store.write("suggestions", suggestionsFileSchema, { version: 1, items: [ready] });
     const beforeMaterials = structuredClone(materialsOf(live.store));
     const beforeSuggestions = structuredClone(suggestionsOf(live.store));
-    const jobId = "j_materiallist3";
+    const jobId = "j_matlist00003";
     live.store.write("jobs", jobsFileSchema, {
       version: 1,
       items: [makeRunningMaterialJob(goal.id, { id: jobId })],

@@ -199,12 +199,14 @@ export async function runAcceptMerge(input: {
     return { merged: false };
   }
   const live = await readPull(input.github, input.repo, input.candidate.prNumber);
-  const pr = live ?? {
-    state: "open" as const,
-    headSha: input.candidate.headSha,
-    labels: new Set(["ready-to-merge"]),
-    mergeable: true,
-  };
+  if (live === null) {
+    await input.github("POST", commentPath(input.repo, input.candidate.prNumber), {
+      body: shield("重新读取 PR 失败或无法解析,本次不合并,标签保持不变,交给下一次验收。", ...secrets),
+    });
+    await scheduleFollowUp(input);
+    return { merged: false };
+  }
+  const pr = live;
   if (!mergeDecisionAllowsSquash({ decision: input.decision, pickSha: input.candidate.headSha, pr, autoAcceptEnabled: input.autoAcceptEnabled })) {
     const reason = holdReason(input, pr);
     await input.github("POST", commentPath(input.repo, input.candidate.prNumber), { body: shield(reason, ...secrets) });
@@ -227,7 +229,7 @@ export async function runAcceptMerge(input: {
   if (localOnly.length > 0) {
     const lines = ["待本机核实", ...localOnly.map((step) => `- ${step.step}(证据:${step.evidence})`)];
     await input.github("POST", commentPath(input.repo, input.candidate.issueNumber), { body: shield(lines.join("\n"), ...secrets) });
-    await input.github("POST", `/repos/${input.repo}/issues/${input.candidate.prNumber}/labels`, { labels: ["needs-local-check"] });
+    await input.github("POST", `/repos/${input.repo}/issues/${input.candidate.issueNumber}/labels`, { labels: ["needs-local-check"] });
   }
   await input.dispatchWorkflow("auto-loop-dispatch.yml");
   await input.dispatchWorkflow("auto-loop-reconcile.yml");
@@ -312,10 +314,14 @@ function riskOf(body: string): "R0" | "R1" | "R2" {
   return "R2";
 }
 
+const DECISION_KEYS = new Set(["status", "summary", "steps"]);
+const STEP_KEYS = new Set(["step", "result", "evidence"]);
+const SUMMARY_MAX = 1000;
+
 function readDecision(value: unknown): AcceptDecision | null {
-  if (!isRecord(value)) return null;
+  if (!isRecord(value) || !exactKeys(value, DECISION_KEYS)) return null;
   if (value.status !== "pass" && value.status !== "fail" && value.status !== "human") return null;
-  if (typeof value.summary !== "string" || value.summary.trim() === "") return null;
+  if (typeof value.summary !== "string" || value.summary.trim() === "" || codePoints(value.summary) > SUMMARY_MAX) return null;
   if (textHasCredential(value.summary)) return null;
   const steps = readSteps(value.steps);
   if (steps === null) return null;
@@ -326,13 +332,31 @@ function readSteps(value: unknown): AcceptStep[] | null {
   if (!Array.isArray(value)) return null;
   const steps: AcceptStep[] = [];
   for (const item of value) {
-    if (!isRecord(item)) return null;
-    if (typeof item.step !== "string" || typeof item.evidence !== "string") return null;
+    if (!isRecord(item) || !exactKeys(item, STEP_KEYS)) return null;
+    if (typeof item.step !== "string" || item.step.trim() === "") return null;
+    if (typeof item.evidence !== "string" || item.evidence.trim() === "") return null;
     if (item.result !== "pass" && item.result !== "fail" && item.result !== "local_only") return null;
     if (textHasCredential(`${item.step}\n${item.evidence}`)) return null;
     steps.push({ step: item.step, result: item.result, evidence: item.evidence });
   }
   return steps;
+}
+
+function exactKeys(value: Record<string, unknown>, allowed: ReadonlySet<string>): boolean {
+  return Object.keys(value).every((key) => allowed.has(key));
+}
+
+function codePoints(text: string): number {
+  return Array.from(text).length;
+}
+
+/** 空串表示没给 pr。给了但不是正整数时停止,不改选其他候选。 */
+export function planRequestedPr(raw: string | undefined): { action: "pick"; requested: number | null } | { action: "stop" } {
+  const text = raw?.trim() ?? "";
+  if (text === "") return { action: "pick", requested: null };
+  const pr = positiveInt(text);
+  if (pr === null) return { action: "stop" };
+  return { action: "pick", requested: pr };
 }
 
 function ownerOnlyReason(paths: readonly string[]): string {
@@ -645,6 +669,8 @@ async function acceptMain(): Promise<number> {
 }
 
 async function pickMain(github: AcceptGithub, repo: string, token: string, webhook: string): Promise<number> {
+  const requestPlan = planRequestedPr(process.env.REQUESTED_PR);
+  if (requestPlan.action === "stop") return 0;
   let raw: unknown;
   try {
     raw = JSON.parse(readFileSync(".github/auto-loop/config.json", "utf8")) as unknown;
@@ -658,7 +684,7 @@ async function pickMain(github: AcceptGithub, repo: string, token: string, webho
     return 1;
   }
   const event = envValue("EVENT_NAME");
-  let requested = positiveInt(envValue("REQUESTED_PR"));
+  let requested = requestPlan.requested;
   let skipOwnerOnly = false;
   if (event === "issue_comment") {
     const prNumber = positiveInt(envValue("ISSUE_NUMBER"));

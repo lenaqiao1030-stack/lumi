@@ -165,4 +165,53 @@ describe("AUTO-10 验收 verify / smoke", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it("AC-8: 状态码来自 goto 的 response,response 为 null 时记为页面错误", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "auto10-smoke-status-"));
+    const outDir = join(dir, "accept-out");
+    mkdirSync(outDir, { recursive: true });
+    try {
+      const withStatus = fakePage({ status: 200, title: "来自跳转" });
+      withStatus.goto = async () => ({ status: () => 201 });
+      const opened = await runAcceptSmoke({
+        sha: SHA_A,
+        acceptance: ACCEPTANCE,
+        specText: specSection8([]),
+        workDir: dir,
+        outDir,
+        launchBrowser: async () => fakeBrowser([withStatus]),
+        runBuild: async () => ({ ok: true, tail: "" }),
+        runStart: async () => ({ ok: true, tail: "" }),
+        waitReady: async () => ({ ok: true, status: 200 }),
+        readResponseStatus: async () => {
+          throw new Error("不应再发请求");
+        },
+      });
+      expect(opened.exitCode).toBe(0);
+      const okJson = JSON.parse(readFileSync(join(outDir, "results.json"), "utf8")) as SmokeResult;
+      expect(okJson.pages[0]?.status).toBe(201);
+
+      const missing = fakePage({ title: "没有响应" });
+      missing.goto = async () => null;
+      await runAcceptSmoke({
+        sha: SHA_A,
+        acceptance: ACCEPTANCE,
+        specText: specSection8([]),
+        workDir: dir,
+        outDir,
+        launchBrowser: async () => fakeBrowser([missing]),
+        runBuild: async () => ({ ok: true, tail: "" }),
+        runStart: async () => ({ ok: true, tail: "" }),
+        waitReady: async () => ({ ok: true, status: 200 }),
+        readResponseStatus: async () => {
+          throw new Error("不应再发请求");
+        },
+      });
+      const badJson = JSON.parse(readFileSync(join(outDir, "results.json"), "utf8")) as SmokeResult;
+      expect(badJson.pages[0]?.status).toBeNull();
+      expect(badJson.pages[0]?.consoleErrors).toContain("页面没有响应");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

@@ -246,17 +246,38 @@ function screenshotNames(artifact: string): string[] {
   }
 }
 
+/** 认证头只放进子进程环境,不放进命令参数,调用方不打印 args、env 或 stderr。 */
+export function gitChildPlan(
+  token: string,
+  pathValue: string,
+  args: readonly string[],
+): { args: readonly string[]; env: Record<string, string> } {
+  const header = `AUTHORIZATION: basic ${Buffer.from(`x-access-token:${token}`).toString("base64")}`;
+  return {
+    args,
+    env: {
+      PATH: pathValue,
+      GIT_TERMINAL_PROMPT: "0",
+      GIT_CONFIG_GLOBAL: "/dev/null",
+      GIT_CONFIG_SYSTEM: "/dev/null",
+      GIT_CONFIG_COUNT: "1",
+      GIT_CONFIG_KEY_0: "http.extraheader",
+      GIT_CONFIG_VALUE_0: header,
+    },
+  };
+}
+
 async function changedFileList(token: string, repo: string, sha: string): Promise<string[]> {
   if (token === "" || repo === "" || sha === "") return [];
   const dir = mkdtempSync(join(tmpdir(), "accept-diff-"));
   try {
-    const header = `AUTHORIZATION: basic ${Buffer.from(`x-access-token:${token}`).toString("base64")}`;
     const git = async (args: readonly string[]): Promise<{ code: number; stdout: string }> => {
+      const planned = gitChildPlan(token, process.env.PATH ?? "", args);
       const result = await runProcess({
         command: "git",
-        args: ["-c", `http.extraheader=${header}`, ...args],
+        args: planned.args,
         cwd: dir,
-        env: { PATH: process.env.PATH ?? "", GIT_TERMINAL_PROMPT: "0", GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_SYSTEM: "/dev/null" },
+        env: planned.env,
         timeoutMs: 120_000,
       });
       return { code: result.exitCode, stdout: result.stdout };

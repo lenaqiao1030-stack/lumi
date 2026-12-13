@@ -500,6 +500,12 @@ function section(title: string, entries: readonly string[]): string[] {
   return [`## ${title}(${entries.length})`, ...entries, ""];
 }
 
+function humanLine(item: BoardItem, memory: BoardMemory, now: string, links: BoardLinks): string {
+  const line = `- ${[bold(item), formatStay(stayMinutes(item, memory, now)), ...refs(item, links)].join(" · ")}`;
+  if (item.lastError !== null && item.lastError.includes("改动涉及自动化本身")) return `${line} · 评论 /验收 继续`;
+  return line;
+}
+
 function refs(item: BoardItem, links: BoardLinks): string[] {
   // 正文只写编号。links 由调用方传入,本文件不拼仓库地址。
   void links;
@@ -545,7 +551,7 @@ export function renderBoard(
     ...section("卡住", stallLines),
     ...section(
       "等你决定",
-      human.map((item) => `- ${[bold(item), formatStay(stayMinutes(item, memory, now)), ...refs(item, links)].join(" · ")}`),
+      human.map((item) => humanLine(item, memory, now, links)),
     ),
     ...section(
       "等合并",

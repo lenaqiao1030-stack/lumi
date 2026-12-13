@@ -141,9 +141,9 @@ async function visitPage(
   let status: number | null = null;
   let screenshot: string | null;
   try {
-    await page.goto(url);
+    const navigated = await page.goto(url);
     page.emitConsole?.();
-    status = await readResponseStatus(url);
+    status = await resolvePageStatus(navigated, url, readResponseStatus, consoleErrors);
     title = await page.title();
     const raw = await page.evaluate(() => "");
     text = clipText(typeof raw === "string" ? raw : "");
@@ -155,6 +155,24 @@ async function visitPage(
     screenshot = null;
   }
   return { url, status, title, text, consoleErrors, screenshot };
+}
+
+async function resolvePageStatus(
+  navigated: unknown,
+  url: string,
+  readResponseStatus: (url: string) => Promise<number | null>,
+  consoleErrors: string[],
+): Promise<number | null> {
+  if (navigated === null) {
+    if (consoleErrors.length < CONSOLE_LIMIT) consoleErrors.push("页面没有响应");
+    return null;
+  }
+  if (isStatusResponse(navigated)) return navigated.status();
+  return readResponseStatus(url);
+}
+
+function isStatusResponse(value: unknown): value is { status: () => number } {
+  return typeof value === "object" && value !== null && "status" in value && typeof value.status === "function";
 }
 
 function clipText(text: string): string {
@@ -304,7 +322,7 @@ async function smokeMain(): Promise<number> {
         return { ok: ready.ok, tail: tailText(serverLog) };
       },
       waitReady: async () => ready,
-      readResponseStatus: async (url) => readStatus(url),
+      readResponseStatus: async () => null,
     });
     return 0;
   } finally {
@@ -353,7 +371,9 @@ async function launchChromium(): Promise<FakeBrowser> {
       const page = await browser.newPage();
       return {
         goto: async (url: string) => {
-          await page.goto(url, { waitUntil: "load", timeout: 30_000 });
+          const response = await page.goto(url, { waitUntil: "load", timeout: 30_000 });
+          if (response === null) return null;
+          return { status: () => response.status() };
         },
         title: () => page.title(),
         evaluate: () =>

@@ -8,7 +8,6 @@ import {
   latestLine,
   listWatchRecords,
   runsForWatches,
-  type WatchRecordView,
 } from "../../pa/watch-view.js";
 import {
   goalsFileSchema,
@@ -24,6 +23,7 @@ import type { Store } from "../../store/index.js";
 import { COPY, dateLabel, dateWeekLabel } from "../copy.js";
 import { renderPage } from "./layout.js";
 import { dialog, hint, postForm, type FormButton } from "./parts.js";
+import { recordHtml } from "./watch-records.js";
 
 export interface FieldErrors {
   title?: string;
@@ -446,23 +446,6 @@ export function renderTodoDialog(input: {
     }),
     closeHref,
   });
-}
-
-function sourceHtml(sources: WatchRecordView["sources"]): string {
-  if (sources.length === 0) return "";
-  const parts = sources.map((source) => {
-    const title = source.linked
-      ? `<a href="${escapeHtml(source.url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(source.title)}</a>`
-      : escapeHtml(source.title);
-    return `${escapeHtml(source.id)} · ${title}`;
-  });
-  return `<p>${parts.join(" ")}</p>`;
-}
-
-function recordHtml(row: WatchRecordView): string {
-  const tag = row.tag.length === 0 ? "" : ` <span>${escapeHtml(row.tag)}</span>`;
-  const detail = row.detail === null ? "" : `<p>${escapeHtml(row.detail)}</p>`;
-  return `<li><p>${escapeHtml(COPY.watchLogWhen(row.when, row.query))}${tag}</p>${detail}${sourceHtml(row.sources)}</li>`;
 }
 
 export function renderTodoWatchSection(input: {

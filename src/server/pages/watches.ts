@@ -3,12 +3,14 @@ import {
   endReasonText,
   groupWatches,
   latestLine,
+  listWatchRecords,
   relationLink,
 } from "../../pa/watch-view.js";
 import type { Goal, Run, Todo, Watch } from "../../schemas/index.js";
 import { COPY } from "../copy.js";
 import { renderPage } from "./layout.js";
 import { hint, postForm } from "./parts.js";
+import { recordHtml } from "./watch-records.js";
 
 export interface WatchesPageInput {
   watches: readonly Watch[];
@@ -39,14 +41,21 @@ function watchMenu(watch: Watch, csrf: string): string {
   return `<details class="menu"><summary aria-label="${escapeHtml(COPY.todoMore)}">···</summary>${edit}${form}</details>`;
 }
 
+function watchRecords(watch: Watch, input: WatchesPageInput): string {
+  const records = listWatchRecords([watch], ownRuns(input.runs, watch.id, input.userId), 10);
+  if (records.length === 0) return "";
+  return `<details><summary>${escapeHtml(COPY.watchLog)}</summary><ul>${records.map((row) => recordHtml(row)).join("")}</ul></details>`;
+}
+
 function watchRow(watch: Watch, input: WatchesPageInput): string {
   const reason = watch.source === "auto" && watch.reason !== null
     ? `<span>${escapeHtml(COPY.watchReason + watch.reason)}</span>`
     : "";
   const link = relationLink(watch, input.todos, input.goals, input.userId);
-  const line = latestLine(ownRuns(input.runs, watch.id, input.userId), input.now);
+  const runs = ownRuns(input.runs, watch.id, input.userId);
+  const line = latestLine(runs, input.now);
   const linked = link === null ? "" : ` · <a href="${escapeHtml(link.href)}">${escapeHtml(link.title)}</a>`;
-  return `<li><p>${escapeHtml(watch.query)}${reason}</p><p>${escapeHtml(line)}${linked}</p>${watchMenu(watch, input.csrf)}</li>`;
+  return `<li><p>${escapeHtml(watch.query)}${reason}</p><p>${escapeHtml(line)}${linked}</p>${watchMenu(watch, input.csrf)}${watchRecords(watch, input)}</li>`;
 }
 
 function groupSection(title: string, rows: readonly string[]): string {

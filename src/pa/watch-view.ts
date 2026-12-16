@@ -80,7 +80,9 @@ export function latestLine(runs: readonly Run[], now: Date): string {
   const day = calendarDay(latest.createdAt, now);
   if (latest.status === "failed") return COPY.watchDayLine(day, COPY.watchMissedLine);
   if (latest.outcome === "no_change") return COPY.watchDayLine(day, COPY.watchQuietLine);
-  const body = takeChars(bodyWithoutSourceMarkers(latest.body ?? ""), BODY_LIMIT);
+  const plain = bodyWithoutSourceMarkers(latest.body ?? "");
+  const clipped = takeChars(plain, BODY_LIMIT);
+  const body = Array.from(plain).length > BODY_LIMIT ? clipped + "…" : clipped;
   return COPY.watchDayLine(day, body);
 }
 

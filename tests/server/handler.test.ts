@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { clock } from "../../src/server/copy.js";
-import { renderReportSection } from "../../src/page/render.js";
+import { renderNewsList } from "../../src/server/pages/news-drawer.js";
 import { briefingsFileSchema, eventsFileSchema, type Report } from "../../src/schemas/index.js";
 import {
   briefingRecord,
@@ -99,10 +99,9 @@ describe("server handler", () => {
     expect(response.status).toBe(200);
     expect(response.body).toContain("看板");
     expect(response.body).toContain("AI 早报");
-    expect(response.body).toContain("最新晨会摘要");
+    expect(response.body).not.toContain("最新晨会摘要");
     expect(response.body).not.toContain("旧晨会摘要");
-    const section = renderReportSection(sampleReport(date, "最新晨会摘要"));
-    expect(response.body).toContain(section);
+    expect(response.body).toContain(renderNewsList(sampleReport(date, "最新晨会摘要"), "/"));
   });
 
   it("AC-3: 长任务运行中 /demo 显示生成中、refresh 且无按钮", async () => {
@@ -245,7 +244,7 @@ describe("server handler", () => {
     expect(legacyDetail.headers.location).toBe("/news/b_2026-12-03_bbbb");
     const detail = await handler(getRequest("/news/b_2026-12-03_bbbb", {}, port));
     expect(detail.status).toBe(200);
-    expect(detail.body).toContain(renderReportSection(sampleReport(date)));
+    expect(detail.body).toContain(renderNewsList(sampleReport(date), "/news/b_2026-12-03_bbbb"));
     expect(detail.body).not.toContain("生成今天的晨会");
 
     const missing = await handler(getRequest("/news/b_2099-01-01_zzzz", {}, port));

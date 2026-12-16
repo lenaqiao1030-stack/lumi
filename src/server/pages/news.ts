@@ -34,8 +34,12 @@ export function renderNewsListPage(input: Frame & { items: readonly { id: string
   });
 }
 
-export function renderNewsDetailPage(input: Frame & { date: string; newsBody: string }): string {
-  const body = [`<h1>${escapeHtml(dayLabel(input.date))}</h1>`, `<div class="news-body">${input.newsBody}</div>`].join("");
+export function renderNewsDetailPage(input: Frame & { date: string; newsBody: string; drawer?: string }): string {
+  const body = [
+    `<h1>${escapeHtml(dayLabel(input.date))}</h1>`,
+    `<div class="news-body">${input.newsBody}</div>`,
+    input.drawer ?? "",
+  ].join("");
   return renderPage({
     title: COPY.newsTitle,
     nav: "board",

@@ -1,7 +1,7 @@
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { renderReportSection } from "../../src/page/render.js";
+import { renderNewsList } from "../../src/server/pages/news-drawer.js";
 import { requestPath } from "../../src/cli/main.js";
 import { DEFAULT_RULES, parseRules } from "../../src/pa/rules.js";
 import { briefingsFileSchema, eventsFileSchema, type Report } from "../../src/schemas/index.js";
@@ -142,8 +142,8 @@ describe("P-04 页面骨架", () => {
       items: [briefingRecord({ id: "b_2026-12-03_bbbb", date, reportId: `${date}-ai`, createdAt: "2026-12-03T09:00:00.000Z" })],
     });
     const page = await ready.handler(getRequest("/", {}, ready.port));
-    const section = renderReportSection(report);
-    expect(page.body).toContain(`<div class="news-body">${section}</div>`);
+    const list = renderNewsList(report, "/");
+    expect(page.body).toContain(`<div class="news-body">${list}</div>`);
     expect(page.body).not.toContain(COPY.newsEmpty);
     const detail = await ready.handler(getRequest("/news/b_2026-12-03_bbbb", {}, ready.port));
     expect(detail.body).toContain('<a href="/" aria-current="page">看板</a>');

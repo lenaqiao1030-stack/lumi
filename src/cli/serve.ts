@@ -18,6 +18,7 @@ import type { ModelClient } from "../agent/index.js";
 import type { SearchProvider } from "../tools/index.js";
 import { createAdjustableClock, createClockOffset, localDate } from "../pa/clock.js";
 import {
+  briefingSource,
   briefSource,
   createScanner,
   listSource,
@@ -417,7 +418,7 @@ export async function runServe(deps: CliDeps): Promise<number> {
     },
   });
   const scanner = createScanner({
-    sources: TIMER_SOURCES,
+    sources: [...TIMER_SOURCES, briefingSource],
     readData: readTimerData,
     rules: parsedRules.rules,
     nowMs: () => clock.now().getTime(),

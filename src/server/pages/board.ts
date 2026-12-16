@@ -162,7 +162,7 @@ export function renderNewsBlock(body: string): string {
   ].join("");
 }
 
-export function renderBoardPage(input: Frame & { newsBody: string; todos?: string; reminders?: string; goals?: string; suggestions?: string; bubble?: Bubble }): string {
+export function renderBoardPage(input: Frame & { newsBody: string; drawer?: string; todos?: string; reminders?: string; goals?: string; suggestions?: string; bubble?: Bubble }): string {
   const body = [
     `<h1>${escapeHtml(COPY.boardTitle)}</h1>`,
     input.reminders ?? renderReminders(),
@@ -170,6 +170,7 @@ export function renderBoardPage(input: Frame & { newsBody: string; todos?: strin
     renderTodos(input.todos ?? ""),
     renderSuggestions(input.suggestions ?? ""),
     renderNewsBlock(input.newsBody),
+    input.drawer ?? "",
   ].join("");
   return renderPage({
     title: COPY.boardTitle,

@@ -108,6 +108,7 @@ export {
   remindSource,
   repeatSource,
   briefSource,
+  briefingSource,
   listSource,
   trimSource,
   watchSource,

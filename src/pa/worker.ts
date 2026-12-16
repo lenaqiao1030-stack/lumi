@@ -2345,26 +2345,44 @@ export function createWorker(ctx: WorkerContext): Worker {
     succeed(event.id);
   }
 
+  function hasTodayBriefing(): boolean {
+    const today = localDate(ctx.clock.now());
+    const file = ctx.store.read("briefings", briefingsFileSchema, { version: 1, items: [] });
+    return file.items.some((item) => item.userId === ctx.userId && item.date === today);
+  }
+
+  function startBriefing(eventId: string): void {
+    if (jobState.running) {
+      succeed(eventId);
+      return;
+    }
+    // 同步抛错也算长任务失败:收成失败结果后照常标 done 并走 watch,从而入队 job_done。
+    let job: Promise<BriefingJobResult>;
+    try {
+      job = startJob();
+    } catch (error) {
+      job = Promise.resolve({ reportId: null, error: errorText(error) });
+    }
+    jobState = { running: true, startedAt: ctx.clock.now().toISOString() };
+    succeed(eventId);
+    watch(job);
+  }
+
   function handle(event: Event): void {
     if (handleTodo(event)) return;
     if (handleGoal(event)) return;
-    if (handleReminder(event)) return;
-    if (handleWatchEnd(event)) return;
-    if (event.type === "generate_briefing") {
-      if (jobState.running) {
+    if (event.type === "timer_due" && event.payload.kind === "briefing") {
+      if (hasTodayBriefing()) {
         succeed(event.id);
         return;
       }
-      // 同步抛错也算长任务失败:收成失败结果后照常标 done 并走 watch,从而入队 job_done。
-      let job: Promise<BriefingJobResult>;
-      try {
-        job = startJob();
-      } catch (error) {
-        job = Promise.resolve({ reportId: null, error: errorText(error) });
-      }
-      jobState = { running: true, startedAt: ctx.clock.now().toISOString() };
-      succeed(event.id);
-      watch(job);
+      startBriefing(event.id);
+      return;
+    }
+    if (handleReminder(event)) return;
+    if (handleWatchEnd(event)) return;
+    if (event.type === "generate_briefing") {
+      startBriefing(event.id);
       return;
     }
     if (event.type === "job_done" && event.payload.job === "briefing") {

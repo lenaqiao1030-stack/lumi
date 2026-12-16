@@ -19,6 +19,7 @@ export interface CallDeps {
 }
 
 const OUTPUT_LIMIT = 4000;
+const FAILURE_OUTPUT_LIMIT = 500;
 const ISSUE_LIMIT = 20;
 const ISSUE_CHARS = 200;
 const FORMAT_PREFIX =
@@ -155,13 +156,28 @@ async function runCall<T>(
   const instruction = formatInstruction(schema);
   const system = systemWithFormat(ctx.system, instruction);
 
-  const fail = (reason: FailReason, detail: string): CallResult<T> => ({
-    ok: false,
-    reason,
-    detail,
-    usage: snapshot(usage),
-    attempts,
-  });
+  let attemptStarted = clockMs(deps.now);
+  const fail = (reason: FailReason, detail: string): CallResult<T> => {
+    if (reason === "timeout" || reason === "model_error") {
+      emitTrace(deps.trace, deps.now, {
+        type: "model_call",
+        role,
+        task,
+        attempt: attempts,
+        durationMs: Math.max(0, clockMs(deps.now) - attemptStarted),
+        usage: emptyUsage(),
+        ok: false,
+        output: clipChars(reason === "timeout" ? "已超时" : detail, FAILURE_OUTPUT_LIMIT),
+      });
+    }
+    return {
+      ok: false,
+      reason,
+      detail,
+      usage: snapshot(usage),
+      attempts,
+    };
+  };
 
   try {
     emitTrace(deps.trace, deps.now, {
@@ -176,7 +192,7 @@ async function runCall<T>(
       if (deps.signal?.aborted) return fail("aborted", "已中止");
       if (timedOut) return fail("timeout", "已超时");
       attempts += 1;
-      const attemptStarted = clockMs(deps.now);
+      attemptStarted = clockMs(deps.now);
       let response: ModelResponse;
       try {
         response = await take(

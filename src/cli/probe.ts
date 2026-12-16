@@ -6,7 +6,7 @@ import type { ModelClient } from "../agent/index.js";
 import { localDate } from "../pa/clock.js";
 import { parseRules, type Rules } from "../pa/rules.js";
 import type { SearchProvider } from "../tools/index.js";
-import type { CliDeps } from "./run.js";
+import { defaultUrlNotes, type CliDeps } from "./run.js";
 
 const RULES_PATH = "data/rules.json";
 const WRITER_PROMPT = "你是 Lumi 的写作员,只依据材料写一句话总结查到了什么,每个事实后标来源 [sN]";
@@ -61,6 +61,9 @@ export async function runProbe(input: {
   secrets: readonly string[];
 }): Promise<number> {
   const { deps, secrets } = input;
+  for (const note of defaultUrlNotes(deps.env)) {
+    deps.stderr(`${note}\n`);
+  }
   const rules = loadRules(deps);
   const started = deps.now();
   const runId = probeRunId(started);

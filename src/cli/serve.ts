@@ -44,7 +44,7 @@ import { createFileStore } from "../store/index.js";
 import { createHandler } from "../server/handler.js";
 import { parseRules } from "../pa/rules.js";
 import { runDaily } from "./daily.js";
-import { createModel, readConfig, readLimits, readUserId, type CliDeps } from "./run.js";
+import { createModel, defaultUrlNotes, readConfig, readLimits, readUserId, type CliDeps } from "./run.js";
 
 const REPORT_ID = /^\d{4}-\d{2}-\d{2}-ai$/;
 const ERROR_CHARS = 500;
@@ -165,6 +165,9 @@ export async function runServe(deps: CliDeps): Promise<number> {
     deps.stderr(`${configured.message}\n`);
   } else {
     const { config } = configured;
+    for (const note of defaultUrlNotes(deps.env)) {
+      deps.stderr(`${note}\n`);
+    }
     secrets = [config.LUMI_LLM_API_KEY, config.LUMI_SEARCH_API_KEY];
     try {
       model = deps.model ?? createModel(config, deps.fetchImpl);

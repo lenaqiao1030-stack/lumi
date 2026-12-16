@@ -256,6 +256,17 @@ function isBlank(value: string | undefined): boolean {
   return value === undefined || value.trim() === "";
 }
 
+export function defaultUrlNotes(env: Record<string, string | undefined>): string[] {
+  const notes: string[] = [];
+  if (isBlank(env.LUMI_LLM_BASE_URL)) {
+    notes.push(`没有设置 LUMI_LLM_BASE_URL,正在用默认地址 ${DEFAULT_BASE_URL}。`);
+  }
+  if (isBlank(env.LUMI_SEARCH_BASE_URL)) {
+    notes.push(`没有设置 LUMI_SEARCH_BASE_URL,正在用默认地址 ${DEFAULT_BASE_URL}。`);
+  }
+  return notes;
+}
+
 function configIssue(name: string): string {
   if (name === "LUMI_LLM_REASONING_EFFORT") {
     return "LUMI_LLM_REASONING_EFFORT 只能是 low、high 或 max";

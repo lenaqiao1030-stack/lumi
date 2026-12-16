@@ -10,7 +10,7 @@ import { sourceIdsInBody, type Report, type Source } from "../schemas/index.js";
 import type { SearchProvider } from "../tools/index.js";
 import { formatEventLine } from "./output.js";
 import { localDateString, researchDaily, type ResearchResult } from "./research.js";
-import type { CliDeps } from "./run.js";
+import { defaultUrlNotes, type CliDeps } from "./run.js";
 
 const PROFILE_CHARS = 1000;
 const DEFAULT_PROFILE_PATH = "profile.md";
@@ -196,6 +196,9 @@ export async function runDaily(input: {
   if (deps.writeFile === undefined) {
     deps.stderr("配置错误: 缺少文件写入\n");
     return 2;
+  }
+  for (const note of defaultUrlNotes(deps.env)) {
+    deps.stderr(`${note}\n`);
   }
 
   const startedAt = deps.now();

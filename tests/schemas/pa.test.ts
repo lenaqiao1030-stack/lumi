@@ -386,7 +386,7 @@ describe("pa schemas", () => {
     expect(watchSchema.safeParse({ ...watch, status: "ended", endReason: null, endedAt: ISO }).success).toBe(false);
   });
 
-  it("AC-5: 资料的待办与目标必须恰好一个,content.type 必须一致,brief 的 recent 不能为空", () => {
+  it("AC-5: 资料的待办与目标必须恰好一个,content.type 必须一致,brief 的 recent 与 notes 不能同时为空", () => {
     expect(materialSchema.safeParse({ ...briefMaterial, todoId: null, goalId: null }).success).toBe(false);
     expect(materialSchema.safeParse({ ...briefMaterial, todoId: T, goalId: G }).success).toBe(false);
     expect(
@@ -395,9 +395,20 @@ describe("pa schemas", () => {
     expect(
       materialSchema.safeParse({
         ...briefMaterial,
-        content: { type: "brief", recent: [], questions: [] },
+        content: { type: "brief", recent: [], questions: [], notes: [] },
       }).success,
     ).toBe(false);
+    expect(
+      materialSchema.safeParse({
+        ...briefMaterial,
+        content: {
+          type: "brief",
+          recent: [],
+          questions: [],
+          notes: [{ text: "补充一句", sourceIds: ["s1"] }],
+        },
+      }).success,
+    ).toBe(true);
   });
 
   it("AC-6: 目标 active 不能带 endedAt,结束时必须带 endedAt,context 标签超过 6 字被拒绝", () => {

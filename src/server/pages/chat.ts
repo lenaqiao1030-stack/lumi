@@ -25,6 +25,7 @@ export interface ChatPageInput {
   slowHintSec: number;
   csrf: string;
   undoActive?: (undoId: string) => boolean;
+  newsTitle?: (newsId: string) => string | null;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -274,6 +275,33 @@ function progressCard(message: Message, data: Record<string, unknown>, now: Date
   return parts.join("");
 }
 
+function noteCard(
+  message: Message,
+  data: Record<string, unknown>,
+  todos: readonly Todo[],
+  newsTitle: (newsId: string) => string | null,
+  csrf: string,
+): string {
+  const card = message.card;
+  if (card === null || card.kind !== "note") return "";
+  const todoId = textOf(data, "todoId") ?? "";
+  const text = textOf(data, "text") ?? "";
+  const newsId = textOf(data, "newsId") ?? "";
+  const title = todos.find((item) => item.id === todoId)?.title ?? "";
+  const parts: string[] = [];
+  if (card.status === "pending") {
+    parts.push(`<p>${escapeHtml(COPY.noteInto(title))}</p>`);
+    parts.push(`<p>${escapeHtml(text)}</p>`);
+    parts.push(`<p>${escapeHtml(COPY.noteSource(newsTitle(newsId) ?? ""))}</p>`);
+    parts.push(cardActions(message.id, csrf, COPY.noteWrite, COPY.noteSkip));
+  }
+  if (card.status === "confirmed") {
+    parts.push(`<p>${escapeHtml(COPY.noteSaved)} ${viewLink(`/todos/${todoId}`)}</p>`);
+  }
+  if (card.status === "declined") parts.push(`<p>${escapeHtml(COPY.noteSkipped)}</p>`);
+  return parts.join("");
+}
+
 function autoWatchCard(message: Message, data: Record<string, unknown>, watches: readonly Watch[], csrf: string): string {
   const card = message.card;
   if (card === null || card.kind !== "auto_watch") return "";
@@ -355,6 +383,7 @@ function renderCard(
   csrf: string,
   undoActive: (undoId: string) => boolean,
   steps: StepSource,
+  newsTitle: (newsId: string) => string | null,
 ): string {
   const card = message.card;
   if (card === null) return "";
@@ -366,6 +395,7 @@ function renderCard(
   else if (card.kind === "watch") body = watchCard(message, card.data, now, defaultDays, csrf);
   else if (card.kind === "edit") body = editCard(message, card.data, goals, todos, watches, csrf);
   else if (card.kind === "progress") body = progressCard(message, card.data, now, csrf);
+  else if (card.kind === "note") body = noteCard(message, card.data, todos, newsTitle, csrf);
   else if (card.kind === "auto_watch") body = autoWatchCard(message, card.data, watches, csrf);
   return body + checkStepsHtml(message, steps);
 }
@@ -390,6 +420,7 @@ function sendForm(csrf: string, ctx: string | null): string {
 
 export function renderChatPage(input: ChatPageInput): string {
   const undoActive = input.undoActive ?? (() => false);
+  const newsTitle = input.newsTitle ?? (() => null);
   const visible = [...input.messages].sort(compareMessage).slice(-50);
   let stepsLive = false;
   const steps: StepSource = {
@@ -422,6 +453,7 @@ export function renderChatPage(input: ChatPageInput): string {
       input.csrf,
       undoActive,
       steps,
+      newsTitle,
     );
     blocks.push(`<article class="${kind}"><p>${escapeHtml(message.text)}</p>${card}</article>`);
   }

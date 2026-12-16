@@ -100,10 +100,17 @@ describe("P-25 brief notes", () => {
       sources: [{ id: "s1", title: "招聘页", url: "https://jobs.example/new" }],
     });
     expect(written.content.type).toBe("brief");
-    if (written.content.type !== "brief") return;
-    expect((written.content as { notes?: BriefNotes }).notes).toEqual(
-      existing.content.type === "brief" ? (existing.content as { notes?: BriefNotes }).notes : [],
-    );
+    if (written.content.type !== "brief" || existing.content.type !== "brief") return;
+    const beforeNotes = existing.content.notes ?? [];
+    const afterNotes = (written.content as { notes?: BriefNotes }).notes ?? [];
+    expect(afterNotes.map((note) => note.text)).toEqual(beforeNotes.map((note) => note.text));
+    afterNotes.forEach((note, index) => {
+      const beforeUrls = (beforeNotes[index]?.sourceIds ?? []).map(
+        (id) => existing.sources.find((item) => item.id === id)?.url,
+      );
+      const afterUrls = note.sourceIds.map((id) => written.sources.find((item) => item.id === id)?.url);
+      expect(afterUrls).toEqual(beforeUrls);
+    });
     expect(written.content.recent).toHaveLength(1);
     expect(shouldCreateReadySuggestion(existing)).toBe(true);
     expect(shouldCreateReadySuggestion(briefMaterial(todoId))).toBe(false);

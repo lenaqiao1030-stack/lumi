@@ -1,7 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { escapeHtml } from "../../src/page/render.js";
-import { COPY } from "../../src/server/copy.js";
 import { renderNewsDrawer, renderNewsList } from "../../src/server/pages/news-drawer.js";
 import { briefingsFileSchema, type Card, type Report, type Source } from "../../src/schemas/index.js";
 import { briefingRecord, createHarness, getRequest } from "./helpers/harness.js";
@@ -154,7 +153,7 @@ describe("新闻列表与抽屉", () => {
     expect(failed.body).not.toContain('class="drawer"');
   });
 
-  it("AC-9: 打开存在的卡片时抽屉按顺序出现,关闭链接指向看板,气泡仍是默认文字", async () => {
+  it("AC-9: 打开存在的卡片时抽屉按顺序出现,关闭链接指向看板,气泡链到这条新闻", async () => {
     const report = newsReport({
       cards: [
         card({
@@ -178,10 +177,9 @@ describe("新闻列表与抽屉", () => {
     cursor = indexAfter(aside, cursor, "和你有关的一句");
     cursor = indexAfter(aside, cursor, "<h3>来源</h3>");
     indexAfter(aside, cursor, '<a href="/">关闭</a>');
-    expect(page.body).toContain(COPY.bubbleDefault1);
-    expect(page.body).toContain(COPY.bubbleDefault2);
-    expect(page.body).toContain('class="bubble" href="/chat"');
-    expect(page.body).not.toContain("/chat?ctx=");
+    const reportId = report.id;
+    const cardId = "c1";
+    expect(page.body).toContain(`href="/chat?ctx=${encodeURIComponent(`news:${reportId}:${cardId}`)}"`);
   });
 
   it("AC-10: 来源数只算正文里出现且 sources 里存在的不同编号", async () => {

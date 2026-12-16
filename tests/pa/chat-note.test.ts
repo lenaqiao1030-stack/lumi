@@ -28,7 +28,7 @@ describe("P-25 chat schema and input", () => {
     expect(
       chatOutputSchema.safeParse({
         ...note,
-        intent: "todo",
+        intent: "note",
         card: { kind: "todo", title: "x", date: null, time: null, remind: "none", goalId: null, watchQuery: null },
       }).success,
     ).toBe(false);

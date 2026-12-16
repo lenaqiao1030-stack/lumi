@@ -169,7 +169,7 @@ export function writeBriefMaterial(input: {
   const existing = input.existing;
   const notes = copyNotes(existing);
   const remapped =
-    existing !== null && existing.content.type === "brief" && existing.content.recent.length > 0
+    existing !== null && existing.content.type === "brief" && (existing.content.recent.length > 0 || notes.length > 0)
       ? remapNoteSources(existing, input.sources, notes)
       : null;
   const content = briefContent(input.draft, remapped?.notes ?? notes);
@@ -206,8 +206,8 @@ export function addBriefNote(input: {
   sources: readonly { url: string; title: string; publisher?: string }[];
 }): Material {
   const previous = copyNotes(input.existing);
-  // 新的在前。满 10 条时丢掉原先的第一条。
-  const kept = previous.length >= 10 ? previous.slice(1) : previous;
+  // 新的在前,最旧的在末尾。满 10 条时丢掉末尾那条。
+  const kept = previous.length >= 10 ? previous.slice(0, 9) : previous;
   let max = 0;
   for (const source of input.existing?.sources ?? []) max = Math.max(max, sourceNumber(source.id));
   const sourceIds: string[] = [];

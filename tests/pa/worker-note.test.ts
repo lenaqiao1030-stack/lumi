@@ -177,10 +177,14 @@ describe("pa worker note", () => {
 
   it("AC-11: 已有 10 条 notes 时再确认一条会删掉最旧的一条", async () => {
     const boot = start(bootNewsChat());
-    const notes = Array.from({ length: 10 }, (_, index) => ({
-      text: `第${index + 1}条`,
-      sourceIds: ["s1"],
-    }));
+    const oldest = "最旧的一条";
+    const notes = [
+      ...Array.from({ length: 9 }, (_, index) => ({
+        text: `较新${index + 1}`,
+        sourceIds: ["s1"],
+      })),
+      { text: oldest, sourceIds: ["s1"] },
+    ];
     const existing = briefWithSources(TODO_NOTE, { notes, recent: [] });
     seedNoteWorkerStore(boot.store, { materials: [existing] });
     const message = makeNoteLumiMessage({
@@ -200,7 +204,8 @@ describe("pa worker note", () => {
     if (material?.content.type !== "brief") throw new Error("缺少速览");
     expect(briefNotes(material)).toHaveLength(10);
     expect(briefNotes(material)?.[0]?.text).toBe("新来的第 11 条");
-    expect(briefNotes(material)?.some((row) => row.text === "第1条")).toBe(false);
+    expect(briefNotes(material)?.some((row) => row.text === oldest)).toBe(false);
+    expect(briefNotes(material)?.some((row) => row.text === "较新1")).toBe(true);
   });
 
   it("AC-12: 还没有速览时确认会新建 notes-only 速览且不出 ready 卡", async () => {

@@ -1,7 +1,6 @@
 import { EMPTY_MEMORY_MD } from "../pa/memory-md.js";
 import { enqueue, latestListMaterial, newId, type EnqueueInput } from "../pa/index.js";
 import type { Rules } from "../pa/rules.js";
-import { renderReportSection } from "../page/render.js";
 import {
   briefingsFileSchema,
   eventsFileSchema,
@@ -24,6 +23,7 @@ import { boardReminders, renderBoardPage, renderReminders, renderSuggestionSecti
 import { renderChatPage } from "./pages/chat.js";
 import { renderDemoPage } from "./pages/demo.js";
 import { renderNewsDetailPage, renderNewsListPage } from "./pages/news.js";
+import { renderNewsDrawer, renderNewsList } from "./pages/news-drawer.js";
 import { dialog, postForm, renderAskBar, toast } from "./pages/parts.js";
 import { renderStatusPage } from "./pages/status.js";
 import {
@@ -324,12 +324,18 @@ export function createHandler(ctx: HandlerContext): (req: AppRequest) => Promise
 
   const FORM_NONCE = /^[a-z0-9]{12}$/;
 
-  function newsBody(): string {
+  function newsDrawer(report: Report, closeHref: string, query: URLSearchParams): string {
+    const cardId = query.get("news");
+    if (cardId === null || cardId.length === 0) return "";
+    return renderNewsDrawer(report, cardId, closeHref) ?? "";
+  }
+
+  function boardNews(query: URLSearchParams): { body: string; drawer: string } {
     const latest = readBriefings()[0];
-    const report = latest === undefined ? null : loadReport(latest.reportId);
-    if (latest === undefined) return newsParagraph(COPY.newsEmpty);
-    if (report === null) return newsParagraph(COPY.newsFailed);
-    return renderReportSection(report);
+    if (latest === undefined) return { body: newsParagraph(COPY.newsEmpty), drawer: "" };
+    const report = loadReport(latest.reportId);
+    if (report === null) return { body: newsParagraph(COPY.newsFailed), drawer: "" };
+    return { body: renderNewsList(report, "/"), drawer: newsDrawer(report, without("/", query, "news"), query) };
   }
 
   function withUndo(ret: string, undoId: string | null): string {
@@ -415,8 +421,10 @@ export function createHandler(ctx: HandlerContext): (req: AppRequest) => Promise
     const frame = frameFor("/", query);
     const todoDialog = dialogHtml(data, "/", query, override);
     const goals = goalDialog("/", goalOverride === null ? query : new URLSearchParams(), goalOverride);
+    const news = boardNews(query);
     return html(status, renderBoardPage({
-      newsBody: newsBody(),
+      newsBody: news.body,
+      drawer: news.drawer,
       todos: renderTodoBlock(data, ctx.csrfToken),
       reminders: remindersHtml(),
       goals: renderGoalBlock(loadGoals(ctx.store, ctx.userId, now)),
@@ -851,9 +859,11 @@ export function createHandler(ctx: HandlerContext): (req: AppRequest) => Promise
       if (!BRIEFING_ID.test(route.id)) return notFound();
       const found = readBriefings().find((item) => item.id === route.id);
       if (found === undefined) return notFound();
+      const path = "/news/" + found.id;
       const report = loadReport(found.reportId);
-      const newsBody = report === null ? newsParagraph(COPY.newsFailed) : renderReportSection(report);
-      return html(200, renderNewsDetailPage({ ...frame, date: found.date, newsBody }));
+      const newsBody = report === null ? newsParagraph(COPY.newsFailed) : renderNewsList(report, path);
+      const drawer = report === null ? "" : newsDrawer(report, without(path, target.query, "news"), target.query);
+      return html(200, renderNewsDetailPage({ ...frame, date: found.date, newsBody, drawer }));
     }
     if (route.kind === "demo") {
       const job = ctx.briefingJobState();

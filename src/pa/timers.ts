@@ -1,4 +1,4 @@
-import type { Goal, Material, SettingsFile, Todo, Watch } from "../schemas/index.js";
+import { defaultSettings, type Goal, type Material, type SettingsFile, type Todo, type Watch } from "../schemas/index.js";
 import type { TimerKind } from "../schemas/pa.js";
 import { localDate } from "./clock.js";
 import { isScheduledBriefTodo, isScheduledListGoal } from "./material.js";
@@ -181,6 +181,26 @@ export const trimSource: TimerSource = {
       const at = atLocal(date, rules.watch.checkAt);
       if (at === null || at <= fromMs || at > toMs) continue;
       points.push({ kind: "trim", targetId: null, scheduledFor: new Date(at).toISOString() });
+    }
+    return points.sort(byTime);
+  },
+};
+
+function briefingTime(data: TimerData): string {
+  const time = data.settings?.briefing?.time;
+  if (time === undefined || time.length === 0) return defaultSettings().briefing.time;
+  return time;
+}
+
+export const briefingSource: TimerSource = {
+  kind: "briefing",
+  due(data, fromMs, toMs) {
+    const time = briefingTime(data);
+    const points: DuePoint[] = [];
+    for (const date of datesBetween(fromMs, toMs)) {
+      const at = atLocal(date, time);
+      if (at === null || at <= fromMs || at > toMs) continue;
+      points.push({ kind: "briefing", targetId: null, scheduledFor: new Date(at).toISOString() });
     }
     return points.sort(byTime);
   },

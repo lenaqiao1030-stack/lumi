@@ -1,6 +1,6 @@
 import type { Card, Report, Source } from "../schemas/index.js";
 
-const ATTRIBUTION_LABEL = {
+export const ATTRIBUTION_LABEL = {
   confirmed: "已确认",
   reported: "据报道",
   unverified: "未证实",
@@ -155,7 +155,7 @@ function blocksOf(body: string): Block[] {
   return blocks;
 }
 
-function renderBody(body: string, sources: ReadonlyMap<string, Source>): string {
+export function renderBody(body: string, sources: ReadonlyMap<string, Source>): string {
   return blocksOf(body)
     .map((block) => {
       if (block.kind === "ul") {

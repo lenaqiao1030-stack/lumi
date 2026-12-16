@@ -52,6 +52,10 @@ h2 { font-size: var(--font-size); }
   background: var(--color-bg); color: var(--color-text);
   border: var(--hairline) solid var(--color-line); border-radius: var(--radius); padding: var(--space-md);
 }
+.drawer {
+  top: 0; right: 0; bottom: 7rem; left: auto; transform: none; z-index: 1;
+  width: 20rem; max-width: 100%; overflow: auto;
+}
 .label-soon { font-weight: 700; }
 .label-overdue { color: var(--color-danger); }
 .label-plain { color: var(--color-muted); }

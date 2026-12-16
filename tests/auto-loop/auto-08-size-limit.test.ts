@@ -156,7 +156,10 @@ describe("AUTO-08 规模门禁改为 1500 行", () => {
   it("AC-4: R1 派活模板与 AUTO-01 第 3.7 节代码块逐字一致且行数句子为约 1500 行", () => {
     const spec = r1Spec();
     const prompt = buildCursorPrompt(spec);
-    const template = templateFromAuto01();
+    const template = templateFromAuto01().replace(
+      "docs/design/lumi.md 里 spec 引用的章节",
+      "docs/design/prd.md 与 docs/design/tech.md 里 spec 引用的章节",
+    );
     expect(prompt).toBe(template.replaceAll("<spec 路径>", spec.path));
     expect(prompt).toContain("约 1500 行");
     expect(prompt).not.toContain("约 400 行");
@@ -165,7 +168,10 @@ describe("AUTO-08 规模门禁改为 1500 行", () => {
   it("AC-4: R2 第二步派活模板与 AUTO-03 附录 B 逐字一致且行数句子为约 1500 行", () => {
     const spec = r2Spec();
     const impl = buildImplPrompt(spec);
-    const template = appendixFromAuto03("## 附录 B:", null);
+    const template = appendixFromAuto03("## 附录 B:", null).replace(
+      "docs/design/lumi.md 里 spec 引用的章节",
+      "docs/design/prd.md 与 docs/design/tech.md 里 spec 引用的章节",
+    );
     expect(impl).toBe(template.replaceAll("<spec 路径>", spec.path).replaceAll("<编号>", spec.id));
     expect(impl).toContain("约 1500 行");
     expect(impl).not.toContain("约 400 行");

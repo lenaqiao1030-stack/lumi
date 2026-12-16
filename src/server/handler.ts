@@ -1,4 +1,5 @@
 import { EMPTY_MEMORY_MD } from "../pa/memory-md.js";
+import { readNewsCard } from "../pa/chat.js";
 import { enqueue, latestListMaterial, newId, type EnqueueInput } from "../pa/index.js";
 import type { Rules } from "../pa/rules.js";
 import {
@@ -86,6 +87,7 @@ export interface HandlerContext {
 const FORM_WAIT_MS = 1000;
 const BRIEFING_ID = /^b_\d{4}-\d{2}-\d{2}_[a-z0-9]{4}$/;
 const REPORT_ID = /^\d{4}-\d{2}-\d{2}-ai$/;
+const NEWS_CARD_ID = /^[A-Za-z0-9_-]{1,20}$/;
 const TEST_DIALOG = /^test(?::[A-Za-z0-9_-]+)?$/;
 
 type Route =
@@ -282,8 +284,14 @@ export function createHandler(ctx: HandlerContext): (req: AppRequest) => Promise
     return goal.id;
   }
 
-  function resolveCtx(raw: string | null): { kind: "todo" | "goal" | "watch"; id: string; title: string } | null {
+  function resolveCtx(raw: string | null): { kind: "todo" | "goal" | "watch" | "news"; id: string; title: string } | null {
     if (raw === null) return null;
+    if (raw.startsWith("news:")) {
+      const id = raw.slice("news:".length);
+      const news = readNewsCard(id, (reportId) => loadReport(reportId));
+      if (news === null) return null;
+      return { kind: "news", id, title: news.card.title };
+    }
     const match = /^(todo|goal|watch):((?:t|g|w)_[a-z0-9]{12})$/.exec(raw);
     const kind = match?.[1];
     const id = match?.[2];
@@ -330,12 +338,26 @@ export function createHandler(ctx: HandlerContext): (req: AppRequest) => Promise
     return renderNewsDrawer(report, cardId, closeHref) ?? "";
   }
 
-  function boardNews(query: URLSearchParams): { body: string; drawer: string } {
+  function newsBubble(reportId: string, report: Report, query: URLSearchParams): true | { label: string; ctx: string } {
+    const cardId = query.get("news");
+    if (cardId === null || !NEWS_CARD_ID.test(cardId)) return true;
+    const card = report.cards.find((item) => item.id === cardId);
+    if (card === undefined) return true;
+    return { label: card.title, ctx: `news:${reportId}:${card.id}` };
+  }
+
+  function boardNews(query: URLSearchParams): { body: string; drawer: string; bubble: true | { label: string; ctx: string } } {
     const latest = readBriefings()[0];
-    if (latest === undefined) return { body: newsParagraph(COPY.newsEmpty), drawer: "" };
+    if (latest === undefined) return { body: newsParagraph(COPY.newsEmpty), drawer: "", bubble: true };
     const report = loadReport(latest.reportId);
-    if (report === null) return { body: newsParagraph(COPY.newsFailed), drawer: "" };
-    return { body: renderNewsList(report, "/"), drawer: newsDrawer(report, without("/", query, "news"), query) };
+    if (report === null || latest.reportId === null) {
+      return { body: newsParagraph(COPY.newsFailed), drawer: "", bubble: true };
+    }
+    return {
+      body: renderNewsList(report, "/"),
+      drawer: newsDrawer(report, without("/", query, "news"), query),
+      bubble: newsBubble(latest.reportId, report, query),
+    };
   }
 
   function withUndo(ret: string, undoId: string | null): string {
@@ -425,6 +447,7 @@ export function createHandler(ctx: HandlerContext): (req: AppRequest) => Promise
     return html(status, renderBoardPage({
       newsBody: news.body,
       drawer: news.drawer,
+      bubble: news.bubble,
       todos: renderTodoBlock(data, ctx.csrfToken),
       reminders: remindersHtml(),
       goals: renderGoalBlock(loadGoals(ctx.store, ctx.userId, now)),
@@ -633,6 +656,7 @@ export function createHandler(ctx: HandlerContext): (req: AppRequest) => Promise
       jobs,
       runs,
       context: resolved === null ? null : { title: resolved.title, value: `${resolved.kind}:${resolved.id}` },
+      newsTitle: (newsId) => readNewsCard(newsId, (reportId) => loadReport(reportId))?.card.title ?? null,
       defaultDays: ctx.rules.watch.defaultDays,
       running: running === undefined ? null : { startedAt: running.startedAt },
       now,
@@ -863,7 +887,8 @@ export function createHandler(ctx: HandlerContext): (req: AppRequest) => Promise
       const report = loadReport(found.reportId);
       const newsBody = report === null ? newsParagraph(COPY.newsFailed) : renderNewsList(report, path);
       const drawer = report === null ? "" : newsDrawer(report, without(path, target.query, "news"), target.query);
-      return html(200, renderNewsDetailPage({ ...frame, date: found.date, newsBody, drawer }));
+      const bubble = report === null || found.reportId === null ? true : newsBubble(found.reportId, report, target.query);
+      return html(200, renderNewsDetailPage({ ...frame, date: found.date, newsBody, drawer, bubble }));
     }
     if (route.kind === "demo") {
       const job = ctx.briefingJobState();

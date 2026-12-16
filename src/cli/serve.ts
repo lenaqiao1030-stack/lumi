@@ -36,6 +36,7 @@ import {
   materialsFileSchema,
   reportSchema,
   settingsFileSchema,
+  type Report,
   todosFileSchema,
   watchesFileSchema,
 } from "../schemas/index.js";
@@ -381,6 +382,17 @@ export async function runServe(deps: CliDeps): Promise<number> {
   };
 
   const undo = createUndoRegistry();
+  const readReport = (reportId: string): Report | null => {
+    if (!REPORT_ID.test(reportId)) return null;
+    const text = readText(deps, `reports/${reportId}.json`);
+    if (text === null) return null;
+    try {
+      const parsed = reportSchema.safeParse(JSON.parse(text));
+      return parsed.success ? parsed.data : null;
+    } catch {
+      return null;
+    }
+  };
   const worker = createWorker({
     store,
     clock,
@@ -405,6 +417,7 @@ export async function runServe(deps: CliDeps): Promise<number> {
     runCheck,
     runBrief,
     runList,
+    readReport,
     undo,
     clockDrive: {
       realNow: deps.now,
@@ -444,17 +457,7 @@ export async function runServe(deps: CliDeps): Promise<number> {
       },
     },
     briefingJobState: () => worker.briefingJobState(),
-    readReport: (reportId) => {
-      if (!REPORT_ID.test(reportId)) return null;
-      const text = readText(deps, `reports/${reportId}.json`);
-      if (text === null) return null;
-      try {
-        const parsed = reportSchema.safeParse(JSON.parse(text));
-        return parsed.success ? parsed.data : null;
-      } catch {
-        return null;
-      }
-    },
+    readReport,
   });
 
   let server: { close(): Promise<void> };

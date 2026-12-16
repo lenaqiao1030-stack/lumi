@@ -1,5 +1,5 @@
 import type { ListJobInput } from "../assistant/material.js";
-import type { Goal, Material, Todo, Watch } from "../schemas/index.js";
+import type { Goal, Material, Source, Todo, Watch } from "../schemas/index.js";
 import type { Rules } from "./rules.js";
 
 const DAY_MS = 86_400_000;
@@ -51,9 +51,12 @@ export function isLiveBriefTodo(todo: Todo, watches: readonly Watch[]): boolean 
   return activeWatches(todo, watches).length > 0;
 }
 
-/** 到点来源用：还没有速览才产生。 */
+/** 到点来源用：还没有速览，或速览的 recent 为空。 */
 export function isScheduledBriefTodo(todo: Todo, watches: readonly Watch[], materials: readonly Material[]): boolean {
-  return isLiveBriefTodo(todo, watches) && !hasBriefMaterial(todo, materials);
+  if (!isLiveBriefTodo(todo, watches)) return false;
+  const brief = materials.find((item) => item.userId === todo.userId && item.todoId === todo.id && item.type === "brief");
+  if (brief === undefined || brief.content.type !== "brief") return brief === undefined;
+  return brief.content.recent.length === 0;
 }
 
 export function buildBriefJobInput(input: {
@@ -82,7 +85,76 @@ export function buildBriefJobInput(input: {
 }
 
 export function shouldCreateReadySuggestion(existing: Material | null): boolean {
-  return existing === null;
+  if (existing === null) return true;
+  return existing.type === "brief" && existing.content.type === "brief" && existing.content.recent.length === 0;
+}
+
+interface BriefNote {
+  text: string;
+  sourceIds: string[];
+}
+
+function sourceNumber(id: string): number {
+  const match = /^s(\d+)$/.exec(id);
+  if (match === null) return 0;
+  const value = Number(match[1]);
+  return Number.isInteger(value) && value > 0 ? value : 0;
+}
+
+function copySource(source: { id: string; title: string; url: string; publisher?: string }): Source {
+  const next: Source = { id: source.id, title: source.title, url: source.url };
+  if (source.publisher !== undefined) next.publisher = source.publisher;
+  return next;
+}
+
+function copyNotes(material: Material | null): BriefNote[] {
+  if (material === null || material.content.type !== "brief" || material.content.notes === undefined) return [];
+  return material.content.notes.map((note) => ({ text: note.text, sourceIds: [...note.sourceIds] }));
+}
+
+function briefContent(draft: BriefDraft, notes: readonly BriefNote[]): Extract<Material["content"], { type: "brief" }> {
+  const content = {
+    type: "brief" as const,
+    recent: draft.recent.map((item) => ({
+      text: item.text,
+      sourceIds: [...item.sourceIds],
+      needsDecision: item.needsDecision,
+    })),
+    questions: draft.questions.map((item) => ({ text: item.text })),
+  };
+  if (notes.length === 0) return content;
+  return { ...content, notes: notes.map((note) => ({ text: note.text, sourceIds: [...note.sourceIds] })) };
+}
+
+function remapNoteSources(
+  existing: Material,
+  incoming: readonly BriefSourceRef[],
+  notes: readonly BriefNote[],
+): { sources: Source[]; notes: BriefNote[] } {
+  const cited = new Set(notes.flatMap((note) => note.sourceIds));
+  const kept = existing.sources
+    .filter((source) => cited.has(source.id))
+    .sort((left, right) => sourceNumber(left.id) - sourceNumber(right.id) || left.id.localeCompare(right.id));
+  let max = 0;
+  for (const source of incoming) max = Math.max(max, sourceNumber(source.id));
+  const mapping = new Map<string, string>();
+  const appended: Source[] = [];
+  for (const source of kept) {
+    max += 1;
+    const id = `s${max}`;
+    mapping.set(source.id, id);
+    appended.push(copySource({ ...source, id }));
+  }
+  return {
+    sources: [...incoming.map((source) => copySource(source)), ...appended],
+    notes: notes.map((note) => ({
+      text: note.text,
+      sourceIds: note.sourceIds.flatMap((id) => {
+        const mapped = mapping.get(id);
+        return mapped === undefined ? [] : [mapped];
+      }),
+    })),
+  };
 }
 
 export function writeBriefMaterial(input: {
@@ -94,16 +166,63 @@ export function writeBriefMaterial(input: {
   draft: BriefDraft;
   sources: BriefSourceRef[];
 }): Material {
-  const content = {
-    type: "brief" as const,
-    recent: input.draft.recent.map((item) => ({
-      text: item.text,
-      sourceIds: [...item.sourceIds],
-      needsDecision: item.needsDecision,
-    })),
-    questions: input.draft.questions.map((item) => ({ text: item.text })),
+  const existing = input.existing;
+  const notes = copyNotes(existing);
+  const remapped =
+    existing !== null && existing.content.type === "brief" && existing.content.recent.length > 0
+      ? remapNoteSources(existing, input.sources, notes)
+      : null;
+  const content = briefContent(input.draft, remapped?.notes ?? notes);
+  const sources = remapped?.sources ?? input.sources.map((item) => copySource(item));
+  if (input.existing === null) {
+    return {
+      id: input.id,
+      userId: input.userId,
+      todoId: input.todoId,
+      goalId: null,
+      type: "brief",
+      title: "速览",
+      content,
+      sources,
+      updatedAt: input.now,
+      createdAt: input.now,
+    };
+  }
+  return {
+    ...input.existing,
+    content,
+    sources,
+    updatedAt: input.now,
   };
-  const sources = input.sources.map((item) => ({ id: item.id, title: item.title, url: item.url }));
+}
+
+export function addBriefNote(input: {
+  existing: Material | null;
+  id: string;
+  userId: string;
+  todoId: string;
+  now: string;
+  text: string;
+  sources: readonly { url: string; title: string; publisher?: string }[];
+}): Material {
+  const previous = copyNotes(input.existing);
+  // 新的在前。满 10 条时丢掉原先的第一条。
+  const kept = previous.length >= 10 ? previous.slice(1) : previous;
+  let max = 0;
+  for (const source of input.existing?.sources ?? []) max = Math.max(max, sourceNumber(source.id));
+  const sourceIds: string[] = [];
+  const added: Source[] = [];
+  for (const source of input.sources) {
+    max += 1;
+    const id = `s${max}`;
+    sourceIds.push(id);
+    added.push(copySource({ id, url: source.url, title: source.title, publisher: source.publisher }));
+  }
+  const notes = [{ text: input.text, sourceIds }, ...kept];
+  const recent = input.existing?.content.type === "brief" ? input.existing.content.recent : [];
+  const questions = input.existing?.content.type === "brief" ? input.existing.content.questions : [];
+  const content = briefContent({ recent, questions }, notes);
+  const sources = [...(input.existing?.sources ?? []), ...added];
   if (input.existing === null) {
     return {
       id: input.id,

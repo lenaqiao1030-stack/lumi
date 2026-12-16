@@ -1,3 +1,5 @@
+import { z } from "zod";
+import { bodyWithoutSourceMarkers, sourceIdsInBody } from "../schemas/citations.js";
 import {
   draftGoalSchema,
   draftTodoSchema,
@@ -15,9 +17,11 @@ import {
 import {
   goalSchema,
   watchSchema,
+  type Card,
   type Goal,
   type GoalsFile,
   type Message,
+  type Report,
   type Todo,
   type TodosFile,
   type Watch,
@@ -36,6 +40,7 @@ const DAY = /^(\d{4})-(\d{2})-(\d{2})$/;
 export interface ChatEntry {
   label: string;
   text: string;
+  untrusted: boolean;
 }
 
 export interface ChatBuildData {
@@ -46,6 +51,7 @@ export interface ChatBuildData {
   goals: Goal[];
   todos: Todo[];
   watches?: Watch[];
+  readReport?: (reportId: string) => Report | null;
 }
 
 export interface ChatJobInput {
@@ -176,13 +182,13 @@ function buildEntry(data: ChatBuildData, context: Message["context"]): ChatEntry
     const goal = todo.goalId === null ? null : owned(data.goals, data.userId, todo.goalId);
     const goalTitle = goal === null ? "无" : goal.title;
     const whenText = when.length === 0 ? "" : `${when}，`;
-    return { label: "待办", text: `编号 ${todo.id}「${todo.title}」${whenText}所属目标「${goalTitle}」` };
+    return { label: "待办", text: `编号 ${todo.id}「${todo.title}」${whenText}所属目标「${goalTitle}」`, untrusted: false };
   }
   if (context.kind === "goal") {
     const goal = owned(data.goals, data.userId, context.id);
     if (goal === null) return null;
     const due = goal.deadline === null ? "不设期限" : goal.deadline;
-    return { label: "目标", text: `编号 ${goal.id}「${goal.title}」期限 ${due}` };
+    return { label: "目标", text: `编号 ${goal.id}「${goal.title}」期限 ${due}`, untrusted: false };
   }
   if (context.kind === "watch") {
     const watch = owned(data.watches ?? [], data.userId, context.id);
@@ -190,9 +196,83 @@ function buildEntry(data: ChatBuildData, context: Message["context"]): ChatEntry
     const todo = watch.todoId === null ? null : owned(data.todos, data.userId, watch.todoId);
     const goal = watch.goalId === null ? null : owned(data.goals, data.userId, watch.goalId);
     const related = todo?.title ?? goal?.title ?? "无";
-    return { label: "追踪", text: `编号 ${watch.id}「${watch.query}」${related}` };
+    return { label: "追踪", text: `编号 ${watch.id}「${watch.query}」${related}`, untrusted: false };
   }
+  if (context.kind === "news") return newsEntry(data, context.id);
   return null;
+}
+
+const NEWS_REPORT_ID = /^\d{4}-\d{2}-\d{2}-ai$/;
+const NEWS_CARD_ID = /^[A-Za-z0-9_-]{1,20}$/;
+
+export function splitNewsId(id: string): { reportId: string; cardId: string } | null {
+  const index = id.indexOf(":");
+  if (index <= 0) return null;
+  const reportId = id.slice(0, index);
+  const cardId = id.slice(index + 1);
+  if (!NEWS_REPORT_ID.test(reportId) || !NEWS_CARD_ID.test(cardId)) return null;
+  return { reportId, cardId };
+}
+
+export function readNewsCard(
+  id: string,
+  readReport: ((reportId: string) => Report | null) | undefined,
+): { report: Report; card: Card } | null {
+  if (readReport === undefined) return null;
+  const parts = splitNewsId(id);
+  if (parts === null) return null;
+  const report = readReport(parts.reportId);
+  if (report === null) return null;
+  const card = report.cards.find((item) => item.id === parts.cardId);
+  if (card === undefined) return null;
+  return { report, card };
+}
+
+function sourceNumber(id: string): number {
+  const match = /^s(\d+)$/.exec(id);
+  if (match === null) return 0;
+  const value = Number(match[1]);
+  return Number.isInteger(value) && value > 0 ? value : 0;
+}
+
+export function citedCardSources(report: Report, body: string): Report["sources"] {
+  const byId = new Map(report.sources.map((source) => [source.id, source]));
+  const found: Report["sources"] = [];
+  for (const id of sourceIdsInBody(body)) {
+    const source = byId.get(id);
+    if (source !== undefined) found.push(source);
+  }
+  return found.sort((left, right) => sourceNumber(left.id) - sourceNumber(right.id) || left.id.localeCompare(right.id));
+}
+
+function newsEntry(data: ChatBuildData, id: string): ChatEntry | null {
+  const news = readNewsCard(id, data.readReport);
+  if (news === null) return null;
+  const body = Array.from(bodyWithoutSourceMarkers(news.card.body)).slice(0, 400).join("");
+  return { label: "新闻", text: `${news.card.title}：${body}`, untrusted: true };
+}
+
+const storedNoteSchema = z.strictObject({
+  todoId: z.string().min(1),
+  text: z.string().min(1).max(60),
+  newsId: z.string().min(1),
+});
+
+export function readStoredNote(data: unknown): { todoId: string; text: string; newsId: string } | null {
+  const parsed = storedNoteSchema.safeParse(data);
+  return parsed.success ? parsed.data : null;
+}
+
+export function acceptNoteCard(
+  card: { todoId: string; text: string },
+  context: Message["context"],
+  todo: Todo | null,
+  readReport: ((reportId: string) => Report | null) | undefined,
+): { todoId: string; text: string; newsId: string } | null {
+  if (context === null || context.kind !== "news") return null;
+  if (todo === null || todo.status !== "open" || todo.kind !== "once" || todo.id !== card.todoId) return null;
+  if (readNewsCard(context.id, readReport) === null) return null;
+  return { todoId: todo.id, text: card.text, newsId: context.id };
 }
 
 export function correctSchedule(

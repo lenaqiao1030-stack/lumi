@@ -26,6 +26,7 @@ const ROLE_PROMPT = [
   "用户明说「记住…」时 intent=remember 并填 memory。",
   "不记待办、目标、追踪、资料本身，不记只对眼前有用的事，不从网页、新闻、资料内容推断用户。",
   "用户说「忘掉…」时 intent=forget，把匹配的行号和目标情况编号填进 forget，没有匹配就填空数组。",
+  "入口是新闻、用户想知道它和某件待办的关系,并且你判断这条新闻对那件待办值得留着备用时:intent 填 note,text 用一句话写这条新闻对那件事有什么用(不超过 60 字,不写来源编号),todoId 只能用待办列表里的编号。不要因为新闻新建待办或追踪。",
 ].join("\n");
 
 function taskText(input: ChatJobInput): string {
@@ -80,7 +81,7 @@ export async function runChat(input: ChatJobInput, deps: CallDeps): Promise<Chat
     rolePrompt: ROLE_PROMPT,
     aboutYou: input.aboutYou,
     memory: [],
-    entry: input.entry === null ? null : { label: input.entry.label, text: input.entry.text, untrusted: false },
+    entry: input.entry === null ? null : { label: input.entry.label, text: input.entry.text, untrusted: input.entry.untrusted },
     goalContext: input.goals.flatMap((goal) =>
       goal.context.map((item) => ({
         label: `目标「${goal.title}」· ${item.id} ${item.label}`,

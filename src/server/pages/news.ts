@@ -1,6 +1,6 @@
 import { escapeHtml } from "../../page/render.js";
 import { COPY, dateWeekLabel } from "../copy.js";
-import { renderPage, type PageInput } from "./layout.js";
+import { renderPage, type Bubble, type PageInput } from "./layout.js";
 
 type Frame = Pick<PageInput, "dialog" | "toast" | "top">;
 
@@ -34,7 +34,7 @@ export function renderNewsListPage(input: Frame & { items: readonly { id: string
   });
 }
 
-export function renderNewsDetailPage(input: Frame & { date: string; newsBody: string; drawer?: string }): string {
+export function renderNewsDetailPage(input: Frame & { date: string; newsBody: string; drawer?: string; bubble?: Bubble }): string {
   const body = [
     `<h1>${escapeHtml(dayLabel(input.date))}</h1>`,
     `<div class="news-body">${input.newsBody}</div>`,
@@ -44,7 +44,7 @@ export function renderNewsDetailPage(input: Frame & { date: string; newsBody: st
     title: COPY.newsTitle,
     nav: "board",
     body,
-    bubble: true,
+    bubble: input.bubble ?? true,
     dialog: input.dialog,
     toast: input.toast,
     top: input.top,

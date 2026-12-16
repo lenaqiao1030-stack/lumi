@@ -37,6 +37,7 @@ import {
   type RunsFile,
   type Material,
   type MemoryFile,
+  type Report,
   type Message,
   type MessagesFile,
   type Notice,
@@ -66,7 +67,9 @@ import type { Store } from "../store/index.js";
 import type { SearchProvider } from "../tools/index.js";
 import type { ClockOffset } from "./clock.js";
 import {
+  acceptNoteCard,
   buildChatInput,
+  citedCardSources,
   commitTodoEdit,
   confirmEditCard,
   confirmGoalCard,
@@ -83,7 +86,9 @@ import {
   prepareEditCard,
   prepareProgressCard,
   readEditCard,
+  readNewsCard,
   readProgressCard,
+  readStoredNote,
   readWatchCard,
   type ChatBuildData,
   type ChatJobInput,
@@ -106,6 +111,7 @@ import {
 } from "./memory-md.js";
 import { finishJob, newChatJob, staleJobs } from "./jobs.js";
 import {
+  addBriefNote,
   buildBriefJobInput,
   buildListJobInput,
   isLiveBriefTodo,
@@ -237,6 +243,7 @@ export interface WorkerContext {
   ) => Promise<CheckRun>;
   runBrief?: (input: BriefJobInput) => Promise<BriefRun>;
   runList?: (input: ListJobInput) => Promise<ListRun>;
+  readReport?: (reportId: string) => Report | null;
   runDaily?: (input: {
     deps: CliDeps;
     model: ModelClient;
@@ -1634,7 +1641,7 @@ export function createWorker(ctx: WorkerContext): Worker {
           if (!suggestion.success) {
             replaceJob(finishJob(job, false, tokens, iso));
           } else {
-            saveMaterial(parsedMaterial.data, true);
+            saveMaterial(parsedMaterial.data, existing === null);
             ctx.store.write("suggestions", suggestionsFileSchema, {
               version: file.version,
               items: [...file.items, suggestion.data],
@@ -1824,6 +1831,7 @@ export function createWorker(ctx: WorkerContext): Worker {
       goals: ctx.store.read("goals", goalsFileSchema, { version: 1, items: [] }).items,
       todos: readTodos().items,
       watches: ctx.store.read("watches", watchesFileSchema, { version: 1, items: [] }).items,
+      readReport: ctx.readReport,
     };
   }
 
@@ -2070,9 +2078,9 @@ export function createWorker(ctx: WorkerContext): Worker {
       succeed(event.id);
       return;
     }
-    const card = replyCard(output);
-    appendMessage(lumiMessage(messageId, output.reply, job.id, card, iso));
     const source = readMessages().items.find((item) => item.id === job.messageId);
+    const card = replyCard(output, source?.context ?? null);
+    appendMessage(lumiMessage(messageId, output.reply, job.id, card, iso));
     const kind = source?.context?.kind;
     const memory = output.memory ?? null;
     if (memory !== null && kind !== "news" && kind !== "material") {
@@ -2082,12 +2090,17 @@ export function createWorker(ctx: WorkerContext): Worker {
     succeed(event.id);
   }
 
-  function replyCard(output: ChatOutput): Message["card"] {
+  function replyCard(output: ChatOutput, context: Message["context"]): Message["card"] {
     const card = output.card;
     if (card === null) return null;
     const goals = ctx.store.read("goals", goalsFileSchema, { version: 1, items: [] }).items;
     const todos = readTodos().items;
     const watches = ctx.store.read("watches", watchesFileSchema, { version: 1, items: [] }).items;
+    if (card.kind === "note") {
+      const data = acceptNoteCard(card, context, findOwnTodo(card.todoId), ctx.readReport);
+      if (data === null) return null;
+      return { kind: "note", status: "pending", data, resultIds: [] };
+    }
     if (card.kind === "todo") {
       return { kind: card.kind, status: "pending", data: correctTodoCard(card, goals, ctx.userId), resultIds: [] };
     }
@@ -2265,7 +2278,37 @@ export function createWorker(ctx: WorkerContext): Worker {
       succeed(event.id);
       return;
     }
+    if (message.card.kind === "note") {
+      applyNoteConfirm(message, now);
+      succeed(event.id);
+      return;
+    }
     succeed(event.id);
+  }
+
+  function applyNoteConfirm(message: Message, now: Date): void {
+    if (message.card === null || message.card.kind !== "note") return;
+    const stored = readStoredNote(message.card.data);
+    if (stored === null) return;
+    const todo = findOwnTodo(stored.todoId);
+    if (todo === null || todo.status !== "open" || todo.kind !== "once") return;
+    const news = readNewsCard(stored.newsId, ctx.readReport);
+    if (news === null) return;
+    const existing = findBrief(todo.id);
+    const taken = new Set(readMaterials().map((item) => item.id));
+    const material = addBriefNote({
+      existing,
+      id: existing?.id ?? allocate("m", taken),
+      userId: ctx.userId,
+      todoId: todo.id,
+      now: now.toISOString(),
+      text: stored.text,
+      sources: citedCardSources(news.report, news.card.body),
+    });
+    const parsed = materialSchema.safeParse(material);
+    if (!parsed.success) return;
+    saveMaterial(parsed.data, existing === null);
+    replaceMessage({ ...message, card: { ...message.card, status: "confirmed", resultIds: [parsed.data.id] } });
   }
 
   function handleWatchEnd(event: Event): boolean {

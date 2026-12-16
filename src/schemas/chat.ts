@@ -72,6 +72,12 @@ export const progressConfirmSchema = z.strictObject({
   youDo: z.array(progressItemSchema).max(3),
 });
 
+export const noteCardSchema = z.strictObject({
+  kind: z.literal("note"),
+  todoId: z.string(),
+  text: z.string().min(1).max(60),
+});
+
 export const autoWatchSchema = z.strictObject({
   query: z.string().min(1).max(80),
   reason: z.string().min(1).max(30),
@@ -96,12 +102,13 @@ const draftCardSchema = z.discriminatedUnion("kind", [
   draftWatchSchema,
   editConfirmSchema,
   progressConfirmSchema,
+  noteCardSchema,
 ]);
 
 export const chatOutputSchema = z
   .strictObject({
     reply: z.string().min(1).max(300),
-    intent: z.enum(["goal", "todo", "watch", "edit", "progress", "answer", "refuse", "remember", "forget"]),
+    intent: z.enum(["goal", "todo", "watch", "edit", "progress", "note", "answer", "refuse", "remember", "forget"]),
     card: draftCardSchema.nullable(),
     autoWatch: autoWatchSchema.nullable().optional(),
     memory: memoryWriteSchema.nullable().optional(),
@@ -118,6 +125,7 @@ export const chatOutputSchema = z
     if (output.intent === "watch") return output.card?.kind === "watch";
     if (output.intent === "edit") return output.card?.kind === "edit";
     if (output.intent === "progress") return output.card?.kind === "progress";
+    if (output.intent === "note") return output.card?.kind === "note";
     return output.card === null;
   }, { error: "intent 与卡片不匹配" });
 

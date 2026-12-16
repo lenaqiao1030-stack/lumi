@@ -200,20 +200,30 @@ export const runSchema = z
     path: ["outcome"],
   });
 
-const briefContentSchema = z.strictObject({
-  type: z.literal("brief"),
-  recent: z
-    .array(
-      z.strictObject({
-        text: textOf(1, 60),
-        sourceIds: z.array(z.string()),
-        needsDecision: z.boolean(),
-      }),
-    )
-    .min(1)
-    .max(6),
-  questions: z.array(z.strictObject({ text: textOf(1, 40) })).max(5),
+const briefNoteSchema = z.strictObject({
+  text: textOf(1, 60),
+  sourceIds: z.array(z.string()),
 });
+
+const briefContentSchema = z
+  .strictObject({
+    type: z.literal("brief"),
+    recent: z
+      .array(
+        z.strictObject({
+          text: textOf(1, 60),
+          sourceIds: z.array(z.string()),
+          needsDecision: z.boolean(),
+        }),
+      )
+      .max(6),
+    questions: z.array(z.strictObject({ text: textOf(1, 40) })).max(5),
+    // 旧数据没有这个字段。不在读入时补成 [] ,以免改写已存的速览对象。
+    notes: z.array(briefNoteSchema).max(10).optional(),
+  })
+  .refine((content) => content.recent.length + (content.notes?.length ?? 0) >= 1, {
+    error: "recent 与 notes 不能同时为空",
+  });
 
 const listContentSchema = z.strictObject({
   type: z.literal("list"),

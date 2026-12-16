@@ -509,22 +509,35 @@ function httpHref(url: string): string | null {
   }
 }
 
+function sourceMarks(materialId: string, sourceIds: readonly string[]): string {
+  return sourceIds
+    .map((id) => `<a href="#src-${escapeHtml(materialId)}-${escapeHtml(id)}">[${escapeHtml(id)}]</a>`)
+    .join("");
+}
+
 function renderBriefBlock(material: Material, now: Date): string {
   if (material.content.type !== "brief") return "";
-  const recent = material.content.recent
-    .map((item) => {
-      const marks = item.sourceIds
-        .map((id) => `<a href="#src-${escapeHtml(material.id)}-${escapeHtml(id)}">[${escapeHtml(id)}]</a>`)
-        .join("");
-      const decision = item.needsDecision ? ` · <a href="/">${escapeHtml(COPY.materialsPending)}</a>` : "";
-      return `<li><p>${escapeHtml(item.text)}${marks}${decision}</p></li>`;
-    })
-    .join("");
+  const recent =
+    material.content.recent.length === 0
+      ? ""
+      : `<h3>${escapeHtml(COPY.materialsRecent)}</h3><ul>${material.content.recent
+          .map((item) => {
+            const decision = item.needsDecision ? ` · <a href="/">${escapeHtml(COPY.materialsPending)}</a>` : "";
+            return `<li><p>${escapeHtml(item.text)}${sourceMarks(material.id, item.sourceIds)}${decision}</p></li>`;
+          })
+          .join("")}</ul>`;
   const questions =
     material.content.questions.length === 0
       ? ""
       : `<h3>${escapeHtml(COPY.materialsPrepare)}</h3><ul>${material.content.questions
           .map((item) => `<li><p>${escapeHtml(item.text)}</p></li>`)
+          .join("")}</ul>`;
+  const notes = material.content.notes ?? [];
+  const notesBlock =
+    notes.length === 0
+      ? ""
+      : `<h3>${escapeHtml(COPY.materialsNotes)}</h3><ul>${notes
+          .map((item) => `<li><p>${escapeHtml(item.text)}${sourceMarks(material.id, item.sourceIds)}</p></li>`)
           .join("")}</ul>`;
   const sources = material.sources
     .map((source) => {
@@ -541,9 +554,9 @@ function renderBriefBlock(material: Material, now: Date): string {
     "<section>",
     `<div class="news-head"><h2>${escapeHtml(COPY.materialsTitle)}</h2>${hint(COPY.materialsHint)}</div>`,
     `<p>${escapeHtml(COPY.materialsBrief(briefDayLabel(material.updatedAt, now)))}</p>`,
-    `<h3>${escapeHtml(COPY.materialsRecent)}</h3>`,
-    `<ul>${recent}</ul>`,
+    recent,
     questions,
+    notesBlock,
     sourceLine,
     "</section>",
   ].join("");

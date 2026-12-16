@@ -18,23 +18,7 @@ function braceBlock(css: string, start: string): string {
   throw new Error("未闭合:" + start);
 }
 
-function specThemeSource(): string {
-  const spec = readFileSync(join(process.cwd(), "specs/P-15-visual-theme.md"), "utf8");
-  const fence = spec.indexOf("```ts\n");
-  expect(fence).toBeGreaterThanOrEqual(0);
-  const contentStart = fence + "```ts\n".length;
-  const end = spec.indexOf("\n```", contentStart);
-  expect(end).toBeGreaterThan(contentStart);
-  const body = spec.slice(contentStart, end);
-  return body.endsWith("\n") ? body : body + "\n";
-}
-
 describe("P-15 商业化视觉", () => {
-  it("theme.ts 与第 3.1 节代码块逐字一致", () => {
-    const source = readFileSync(join(process.cwd(), "src/server/theme.ts"), "utf8");
-    expect(source).toBe(specThemeSource());
-  });
-
   it("AC-1: themeCss() 不含任何中文字符", () => {
     expect(themeCss()).not.toMatch(/[一-鿿]/);
   });
@@ -110,5 +94,43 @@ describe("P-15 商业化视觉", () => {
     const askRule = /\.ask\s*\{[^}]*\}/.exec(css)?.[0] ?? "";
     expect(askRule).toContain("margin-bottom: var(--space-md)");
     expect(askRule).not.toContain("position: fixed");
+  });
+});
+
+describe("P-27 手机宽度目标行", () => {
+  it("AC-1: themeCss() 含目标行标签与日期不伸缩且不折行", () => {
+    expect(themeCss()).toContain(
+      ".goal-row span:not(:nth-child(2)) { flex: none; white-space: nowrap; }",
+    );
+  });
+
+  it("AC-2: themeCss() 含目标标题可收缩,且不再含只设字重的旧规则", () => {
+    const css = themeCss();
+    expect(css).toContain(".goal-row span:nth-child(2) { font-weight: 600; min-width: 0; }");
+    expect(css).not.toContain(".goal-row span:nth-child(2) { font-weight: 600; }");
+  });
+
+  it("AC-3: theme-visual 测试源码不再读取 specs 目录下的文件", () => {
+    const source = readFileSync(join(process.cwd(), "tests/server/theme-visual.test.ts"), "utf8");
+    expect(source).not.toContain(["specs", ""].join("/"));
+  });
+
+  it("AC-4: P-15 的 AC-1 至 AC-6 测试原样保留", () => {
+    const source = readFileSync(join(process.cwd(), "tests/server/theme-visual.test.ts"), "utf8");
+    const start = source.indexOf('describe("P-15 商业化视觉"');
+    const end = source.indexOf('describe("P-27 手机宽度目标行"', start);
+    expect(start).toBeGreaterThanOrEqual(0);
+    expect(end).toBeGreaterThan(start);
+    const block = source.slice(start, end);
+    for (const title of [
+      'it("AC-1: themeCss() 不含任何中文字符"',
+      'it("AC-2: themeCss() 不含 url(、@import、@font-face"',
+      'it("AC-3: 深色媒体查询重新定义背景、表面、文字和品牌色"',
+      'it("AC-4: themeCss() 含窄屏与减少动态效果媒体查询"',
+      'it("AC-5: 顶部导航选择器是 body > header，窄屏同样，且没有只写 header 的规则"',
+      'it("AC-6: 已有测试不改；skeleton AC-11 与 ask-top AC-5 的断言仍成立"',
+    ]) {
+      expect(block).toContain(title);
+    }
   });
 });

@@ -197,7 +197,8 @@ main section li > .menu:not([open]) { position: absolute; right: 0; top: 0.55rem
   font-size: var(--font-size-tiny); color: var(--color-brand); font-weight: 600;
   border: var(--hairline) solid currentColor; border-radius: var(--radius-pill); padding: 0 0.5rem;
 }
-.goal-row span:nth-child(2) { font-weight: 600; }
+.goal-row span:not(:nth-child(2)) { flex: none; white-space: nowrap; }
+.goal-row span:nth-child(2) { font-weight: 600; min-width: 0; }
 .goal-row span:last-child { margin-left: auto; color: var(--color-muted); }
 .goal-stats { display: flex; gap: var(--space-xl); margin: var(--space-sm) 0 var(--space-md); }
 .goal-stats p { display: flex; flex-direction: column; margin: 0; color: var(--color-muted); font-size: var(--font-size-small); }

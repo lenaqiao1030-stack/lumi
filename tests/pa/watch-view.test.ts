@@ -51,11 +51,11 @@ describe("watch view", () => {
     const head = Array.from(stripped).slice(0, 40).join("");
     const text = latestLine([older, newer], now);
     expect(Array.from(stripped).length).toBeGreaterThan(40);
-    expect(text).toBe("今天：" + head);
+    expect(text).toBe("今天：" + head + "…");
     expect(text).not.toContain("[s1]");
     expect(text).not.toContain("[s2]");
     expect(text).not.toContain("旧的");
-    expect(Array.from(text.slice("今天：".length)).length).toBe(40);
+    expect(Array.from(text.slice("今天：".length)).length).toBe(41);
   });
 
   it("AC-2: 最近一次结果的日期按注入的 now 写成今天、昨天或 12月10日", () => {

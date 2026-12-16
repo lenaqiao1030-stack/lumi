@@ -130,6 +130,7 @@ export {
   type WatchRecordView,
   type WatchRelation,
 } from "./watch-view.js";
+export { normalizeNextChecks } from "./watch-schedule.js";
 export {
   buildBriefJobInput,
   buildListJobInput,

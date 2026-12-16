@@ -136,6 +136,7 @@ import {
   undoDone,
 } from "./todos.js";
 import { createUndoRegistry, type RestoreItem, type UndoRegistry } from "./undo.js";
+import { normalizeNextChecks } from "./watch-schedule.js";
 import { stoppedNotice } from "./watch-view.js";
 
 const ERROR_CHARS = 500;
@@ -780,13 +781,12 @@ export function createWorker(ctx: WorkerContext): Worker {
     const drive = ctx.clockDrive;
     if (drive === undefined) return;
     const nowMs = ctx.clock.now().getTime();
+    let cursorMs: number;
     if (action === "reset") {
       drive.offset.set(0);
       ctx.store.write("clock", clockFileSchema, { version: 1, offsetMs: 0 });
-      drive.setLastScanMs(drive.realNow().getTime());
-      return;
-    }
-    if (action === "next_due") {
+      cursorMs = drive.realNow().getTime();
+    } else if (action === "next_due") {
       const points = duePoints(drive.sources, drive.readData(), nowMs, nowMs + 30 * 86_400_000, drive.rules);
       const next = points[0];
       if (next === undefined) return;
@@ -796,17 +796,19 @@ export function createWorker(ctx: WorkerContext): Worker {
         if (point.scheduledFor !== next.scheduledFor) break;
         dispatchDue(point);
       }
-      drive.setLastScanMs(at);
-      return;
+      cursorMs = at;
+    } else {
+      const nextMs = nowMs + 86_400_000;
+      const points = duePoints(drive.sources, drive.readData(), nowMs, nextMs, drive.rules);
+      for (const point of points) {
+        moveClock(new Date(point.scheduledFor).getTime());
+        dispatchDue(point);
+      }
+      moveClock(nextMs);
+      cursorMs = nextMs;
     }
-    const nextMs = nowMs + 86_400_000;
-    const points = duePoints(drive.sources, drive.readData(), nowMs, nextMs, drive.rules);
-    for (const point of points) {
-      moveClock(new Date(point.scheduledFor).getTime());
-      dispatchDue(point);
-    }
-    moveClock(nextMs);
-    drive.setLastScanMs(nextMs);
+    drive.setLastScanMs(cursorMs);
+    rollWatchSchedule(cursorMs);
   }
 
   function dismissNotice(noticeId: string, at: string): void {
@@ -829,6 +831,26 @@ export function createWorker(ctx: WorkerContext): Worker {
 
   function readWatchesFile() {
     return ctx.store.read("watches", watchesFileSchema, { version: 1, items: [] });
+  }
+
+  function rollWatchSchedule(cursorMs: number): void {
+    const file = readWatchesFile();
+    const updates = normalizeNextChecks({
+      watches: file.items,
+      userId: ctx.userId,
+      now: ctx.clock.now(),
+      cursorMs,
+      checkAt: chatRules().watch.checkAt,
+    });
+    if (updates.length === 0) return;
+    const nextById = new Map(updates.map((item) => [item.id, item.nextCheckAt]));
+    ctx.store.write("watches", watchesFileSchema, {
+      version: file.version,
+      items: file.items.map((item) => {
+        const nextCheckAt = nextById.get(item.id);
+        return nextCheckAt === undefined ? item : { ...item, nextCheckAt };
+      }),
+    });
   }
 
   function ownActiveWatch(watchId: string | null): Watch | null {
@@ -2444,6 +2466,7 @@ export function createWorker(ctx: WorkerContext): Worker {
   function start(): void {
     if (started) return;
     settleStaleJobs();
+    rollWatchSchedule(ctx.clock.now().getTime());
     started = true;
     timer = setInterval(() => {
       kick();

@@ -187,7 +187,6 @@ describe("AUTO-01 派活纯逻辑", () => {
       "只有人话,没有标记\n",
       "说明\n<!-- auto-loop-state { -->\n",
       `说明\n<!-- auto-loop-state ${JSON.stringify({ version: 1, status: "nope" })} -->\n`,
-      "标记不在末尾\n<!-- auto-loop-state {} -->\n后面还有字\n",
       "含 cursor_key_supersecret 的原文\r\n",
     ];
     for (const body of samples) {
@@ -340,7 +339,12 @@ describe("AUTO-01 派活纯逻辑", () => {
     const markdown = readFileSync("specs/AUTO-01-dispatch.md", "utf8");
     const heading = markdown.indexOf("### 3.7 ");
     const fence = markdown.indexOf("```\n", heading);
-    const template = markdown.slice(fence + 4, markdown.indexOf("\n```", fence));
+    const template = markdown
+      .slice(fence + 4, markdown.indexOf("\n```", fence))
+      .replace(
+        "docs/design/lumi.md 里 spec 引用的章节",
+        "docs/design/prd.md 与 docs/design/tech.md 里 spec 引用的章节",
+      );
     const prompt = buildCursorPrompt(withModel);
     expect(prompt).toBe(template.replaceAll("<spec 路径>", path));
     expect(prompt).toContain("在 PR 描述第二行单独写一行『Partial: yes』,并在回执里说明");

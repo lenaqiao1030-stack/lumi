@@ -240,7 +240,9 @@ export function classify(input: ClassifyInput): BoardItem | null {
     if (!input.spec.frozen || input.spec.autoDispatch !== true) return null;
     return buildItem(input, "queued");
   }
-  switch (loop.status) {
+  // 跟踪 Issue 已关闭时,正文状态不再决定列:与 done 一样,只在 recentDoneDays 内出现在完成列。
+  const status = input.issueClosedAt !== null && loop.status !== "done" ? "done" : loop.status;
+  switch (status) {
     case "queued":
       return buildItem(input, "queued");
     case "running":

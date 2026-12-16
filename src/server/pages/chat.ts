@@ -57,14 +57,6 @@ function contextRows(data: Record<string, unknown>): { label: string; text: stri
   return rows;
 }
 
-function compareMessage(left: Message, right: Message): number {
-  if (left.createdAt < right.createdAt) return -1;
-  if (left.createdAt > right.createdAt) return 1;
-  if (left.id < right.id) return -1;
-  if (left.id > right.id) return 1;
-  return 0;
-}
-
 function whenLabel(date: string | null, time: string | null, now: Date): string | null {
   if (date === null) return null;
   const iso = now.toISOString();
@@ -421,7 +413,7 @@ function sendForm(csrf: string, ctx: string | null): string {
 export function renderChatPage(input: ChatPageInput): string {
   const undoActive = input.undoActive ?? (() => false);
   const newsTitle = input.newsTitle ?? (() => null);
-  const visible = [...input.messages].sort(compareMessage).slice(-50);
+  const visible = input.messages.slice(-50);
   let stepsLive = false;
   const steps: StepSource = {
     watches: input.watches,

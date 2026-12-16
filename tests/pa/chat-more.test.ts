@@ -127,9 +127,10 @@ describe("buildChatInput entry", () => {
         DEFAULT_RULES,
         NOW,
       );
-      const entry = (input as { entry?: { label: string; text: string } | null }).entry;
+      const entry = (input as { entry?: { label: string; text: string; untrusted: boolean } | null }).entry;
       expect(entry).not.toBeNull();
       expect(entry?.label).toBe(row.label);
+      expect(entry?.untrusted).toBe(false);
       for (const part of row.parts) {
         expect(entry?.text).toContain(part);
       }

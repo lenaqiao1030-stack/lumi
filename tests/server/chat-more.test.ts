@@ -47,8 +47,10 @@ describe("server chat more", () => {
     expect(missing.body).not.toContain("关于「");
     const bad = await boot.handler(getRequest("/chat?ctx=abc", {}, boot.port));
     expect(bad.body).not.toContain("关于「");
-    const news = await boot.handler(getRequest("/chat?ctx=news:b_newsnews01", {}, boot.port));
-    expect(news.body).not.toContain("关于「");
+    const missingReport = await boot.handler(getRequest("/chat?ctx=news:2020-01-01-ai:c1", {}, boot.port));
+    expect(missingReport.body).not.toContain("关于「");
+    const badNews = await boot.handler(getRequest("/chat?ctx=news:x", {}, boot.port));
+    expect(badNews.body).not.toContain("关于「");
   });
 
   it("AC-4: POST /chat 合格 ctx 入队并跳回带 ctx;不合格按无上下文", async () => {

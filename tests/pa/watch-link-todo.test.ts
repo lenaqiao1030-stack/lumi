@@ -265,7 +265,7 @@ describe("pa watch link todo", () => {
   });
 
   it("AC-7: with_todo 追踪满足 P-12 速览到点条件", () => {
-    const todo = linkableTodo({ id: "t_briefdue001", date: "2026-12-16", time: "10:00", goalId: null });
+    const todo = linkableTodo({ id: "t_briefdue0001", date: "2026-12-16", time: "10:00", goalId: null });
     const planned = confirmWatchCard(
       emptyWatchesFile(),
       draftWatchCard(null, "Anthropic 产品经理招聘"),

@@ -2169,6 +2169,15 @@ export function createWorker(ctx: WorkerContext): Worker {
     enqueueTimer({ kind: "watch", targetId: created.id, scheduledFor: now.toISOString() });
   }
 
+  function todoForWatchConfirm(message: Message): Todo | null {
+    if (message.jobId === null) return null;
+    const job = readJobs().items.find((item) => item.id === message.jobId && item.userId === ctx.userId);
+    if (job === undefined || job.messageId === null) return null;
+    const source = readMessages().items.find((item) => item.id === job.messageId);
+    if (source === undefined || source.context === null || source.context.kind !== "todo") return null;
+    return findOwnTodo(source.context.id);
+  }
+
   function handleCardConfirm(event: Event): void {
     if (event.type !== "card_confirm") return;
     const message = pendingCard(event.payload.messageId);
@@ -2236,7 +2245,15 @@ export function createWorker(ctx: WorkerContext): Worker {
         succeed(event.id);
         return;
       }
-      const planned = confirmWatchCard(watchesFile, card, ctx.userId, now, ctx.random, book.watch);
+      const planned = confirmWatchCard(
+        watchesFile,
+        card,
+        ctx.userId,
+        now,
+        ctx.random,
+        book.watch,
+        todoForWatchConfirm(message),
+      );
       ctx.store.write("watches", watchesFileSchema, planned.watches);
       replaceMessage({ ...message, card: { ...message.card, status: "confirmed", resultIds: planned.resultIds } });
       enqueueConfirmedWatch(watchesFile.items, planned.watches.items, now);

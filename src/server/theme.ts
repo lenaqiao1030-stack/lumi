@@ -139,7 +139,7 @@ details > summary::-webkit-details-marker { display: none; }
 .btn-danger:hover { background: var(--color-danger-soft); }
 button:disabled { opacity: 0.5; cursor: not-allowed; }
 form { display: inline; margin: 0; }
-input[type="text"], input[type="date"], input[type="time"], select, textarea {
+input:not([type]), input[type="text"], input[type="date"], input[type="time"], select, textarea {
   font: inherit; color: var(--color-text); background: var(--color-surface);
   border: var(--hairline) solid var(--color-line-strong); border-radius: var(--radius-sm); padding: 0.5rem 0.65rem;
 }
@@ -338,7 +338,7 @@ main > .msg-user, main > .msg-lumi { box-shadow: none; }
 .msg-lumi > p { margin-bottom: 0.3rem; }
 .msg-lumi > form { display: inline-block; margin: var(--space-sm) var(--space-sm) 0 0; }
 main > form:last-of-type:has(textarea) {
-  position: sticky; bottom: var(--space-md); display: flex; gap: var(--space-sm); align-items: flex-end;
+  display: flex; gap: var(--space-sm); align-items: flex-end;
   margin-top: var(--space-lg); padding: var(--space-sm); background: var(--color-surface);
   border: var(--hairline) solid var(--color-line); border-radius: 1rem; box-shadow: 0 8px 24px var(--color-shadow);
 }
@@ -347,6 +347,11 @@ main > form:last-of-type:has(textarea) .btn-primary { flex: none; }
 .ask {
   margin-bottom: var(--space-md); background: var(--color-brand-soft); border-radius: var(--radius); padding: 0.75rem 1rem;
 }
+.ask form { display: flex; gap: var(--space-sm); align-items: center; margin-bottom: var(--space-xs); }
+.ask form input:not([type]) { flex: 1; min-width: 0; }
+.ask > a { font-size: var(--font-size-small); color: var(--color-muted); }
+p:has(> span[id^="src-"]) { font-size: var(--font-size-small); color: var(--color-muted); }
+p > span[id^="src-"] { display: block; padding: 0.1rem 0; }
 .steps { margin: var(--space-sm) 0 0; padding: 0.5rem 0.75rem; list-style: none; border-left: 2px solid var(--color-line-strong); }
 .steps li { position: relative; padding: 0.15rem 0 0.15rem 0.9rem; font-size: var(--font-size-small); }
 .steps li::before { content: ""; position: absolute; left: -1.15rem; top: 0.65rem; width: 0.5rem; height: 0.5rem; border-radius: 50%; background: var(--color-line-strong); }

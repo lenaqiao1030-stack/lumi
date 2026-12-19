@@ -617,15 +617,28 @@ export function confirmWatchCard(
   now: Date,
   random: () => number,
   watchRules: { checkAt: string; defaultDays: number },
+  todo?: Todo | null,
 ): { watches: WatchesFile; resultIds: string[] } {
+  const linked =
+    todo !== undefined &&
+    todo !== null &&
+    todo.userId === userId &&
+    todo.status === "open" &&
+    todo.kind === "once"
+      ? todo
+      : null;
+  const until =
+    card.until ??
+    (linked === null ? null : linked.date) ??
+    defaultUntil(now, watchRules.defaultDays);
   const watch = buildWatch({
     userId,
     query: card.query,
-    source: "explicit",
-    todoId: null,
+    source: linked === null ? "explicit" : "with_todo",
+    todoId: linked === null ? null : linked.id,
     goalId: null,
     reason: null,
-    until: card.until ?? defaultUntil(now, watchRules.defaultDays),
+    until,
     nextCheckAt: nextWatchCheck(now, watchRules.checkAt),
     now,
     random,

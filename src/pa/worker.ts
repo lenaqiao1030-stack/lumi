@@ -57,6 +57,7 @@ import {
   type ListRun,
 } from "../assistant/material.js";
 import {
+  alreadyAskedTimeChange,
   buildTimeChangeDraft,
   clipChars,
   nextMonday,
@@ -1359,6 +1360,9 @@ export function createWorker(ctx: WorkerContext): Worker {
     const draft = buildTimeChangeDraft(todo, run);
     if (draft === null) return;
     const file = readSuggestions();
+    if (alreadyAskedTimeChange(file.items, ctx.userId, todo.id, draft.proposedDate, draft.proposedTime)) {
+      return;
+    }
     const items = file.items.map((item) => {
       if (item.userId !== ctx.userId || item.todoId !== todo.id || item.kind !== "time_change") return item;
       if (item.status !== "queued" && item.status !== "shown") return item;

@@ -1,0 +1,84 @@
+name: daily-eval
+
+# 每天跑一遍 Lumi 自己的评测:全部单元测试 + 写作评测(真模型),结果评论到「Lumi 每日评测」Issue。
+on:
+  schedule:
+    - cron: "17 22 * * *" # 北京时间每天 06:17
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: daily-eval
+  cancel-in-progress: false
+
+jobs:
+  eval:
+    name: eval
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: kimi-review
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: lts/*
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: checks
+        id: checks
+        run: |
+          set +e
+          { pnpm lint && pnpm typecheck && pnpm test; } > checks.log 2>&1
+          echo "code=$?" >> "$GITHUB_OUTPUT"
+      - name: writer eval
+        id: writer
+        env:
+          LUMI_LLM_API_KEY: ${{ secrets.KIMI_API_KEY }}
+          LUMI_LLM_BASE_URL: ${{ vars.KIMI_BASE_URL }}
+          LUMI_LLM_MODEL: ${{ vars.KIMI_MODEL }}
+          LUMI_SEARCH_API_KEY: eval-no-search
+        run: |
+          set +e
+          pnpm -s lumi eval > eval.log 2>&1
+          echo "code=$?" >> "$GITHUB_OUTPUT"
+      - name: report
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CHECKS_CODE: ${{ steps.checks.outputs.code }}
+          WRITER_CODE: ${{ steps.writer.outputs.code }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          verdict() { if [ "$1" = "0" ]; then echo "通过"; else echo "失败(退出码 $1)"; fi; }
+          {
+            echo "## Lumi 每日评测 $(TZ=Asia/Shanghai date +%F)"
+            echo
+            echo "- 运行记录:$RUN_URL"
+            echo "- 单元测试(lint、typecheck、test):$(verdict "$CHECKS_CODE")"
+            echo "- 写作评测(真模型):$(verdict "$WRITER_CODE")"
+            echo
+            echo "### 单元测试摘要"
+            echo '```'
+            grep -E "Test Files|Tests |FAIL|error" checks.log | head -20
+            echo '```'
+            echo
+            echo "### 写作评测输出"
+            echo '```'
+            tail -n 40 eval.log
+            echo '```'
+          } > report.md
+          cat report.md >> "$GITHUB_STEP_SUMMARY"
+          num=$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --search "Lumi 每日评测 in:title" --json number,title --jq '[.[] | select(.title == "Lumi 每日评测")][0].number // empty')
+          if [ -z "$num" ]; then
+            url=$(gh issue create --repo "$GITHUB_REPOSITORY" --title "Lumi 每日评测" --body "每天北京时间 06:17 自动运行 daily-eval,结果写在下面的评论里。")
+            num=${url##*/}
+          fi
+          gh issue comment "$num" --repo "$GITHUB_REPOSITORY" --body-file report.md
+      - name: fail when any part failed
+        if: steps.checks.outputs.code != '0' || steps.writer.outputs.code != '0'
+        run: exit 1

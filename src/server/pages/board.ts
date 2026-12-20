@@ -162,9 +162,13 @@ export function renderNewsBlock(body: string): string {
   ].join("");
 }
 
-export function renderBoardPage(input: Frame & { newsBody: string; drawer?: string; todos?: string; reminders?: string; goals?: string; suggestions?: string; bubble?: Bubble }): string {
+export function renderBoardPage(input: Frame & { newsBody: string; drawer?: string; todos?: string; reminders?: string; goals?: string; suggestions?: string; bubble?: Bubble; greeting?: { hour: number; ready: number; decide: number; watching: number } }): string {
+  const g = input.greeting;
+  const head = g === undefined
+    ? `<h1>${escapeHtml(COPY.boardTitle)}</h1>`
+    : `<h1 class="board-hello">${escapeHtml(COPY.boardGreeting(g.hour))}，<em>${escapeHtml(COPY.boardGreetingTail)}</em></h1><p class="board-status">${escapeHtml(COPY.boardStatus(g.ready, g.decide, g.watching))}</p>`;
   const body = [
-    `<h1>${escapeHtml(COPY.boardTitle)}</h1>`,
+    head,
     input.reminders ?? renderReminders(),
     renderGoals(input.goals ?? ""),
     renderTodos(input.todos ?? ""),
@@ -175,6 +179,7 @@ export function renderBoardPage(input: Frame & { newsBody: string; drawer?: stri
   return renderPage({
     title: COPY.boardTitle,
     nav: "board",
+    page: "board",
     body,
     bubble: input.bubble ?? true,
     dialog: input.dialog,

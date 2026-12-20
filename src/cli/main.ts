@@ -13,6 +13,16 @@ process.on("SIGINT", () => {
   controller.abort();
 });
 
+const ASSETS = new URL("../../public/", import.meta.url);
+
+function readAsset(name: string): Uint8Array | null {
+  try {
+    return readFileSync(new URL(name, ASSETS));
+  } catch {
+    return null;
+  }
+}
+
 const traced = new Set<string>();
 
 function writeTrace(runId: string, line: string): void {
@@ -69,7 +79,7 @@ export function requestPath(url: string | undefined): string {
   }
 }
 
-function send(res: ServerResponse, status: number, headers: Record<string, string>, body: string): void {
+function send(res: ServerResponse, status: number, headers: Record<string, string>, body: string | Uint8Array): void {
   if (res.writableEnded) return;
   res.writeHead(status, headers);
   res.end(body);
@@ -109,7 +119,7 @@ function listen(opts: {
           body: Buffer.concat(chunks).toString("utf8"),
         })
         .then((response) => {
-          send(res, response.status, response.headers, response.body);
+          send(res, response.status, response.headers, response.bytes ?? response.body);
         })
         .catch(() => {
           send(res, 500, { "content-type": "text/plain; charset=utf-8" }, "");
@@ -166,6 +176,7 @@ const code = launched
   writeFile,
   listFiles,
   listen,
+  readAsset,
 })
   : 0;
 

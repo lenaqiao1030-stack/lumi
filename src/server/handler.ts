@@ -1,3 +1,5 @@
+import { visibleSuggestions } from "../pa/attention.js";
+import { localDate } from "../pa/clock.js";
 import { EMPTY_MEMORY_MD } from "../pa/memory-md.js";
 import { readNewsCard } from "../pa/chat.js";
 import { enqueue, latestListMaterial, newId, type EnqueueInput } from "../pa/index.js";
@@ -65,6 +67,7 @@ export interface AppResponse {
   status: number;
   headers: Record<string, string>;
   body: string;
+  bytes?: Uint8Array;
 }
 
 export interface UndoState {
@@ -82,9 +85,11 @@ export interface HandlerContext {
   readReport: (reportId: string) => Report | null;
   briefingJobState: () => { running: boolean; startedAt: string | null };
   undoState?: UndoState;
+  readAsset?: (name: string) => Uint8Array | null;
 }
 
 const FORM_WAIT_MS = 1000;
+const ASSET_NAME = /^(lumi\.js|sfx\/[a-z]{2,12}\.mp3)$/;
 const BRIEFING_ID = /^b_\d{4}-\d{2}-\d{2}_[a-z0-9]{4}$/;
 const REPORT_ID = /^\d{4}-\d{2}-\d{2}-ai$/;
 const NEWS_CARD_ID = /^[A-Za-z0-9_-]{1,20}$/;
@@ -432,6 +437,23 @@ export function createHandler(ctx: HandlerContext): (req: AppRequest) => Promise
     });
   }
 
+  function boardGreeting(now: Date): { hour: number; ready: number; decide: number; watching: number } {
+    const todos = ctx.store.read("todos", todosFileSchema, { version: 1, items: [] }).items;
+    const goals = ctx.store.read("goals", goalsFileSchema, { version: 1, items: [] }).items;
+    const cards = visibleSuggestions(
+      ctx.store.read("suggestions", suggestionsFileSchema, { version: 1, items: [] }).items,
+      todos, ctx.userId, localDate(now), now, goals,
+    );
+    const watching = ctx.store.read("watches", watchesFileSchema, { version: 1, items: [] }).items
+      .filter((item) => item.userId === ctx.userId && item.status === "active").length;
+    return {
+      hour: now.getHours(),
+      ready: cards.filter((card) => card.kind === "ready").length,
+      decide: cards.filter((card) => card.kind !== "ready" && card.kind !== "trim").length,
+      watching,
+    };
+  }
+
   function boardResponse(
     query: URLSearchParams,
     override: TodoDialogState | null,
@@ -452,6 +474,7 @@ export function createHandler(ctx: HandlerContext): (req: AppRequest) => Promise
       reminders: remindersHtml(),
       goals: renderGoalBlock(loadGoals(ctx.store, ctx.userId, now)),
       suggestions: suggestionsHtml(),
+      greeting: boardGreeting(now),
       dialog: todoDialog ?? goals ?? frame.dialog,
       toast: frame.toast,
       top: frame.top,
@@ -706,10 +729,21 @@ export function createHandler(ctx: HandlerContext): (req: AppRequest) => Promise
     return submit({ type: "card_decline", payload: { messageId }, dedupeKey: key }, "/chat", false);
   }
 
+  function assetResponse(method: string, name: string): AppResponse {
+    if (method !== "GET") return methodNotAllowed("GET");
+    const match = ASSET_NAME.exec(name);
+    if (match === null || ctx.readAsset === undefined) return notFound();
+    const bytes = ctx.readAsset(name);
+    if (bytes === null) return notFound();
+    const type = name.endsWith(".js") ? "text/javascript; charset=utf-8" : "audio/mpeg";
+    return { status: 200, headers: { "content-type": type, "cache-control": "no-cache" }, body: "", bytes };
+  }
+
   return async (req) => {
     const method = req.method.toUpperCase();
     if (!allowedHost(header(req.headers, "host"), ctx.port)) return forbidden();
     const target = splitTarget(req.path);
+    if (target.pathname.startsWith("/assets/")) return assetResponse(method, target.pathname.slice("/assets/".length));
     const route = routeOf(target.pathname);
 
     const todoPost = /^\/todos\/(t_[a-z0-9]{12})\/(done|undo-done|tick|edit|reorder|delete|date)$/.exec(target.pathname);

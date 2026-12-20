@@ -461,6 +461,7 @@ export async function runServe(deps: CliDeps): Promise<number> {
     },
     briefingJobState: () => worker.briefingJobState(),
     readReport,
+    readAsset: deps.readAsset,
   });
 
   let server: { close(): Promise<void> };

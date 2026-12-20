@@ -43,6 +43,12 @@ export const COPY = {
   chatTitle: "和 Lumi 说话",
   chatHello: "我是 Lumi，你的私人助理。有事随时告诉我。",
   boardTitle: "看板",
+  boardGreeting: (hour: number): string => (hour < 5 ? "晚上好" : hour < 11 ? "早上好" : hour < 18 ? "下午好" : "晚上好"),
+  boardGreetingTail: "交给我吧。",
+  boardStatus: (ready: number, decide: number, watching: number): string =>
+    (ready > 0 ? `我做好了 ${ready} 件，放在泡泡里。` : "做好的你都看过了。") +
+    (decide > 0 ? `有 ${decide} 件要你定。` : "没有要你定的事。") +
+    `我在盯 ${watching} 件。`,
   newsTitle: "AI 早报",
   newsEmpty: "今天的早报还没生成。",
   newsFailed: "新闻生成失败",

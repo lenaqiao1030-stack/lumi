@@ -61,7 +61,7 @@ describe("ask bar at top", () => {
     const boot = doneOnActiveGoal();
     const page = await boot.handler(getRequest(`/?ask=${DONE}`, {}, boot.port));
     expect(page.status).toBe(200);
-    expectAskLeads(page.body, "<h1>看板</h1>");
+    expectAskLeads(page.body, '<h1 class="board-hello">');
   });
 
   it("AC-2: 撤销提示仍在 main 之后，怎么样了在 main 内且不在 toast 里", async () => {
@@ -118,7 +118,7 @@ describe("ask bar at top", () => {
     for (const pending of cases) {
       const page = await pending;
       expect(page.body).not.toContain(ASKING);
-      expect(mainInner(page.body).startsWith("<h1>看板</h1>")).toBe(true);
+      expect(mainInner(page.body).startsWith('<h1 class="board-hello">')).toBe(true);
     }
   });
 

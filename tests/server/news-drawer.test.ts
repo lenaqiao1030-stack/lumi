@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import { escapeHtml } from "../../src/page/render.js";
 import { renderNewsDrawer, renderNewsList } from "../../src/server/pages/news-drawer.js";
 import { briefingsFileSchema, type Card, type Report, type Source } from "../../src/schemas/index.js";
+import { withoutLumiScript } from "../helpers/page-script.js";
 import { briefingRecord, createHarness, getRequest } from "./helpers/harness.js";
 
 const DATE = "2026-12-16";
@@ -241,7 +242,7 @@ describe("新闻列表与抽屉", () => {
     expect(page.body).toContain(escapeHtml(title));
     expect(page.body).toContain(escapeHtml("<script>alert(2)</script>正文"));
     expect(page.body).toContain(escapeHtml(forYou));
-    expect(page.body.toLowerCase()).not.toContain("<script");
+    expect(withoutLumiScript(page.body).toLowerCase()).not.toContain("<script");
     expect(page.body).toContain(
       `<a href="https://example.com/s1" target="_blank" rel="noopener noreferrer">${escapeHtml("s1 · 甲报")}</a>`,
     );

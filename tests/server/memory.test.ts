@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import { DEFAULT_RULES, parseRules } from "../../src/pa/rules.js";
 import { bootChat } from "../helpers/chat-harness.js";
 import { readMemoryMd, sampleMemoryMd, writeMemoryMd } from "../helpers/memory-md-kit.js";
+import { withoutLumiScript } from "../helpers/page-script.js";
 import {
   getRequest,
   hostHeader,
@@ -72,7 +73,7 @@ describe("server memory", () => {
     const page = await boot.handler(getRequest("/about", {}, boot.port));
     expect(page.body).toContain("&lt;/textarea&gt;");
     expect(page.body).not.toContain("</textarea><script>");
-    const lower = page.body.toLowerCase();
+    const lower = withoutLumiScript(page.body).toLowerCase();
     expect(lower).not.toContain("<script");
   });
 

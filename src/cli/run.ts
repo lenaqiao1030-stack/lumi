@@ -209,6 +209,7 @@ export interface CliDeps {
   writeFile?: (path: string, content: string) => void;
   readFile?: (path: string) => string | null;
   listFiles?: (dir: string) => string[];
+  readAsset?: (name: string) => Uint8Array | null;
   listen?: (opts: {
     host: "127.0.0.1";
     port: number;

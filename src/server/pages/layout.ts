@@ -2,7 +2,8 @@ import { escapeHtml } from "../../page/render.js";
 import { COPY } from "../copy.js";
 import { themeCss } from "../theme.js";
 
-const CSP = "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'";
+const CSP = "default-src 'none'; style-src 'unsafe-inline'; script-src 'self'; img-src 'self' data:; media-src 'self'; connect-src 'self'; frame-src 'self'; form-action 'self'";
+const SKY = '<div class="sky" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></div>';
 
 export type Nav = "board" | "watches" | "about" | "other" | "hidden";
 
@@ -21,6 +22,7 @@ export interface PageInput {
   toast?: string;
   top?: string;
   refresh?: boolean | number;
+  page?: string;
 }
 
 function isGoal(bubble: Bubble): bubble is { kind: "goal"; ctx: string } {
@@ -73,8 +75,9 @@ export function renderPage(input: PageInput): string {
     refresh,
     `<title>${escapeHtml(input.title)}</title>`,
     `<style>${themeCss()}</style>`,
+    '<script src="/assets/lumi.js" defer></script>',
     "</head>",
-    "<body>",
+    `<body data-page="${escapeHtml(input.page ?? input.nav)}">${SKY}`,
     `<header><a class="brand" href="/">${escapeHtml(COPY.brand)}</a>${navHtml(input.nav)}</header>`,
     "<main>",
     input.top ?? "",

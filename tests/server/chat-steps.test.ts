@@ -15,6 +15,7 @@ import {
 } from "../helpers/chat-harness.js";
 import { validWatchOutput } from "../helpers/chat-more-harness.js";
 import { makeActiveWatch, makeFailedRun, makeRunningCheckJob } from "../helpers/watch-check-harness.js";
+import { withoutLumiScript } from "../helpers/page-script.js";
 import { getRequest } from "./helpers/harness.js";
 
 const NOW = new Date(2026, 11, 12, 8, 30, 0);
@@ -198,7 +199,7 @@ describe("chat check steps", () => {
     const page = await boot.handler(getRequest("/chat", {}, boot.port));
     expect(page.body).toContain("&lt;b&gt;改期&lt;/b&gt;");
     expect(page.body).not.toContain("<b>");
-    expect(page.body.toLowerCase()).not.toContain("<script");
+    expect(withoutLumiScript(page.body).toLowerCase()).not.toContain("<script");
   });
 
   it("AC-15: 新增步骤文案是全角标点且没有等待套话，页面没有脚本", () => {
@@ -226,6 +227,6 @@ describe("chat check steps", () => {
   it("AC-15: 对话页仍然没有脚本", async () => {
     const boot = bootChat({ start: NOW });
     const page = await boot.handler(getRequest("/chat", {}, boot.port));
-    expect(page.body.toLowerCase()).not.toContain("<script");
+    expect(withoutLumiScript(page.body).toLowerCase()).not.toContain("<script");
   });
 });

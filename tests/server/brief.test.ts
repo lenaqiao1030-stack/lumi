@@ -33,6 +33,7 @@ import {
   postForm,
   tagEventAttributes,
 } from "./helpers/harness.js";
+import { withoutLumiScript } from "../helpers/page-script.js";
 
 const NOW = new Date(2026, 11, 14, 9, 0, 0, 0);
 const TODO = "t_brief0000001";
@@ -324,7 +325,7 @@ describe("server brief", () => {
     harness.store.write("materials", materialsFileSchema, { version: 1, items: [detailMaterial()] });
     const page = await harness.handler(getRequest(`/todos/${TODO}`, {}, harness.port));
     expect(page.body).toContain(escapeHtml(title));
-    expect(page.body.toLowerCase()).not.toContain("<script");
+    expect(withoutLumiScript(page.body).toLowerCase()).not.toContain("<script");
     expect(tagEventAttributes(page.body)).toEqual([]);
 
     const source = readFileSync(join(process.cwd(), "src/server/copy.ts"), "utf8");

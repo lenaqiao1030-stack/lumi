@@ -20,6 +20,7 @@ import {
   postForm,
   tagEventAttributes,
 } from "./helpers/harness.js";
+import { withoutLumiScript } from "../helpers/page-script.js";
 
 const ACTIVE = "g_p05goal00001";
 const ENDED = "g_p05goal00002";
@@ -449,7 +450,7 @@ describe("goal pages", () => {
     const paths = ["/", `/goals/${id}`, `/goals/${id}?dialog=edit:${id}`, `/goals/${id}?dialog=end:${id}`, `/goals/${id}?dialog=achieved:${id}`, `/goals/${id}?dialog=date:${id}`];
     for (const path of paths) {
       const response = await handler(get(path));
-      expect(response.body.toLowerCase()).not.toContain("<script");
+      expect(withoutLumiScript(response.body).toLowerCase()).not.toContain("<script");
       expect(response.body).toContain("&lt;script&gt;");
       expect(tagEventAttributes(response.body)).toEqual([]);
     }

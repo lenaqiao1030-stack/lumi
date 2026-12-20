@@ -447,7 +447,7 @@ body > header, body > main, .lumi-layer { transition: opacity 1s ease 0.1s; }
 
 /* small screens */
 @media (max-width: 54rem) {
-  .board-cols { display: flex; flex-direction: column; }
+  .board-cols { display: flex; flex-direction: column; align-items: stretch; }
   .board-cols > .col-l, .board-cols > .col-r { display: contents; }
   .board-cols > .col-l > * { order: 3; }
   .board-cols > .col-l > h1 { order: 0; }

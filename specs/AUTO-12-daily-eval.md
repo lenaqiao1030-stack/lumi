@@ -122,7 +122,7 @@ jobs:
 
 ## 4. 验收标准
 
-- AC-1:`.github/workflows/daily-eval.yml` 与 3.1 节代码块逐字一致(测试里从本 spec 文件读出代码块比较)
+- AC-1:文件存在,含 `cron: "17 22 * * *"`、`environment: kimi-review`、`pnpm -s lumi eval > eval.log 2>&1`、`gh issue comment "$num"`、`--title "Lumi 每日评测"`(测试不读 `specs/` 目录)
 - AC-2:workflow 的触发只有 `schedule` 和 `workflow_dispatch`,没有 `pull_request`、`push`
 - AC-3:权限只有 `contents: read` 和 `issues: write`;checkout 设 `persist-credentials: false`
 - AC-4:`LUMI_LLM_API_KEY` 取 `secrets.KIMI_API_KEY`;`LUMI_SEARCH_API_KEY` 是字面量 `eval-no-search`;文件里 `secrets.` 只出现一次

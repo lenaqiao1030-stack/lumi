@@ -394,7 +394,39 @@ index 2f3cfe2..6f00e05 100644
 - AC-6:各页 `<body data-page="…">` 紧跟 `<div class="sky" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></div>`;看板为 `data-page="board"`,对话页为 `data-page="hidden"`
 - AC-7:`GET /` 的 main 里有 `<h1 class="board-hello">`,问候按服务端当前小时(0–4 晚上好、5–10 早上好、11–17 下午好、18–23 晚上好),后接 `<p class="board-status">`;状态里的三个数分别等于看得见的「已备好」建议数、其余要定的建议数(不含已备好与清理)、该用户进行中的追踪数。测试里的当前时间用 `new Date(年, 月, 日, 时)` 按本地时区构造,不要用带 Z 的字符串
 - AC-8:`COPY.boardStatus(0,0,2)` 等于 `做好的你都看过了。没有要你定的事。我在盯 2 件。`;`COPY.boardStatus(1,3,0)` 等于 `我做好了 1 件，放在泡泡里。有 3 件要你定。我在盯 0 件。`
-- AC-9:`src/server/theme.ts`、`public/lumi.js`、`tests/helpers/page-script.ts`、`public/sfx/` 下 25 个文件与 3.1 节的来源逐字节相同(测试里读文件比较)
+- AC-9:下表每个文件的 SHA-256 等于表中的值(测试里读目标文件算哈希;测试不读 `specs/` 目录)
+
+| 文件 | SHA-256 |
+|---|---|
+| `src/server/theme.ts` | `4b39a2e05f1ba8ac4040267e9c07a5e74dd8414f46f7489773c98258cbbab45e` |
+| `public/lumi.js` | `b7465766993aa20eed828e002731ba3138bf5cf3c7972e094f51d775e57f7c23` |
+| `tests/helpers/page-script.ts` | `9c23dca618506be7c405cb7e967af5065ba2fb535a4cec0003ad04effc081b5f` |
+| `public/sfx/add.mp3` | `9d696e6f4d7e3418fe804e70a68e70f59f8ff6e4a56d384a34b3b6cb22d5deb7` |
+| `public/sfx/ask.mp3` | `b4ce4a95af861bac19c4ff3f5f4b67aa987f35ddecb7c822dfc8656dafd1b91b` |
+| `public/sfx/beat.mp3` | `2e94a8ca97ac78bf766aba62e45e7a6853c0bedac80a130848d4568fbb14826c` |
+| `public/sfx/check.mp3` | `cacd3536c0ccef1e32fc5e3a3f6ab7d3a95355c6ce7978cf8a1bee582f44d9f6` |
+| `public/sfx/close.mp3` | `a83c55f657186c8cb05c409396ed900b37d22bbeccbeb0d117dd7b905f479f04` |
+| `public/sfx/decide.mp3` | `34490e352184b3f0b3b336d35fd1442de03461187c9085b1d658217f3346e5a2` |
+| `public/sfx/deliver.mp3` | `dae4e0cee963ac5e0f05cfcbf1ab1ce32deae1dbf521119f00fcaa70d3d205a5` |
+| `public/sfx/drawer.mp3` | `9a9fd7f7335555a1e662625a39b68beb991a44a0fcb4d6424e1fdea9858a4aa5` |
+| `public/sfx/hover.mp3` | `d81f336c6b08e18760ccec4442ef7a05083ed902961423525cf10d92f0534571` |
+| `public/sfx/nav.mp3` | `1bef337a13fbda1c14b2cfbfd1cbb08f80dbe3e14012eff879559e178e3f318b` |
+| `public/sfx/open.mp3` | `c5c789cf406c46dde0db6d42ad40ec2b5a5806f954a8fe7500dda302de1bb172` |
+| `public/sfx/pop.mp3` | `2bb6b3e356997bc3142e5a494439412477d03949553d3ab265d9b5e7591e2a2f` |
+| `public/sfx/quiet.mp3` | `f84908ded45cc66c171abd8d88bff3363eb4d0511d9b9f5df52046918d8241a7` |
+| `public/sfx/remind.mp3` | `b679732c4113faaf424285900dfb7c46129338d7281c33d0a5ca66f66ed9cab8` |
+| `public/sfx/remove.mp3` | `6e4c435c3eb1b6e2aa1784944f05af63aa9d581a116de9a7a6e2fce7a488a7f4` |
+| `public/sfx/reply.mp3` | `3d59b1c4f1cc0abd9cdb78fad562950ffc75a41981bda056d9bd7ee05be11204` |
+| `public/sfx/save.mp3` | `6a13d0b512991cd3f6c52a0db3b5b04088a03539a4cd7ed3dac1da9194254f62` |
+| `public/sfx/select.mp3` | `e7d2a4a3d8d2e12fc55715b4887bf84808ebc37e3090171bd76e1fb9e526afc7` |
+| `public/sfx/send.mp3` | `9cf6436f7e070043b4e79f391fb62ad503e85a83268d0048533759b90e3a8d16` |
+| `public/sfx/step.mp3` | `05cd43ab4c2c90ac71bb8aee27c1f9c8e072b0fde93d5453bb220c7150fd8846` |
+| `public/sfx/undo.mp3` | `30da8f6e206d2a9129ae38325c7eedc3e15a60a007b4a4c89113241f66fc98bb` |
+| `public/sfx/wake.mp3` | `c412712560aacde69a4e11a2d27d684417c4c84f18017a27a1b833881421ac91` |
+| `public/sfx/watchoff.mp3` | `f5038e5c5b4846a4a2a68713492bf3911ccdf1a5884f20a49c5a47dd911fd448` |
+| `public/sfx/watchon.mp3` | `548a19c97a7f2a11621f6e12e50ed1764ae22c301d45f1810d74c4b3552c0889` |
+| `public/sfx/work.mp3` | `173a5340859922141bd2a33d6bdb393fc9d81ae43e1fcc64f3a2a156371129ca` |
+
 - AC-10:`themeCss()` 不含 `prefers-color-scheme: dark`,含 `color-scheme: light`;仍不含中文、`url(`、`@import`、`@font-face`
 - AC-11:3.3 节以外的已有测试不改,全部通过;pnpm lint、typecheck、test 通过
 

@@ -77,6 +77,24 @@ function headlineFromBody(body: string | null): string | null {
   return headline;
 }
 
+export function alreadyAskedTimeChange(
+  suggestions: readonly Suggestion[],
+  userId: string,
+  todoId: string,
+  proposedDate: string | null,
+  proposedTime: string | null,
+): boolean {
+  return suggestions.some(
+    (item) =>
+      item.userId === userId &&
+      item.kind === "time_change" &&
+      item.todoId === todoId &&
+      item.proposedDate === proposedDate &&
+      item.proposedTime === proposedTime &&
+      item.status !== "expired",
+  );
+}
+
 export function buildTimeChangeDraft(todo: Todo, run: Run): TimeChangeDraft | null {
   if (run.status !== "ok" || run.timeChange === null || run.userId !== todo.userId) return null;
   if (todo.status !== "open" || todo.kind !== "once") return null;

@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
+import { requestPath } from "../../src/cli/main.js";
 import { DEFAULT_RULES } from "../../src/pa/rules.js";
 import { COPY } from "../../src/server/copy.js";
 import { createHandler, type AppRequest, type HandlerContext } from "../../src/server/handler.js";
@@ -246,6 +247,20 @@ describe("P-30 v6 视觉", () => {
       expect(res.status).toBe(404);
       expect(readAsset).not.toHaveBeenCalled();
     }
+  });
+
+  it("AC-3: HTTP 入口保留 /assets/ 的 dot-segment,规范化前即 404 且不调用 readAsset", async () => {
+    const readAsset = vi.fn(() => new Uint8Array([1]));
+    const { handler, base } = makeAssetHandler(readAsset);
+    const paths = ["/assets/../package.json", "/assets/sfx/../lumi.js"];
+    for (const path of paths) {
+      expect(requestPath(path)).toBe(path);
+      readAsset.mockClear();
+      const res = await handler(getRequest(requestPath(path), {}, base.port));
+      expect(res.status).toBe(404);
+      expect(readAsset).not.toHaveBeenCalled();
+    }
+    expect(requestPath("/foo/../bar")).toBe("/bar");
   });
 
   it("AC-3: readAsset 未注入或返回 null 时 /assets/lumi.js 为 404", async () => {

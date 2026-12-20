@@ -69,9 +69,24 @@ function headersOf(req: IncomingMessage): Record<string, string | undefined> {
   return headers;
 }
 
+function rawPathAndSearch(url: string): { pathname: string; search: string } | null {
+  if (!url.startsWith("/")) return null;
+  const index = url.indexOf("?");
+  if (index === -1) return { pathname: url, search: "" };
+  return { pathname: url.slice(0, index), search: url.slice(index) };
+}
+
+function hasDotSegment(pathname: string): boolean {
+  return pathname.split("/").some((part) => part === "." || part === "..");
+}
+
 export function requestPath(url: string | undefined): string {
   if (url === undefined || url.length === 0) return "/";
   try {
+    const raw = rawPathAndSearch(url);
+    if (raw !== null && raw.pathname.startsWith("/assets/") && hasDotSegment(raw.pathname)) {
+      return raw.pathname + raw.search;
+    }
     const parsed = new URL(url, "http://127.0.0.1");
     return parsed.pathname + parsed.search;
   } catch {

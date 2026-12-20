@@ -5,6 +5,7 @@ import { renderTodoWatchSection } from "../../src/server/pages/todos.js";
 import { eventsFileSchema, runsFileSchema, watchesFileSchema, type Goal, type Run, type Todo, type Watch } from "../../src/schemas/index.js";
 import { GOAL_A, GOAL_B, bootChat, makeGoal, makeTodo, seedStore } from "../helpers/chat-harness.js";
 import { makeWatch } from "../helpers/chat-more-harness.js";
+import { withoutLumiScript } from "../helpers/page-script.js";
 import { getRequest, postForm, tagEventAttributes } from "./helpers/harness.js";
 
 const NOW = new Date(2026, 11, 12, 15, 0, 0);
@@ -213,8 +214,8 @@ describe("watches page", () => {
         makeWatch({ id: "w_scriptt00001", source: "with_todo", todoId: "t_scriptt00001", query: "关联待办" }),
       ],
     });
-    expect(html.toLowerCase()).not.toContain("<script");
-    expect(html.toLowerCase()).not.toContain("</script");
+    expect(withoutLumiScript(html).toLowerCase()).not.toContain("<script");
+    expect(withoutLumiScript(html).toLowerCase()).not.toContain("</script");
     expect(html).toContain("&lt;script&gt;");
     expect((html.match(/&lt;script&gt;/g) ?? []).length).toBeGreaterThanOrEqual(3);
     expect(tagEventAttributes(html)).toEqual([]);

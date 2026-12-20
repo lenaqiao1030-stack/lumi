@@ -4,6 +4,7 @@ import type { Run, Watch } from "../../src/schemas/index.js";
 import { renderTodoWatchSection } from "../../src/server/pages/todos.js";
 import { renderWatchesPage } from "../../src/server/pages/watches.js";
 import { makeWatch } from "../helpers/chat-more-harness.js";
+import { withoutLumiScript } from "../helpers/page-script.js";
 
 const NOW = new Date(2026, 11, 12, 15, 0, 0);
 
@@ -210,8 +211,8 @@ describe("watches records", () => {
     );
     expect(html).toContain("&lt;script&gt;alert(1)&lt;/script&gt;");
     expect(html).toContain("&lt;script&gt;alert(2)&lt;/script&gt;");
-    expect(html).not.toContain("<script");
-    expect(html).not.toMatch(/<script/i);
+    expect(withoutLumiScript(html)).not.toContain("<script");
+    expect(withoutLumiScript(html)).not.toMatch(/<script/i);
   });
 
   it("AC-13: 待办详情的追踪记录输出与移动函数前一致", () => {

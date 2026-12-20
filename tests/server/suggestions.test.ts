@@ -23,6 +23,7 @@ import {
   postForm,
   tagEventAttributes,
 } from "./helpers/harness.js";
+import { withoutLumiScript } from "../helpers/page-script.js";
 
 const NOW = new Date(2026, 11, 16, 9, 0, 0, 0);
 const TODO = "t_board0000001";
@@ -312,7 +313,7 @@ describe("suggestion board", () => {
     expect(page.body).toContain(escapeHtml(title));
     expect(page.body).toContain(escapeHtml(headline));
     expect(page.body).toContain(escapeHtml("来源：" + source));
-    expect(page.body.toLowerCase()).not.toContain("<script");
+    expect(withoutLumiScript(page.body).toLowerCase()).not.toContain("<script");
     expect(tagEventAttributes(page.body)).toEqual([]);
   });
 

@@ -25,6 +25,7 @@ import {
   postForm,
   tagEventAttributes,
 } from "./helpers/harness.js";
+import { withoutLumiScript } from "../helpers/page-script.js";
 
 const NORTH = "t_p05todo00001";
 const RESUME = "t_p05todo00002";
@@ -397,7 +398,7 @@ describe("todo pages", () => {
     const paths = ["/", `/todos/${scripted.id}`, `/?dialog=edit:${scripted.id}`, `/?dialog=delete:${scripted.id}`];
     for (const path of paths) {
       const response = await handler(getRequest(path, {}, DEFAULT_PORT));
-      expect(response.body.toLowerCase()).not.toContain("<script");
+      expect(withoutLumiScript(response.body).toLowerCase()).not.toContain("<script");
       expect(response.body).toContain("&lt;script&gt;");
       expect(tagEventAttributes(response.body)).toEqual([]);
     }

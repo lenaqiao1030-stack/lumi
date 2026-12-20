@@ -19,6 +19,7 @@ import {
   sampleNewsReport,
   seedNoteWorkerStore,
 } from "../helpers/news-note-harness.js";
+import { withoutLumiScript } from "../helpers/page-script.js";
 import { getRequest } from "./helpers/harness.js";
 
 const running: { stop(): void }[] = [];
@@ -135,7 +136,7 @@ describe("server chat news", () => {
     expect(html).toContain(escapeHtml(scriptText));
     expect(html).not.toContain("最近两周");
     expect(html).toContain('href="https://note.example/s1"');
-    expect(html.toLowerCase()).not.toContain("<script");
+    expect(withoutLumiScript(html).toLowerCase()).not.toContain("<script");
   });
 
   it("AC-20: copy.ts 新增 P-25 文案通过 P-04 扫描;页面仍不含 script", async () => {
@@ -143,7 +144,7 @@ describe("server chat news", () => {
     const page = await boot.handler(
       getRequest(`/news/${NEWS_BRIEFING_ID}?news=${NEWS_CARD_ID}`, {}, boot.port),
     );
-    expect(page.body.toLowerCase()).not.toContain("<script");
+    expect(withoutLumiScript(page.body).toLowerCase()).not.toContain("<script");
     const source = readFileSync(join(process.cwd(), "src/server/copy.ts"), "utf8");
     const stripped = source.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
     const literals = [...stripped.matchAll(/"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'/g)].map((match) => match[0].slice(1, -1));

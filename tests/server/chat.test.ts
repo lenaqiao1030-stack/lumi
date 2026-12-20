@@ -18,6 +18,7 @@ import {
   validGoalOutput,
   validTodoOutput,
 } from "../helpers/chat-harness.js";
+import { withoutLumiScript } from "../helpers/page-script.js";
 import { emptyEvents, getRequest, hostHeader, originHeader, postForm } from "./helpers/harness.js";
 
 const running: { stop(): void }[] = [];
@@ -190,7 +191,7 @@ describe("server chat", () => {
     });
     const page = await boot.handler(getRequest("/chat", {}, boot.port));
     expect(page.body).toContain("&lt;script&gt;alert(1)&lt;/script&gt;");
-    expect(page.body.toLowerCase()).not.toContain("<script");
+    expect(withoutLumiScript(page.body).toLowerCase()).not.toContain("<script");
   });
 
   it("AC-26: copy.ts 新增对话文案符合标点与禁用词约束", () => {

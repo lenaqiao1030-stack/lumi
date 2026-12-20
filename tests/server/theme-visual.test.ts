@@ -30,13 +30,10 @@ describe("P-15 商业化视觉", () => {
     expect(css).not.toContain("@font-face");
   });
 
-  it("AC-3: 深色媒体查询重新定义背景、表面、文字和品牌色", () => {
+  it("AC-3: 只有浅色主题（P-31 起取消深色）", () => {
     const css = themeCss();
-    expect(css).toContain("@media (prefers-color-scheme: dark)");
-    const block = braceBlock(css, "@media (prefers-color-scheme: dark)");
-    for (const name of ["--color-bg", "--color-surface", "--color-text", "--color-brand"]) {
-      expect(block).toContain(`${name}:`);
-    }
+    expect(css).not.toContain("prefers-color-scheme: dark");
+    expect(css).toContain("color-scheme: light");
   });
 
   it("AC-4: themeCss() 含窄屏与减少动态效果媒体查询", () => {
@@ -125,7 +122,7 @@ describe("P-27 手机宽度目标行", () => {
     for (const title of [
       'it("AC-1: themeCss() 不含任何中文字符"',
       'it("AC-2: themeCss() 不含 url(、@import、@font-face"',
-      'it("AC-3: 深色媒体查询重新定义背景、表面、文字和品牌色"',
+      'it("AC-3: 只有浅色主题（P-31 起取消深色）"',
       'it("AC-4: themeCss() 含窄屏与减少动态效果媒体查询"',
       'it("AC-5: 顶部导航选择器是 body > header，窄屏同样，且没有只写 header 的规则"',
       'it("AC-6: 已有测试不改；skeleton AC-11 与 ask-top AC-5 的断言仍成立"',

@@ -12,9 +12,10 @@ import {
   postForm,
   tagEventAttributes,
 } from "./helpers/harness.js";
+import { withoutLumiScript } from "../helpers/page-script.js";
 
 const CSP =
-  "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'";
+  "default-src 'none'; style-src 'unsafe-inline'; script-src 'self'; img-src 'self' data:; media-src 'self'; connect-src 'self'; frame-src 'self'; form-action 'self'";
 
 function layoutAssertions(html: string): void {
   expect(html).toContain('<html lang="zh-CN">');
@@ -308,7 +309,7 @@ describe("server handler", () => {
     });
     const page = await harness.handler(getRequest("/", {}, harness.port));
     expect(page.body).toContain(escaped);
-    expect(page.body).not.toContain("<script");
+    expect(withoutLumiScript(page.body)).not.toContain("<script");
     expect(page.body).not.toContain("<iframe");
     expect(page.body).not.toContain("<img");
     expect(tagEventAttributes(page.body)).toEqual([]);

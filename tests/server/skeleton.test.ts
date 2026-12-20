@@ -21,6 +21,7 @@ import {
   postForm,
   tagEventAttributes,
 } from "./helpers/harness.js";
+import { withoutLumiScript } from "../helpers/page-script.js";
 
 function sampleReport(date: string, summary = "最新早报摘要。"): Report {
   return {
@@ -378,7 +379,7 @@ describe("P-04 页面骨架", () => {
     const paths = ["/", "/watches", "/about", "/chat", "/news", "/news/b_2026-12-03_bbbb", "/demo", "/nope"];
     for (const path of paths) {
       const page = await harness.handler(getRequest(path, {}, harness.port));
-      const lower = page.body.toLowerCase();
+      const lower = withoutLumiScript(page.body).toLowerCase();
       expect(lower).not.toContain("<script");
       expect(lower).not.toContain("<iframe");
       expect(lower).not.toContain("<img");

@@ -31,6 +31,7 @@ import {
   postForm,
   tagEventAttributes,
 } from "./helpers/harness.js";
+import { withoutLumiScript } from "../helpers/page-script.js";
 
 const NOW = new Date(2026, 11, 14, 9, 0, 0, 0);
 const GOAL = "g_brief0000001";
@@ -125,7 +126,7 @@ describe("server goal list", () => {
     const page = await harness.handler(getRequest(`/goals/${GOAL}`, {}, harness.port));
     expect(page.body).not.toContain('href="javascript:');
     expect(page.body).not.toContain("原文 ↗");
-    expect(page.body.toLowerCase()).not.toContain("<script");
+    expect(withoutLumiScript(page.body).toLowerCase()).not.toContain("<script");
     expect(page.body).toContain(escapeHtml(script));
     expect(tagEventAttributes(page.body)).toEqual([]);
   });

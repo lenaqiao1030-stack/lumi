@@ -50,10 +50,8 @@ function sha256(path: string): string {
 
 function setCookieLine(headers: Headers): string {
   const lines = headers.getSetCookie?.() ?? [];
-  if (lines.length > 0) return lines[0]?.split("; Secure")[0] ?? "";
-  const single = headers.get("set-cookie");
-  if (single === null) return "";
-  return single.split("; Secure")[0] ?? "";
+  if (lines.length > 0) return lines[0] ?? "";
+  return headers.get("set-cookie") ?? "";
 }
 
 describe("P-33 演示站", () => {
@@ -82,7 +80,9 @@ describe("P-33 演示站", () => {
       expect(page.headers.get("x-robots-tag")).toBe("noindex");
 
       const withHttps = await client.get("/", { "x-forwarded-proto": "https" });
-      expect(setCookieLine(withHttps.headers)).toMatch(/; Secure$/);
+      expect(setCookieLine(withHttps.headers)).toMatch(
+        new RegExp(`${SET_COOKIE_RE.source.replace(/\$$/, "")}; Secure$`),
+      );
 
       const barAt = page.body.indexOf('<div class="lumi-demo-bar"');
       const bodyAt = page.body.indexOf("<body");
@@ -253,7 +253,7 @@ describe("P-33 演示站", () => {
         expect(found).toBe(true);
         expect(board.body).toContain("待确认");
         expect(board.body).toContain("已备好");
-        expect(board.body).toMatch(/改日期[^"']*t=14:00/);
+        expect(board.body).toMatch(/href="[^"]*t=14:00[^"]*"[^>]*>改日期</);
       });
     },
     180_000,

@@ -5,7 +5,7 @@ import type { AddressInfo } from "node:net";
 import { createDemoHttpHandler, type DemoHttpHandler } from "../../src/demo/http.js";
 
 export const DEMO_TIME_ZONE = "Asia/Shanghai";
-export const DEMO_NOW = new Date(2026, 11, 21, 16, 0, 0, 0);
+export const DEMO_NOW = new Date(Date.UTC(2026, 11, 21, 8, 0));
 
 export const GOAL_DEMO_LINE =
   "在找工作，想这个月拿到 AI 产品经理的 offer。偏企业代理和模型平台，上海、杭州或远程都可以";
@@ -22,13 +22,11 @@ export function csrfFrom(html: string): string {
   return token;
 }
 
+let nonceCounter = 0;
+
 export function freshNonce(): string {
-  const alphabet = "abcdefghijklmnopqrstuvwxyz0123456789";
-  let out = "";
-  for (let index = 0; index < 12; index += 1) {
-    out += alphabet[index % alphabet.length] ?? "a";
-  }
-  return out;
+  nonceCounter += 1;
+  return `n${nonceCounter.toString(36).padStart(11, "0")}`;
 }
 
 export function pendingCardId(html: string): string {
@@ -110,17 +108,12 @@ export class DemoSiteClient {
       redirect: options.redirect ?? "manual",
     });
     this.absorbCookie(response.headers);
-    const type = response.headers.get("content-type") ?? "";
-    if (type.includes("text/") || type.includes("application/json") || type === "") {
-      const body = await response.text();
-      return { status: response.status, headers: response.headers, body, bytes: null };
-    }
-    const buffer = await response.arrayBuffer();
+    const bytes = new Uint8Array(await response.arrayBuffer());
     return {
       status: response.status,
       headers: response.headers,
-      body: "",
-      bytes: new Uint8Array(buffer),
+      body: new TextDecoder().decode(bytes),
+      bytes,
     };
   }
 
@@ -177,7 +170,7 @@ export async function withDemoSite(
   } finally {
     handler.close();
     await new Promise<void>((resolve, reject) => {
-      server.close((error) => (error !== null ? reject(error) : resolve()));
+      server.close((error) => (error ? reject(error) : resolve()));
     });
   }
 }

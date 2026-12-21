@@ -187,7 +187,7 @@ export async function runServe(deps: CliDeps): Promise<number> {
     }
   }
 
-  const store = createFileStore("data");
+  const store = deps.store ?? createFileStore("data");
   let rulesText: string | null;
   try {
     rulesText = readText(deps, "data/rules.json");

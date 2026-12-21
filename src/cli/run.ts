@@ -23,6 +23,7 @@ import {
 import { z } from "zod";
 import { userIdSchema } from "../schemas/index.js";
 import type { AppRequest, AppResponse } from "../server/handler.js";
+import type { Store } from "../store/index.js";
 import { runDaily } from "./daily.js";
 import { runEval } from "./eval.js";
 import { runProbe } from "./probe.js";
@@ -210,6 +211,8 @@ export interface CliDeps {
   readFile?: (path: string) => string | null;
   listFiles?: (dir: string) => string[];
   readAsset?: (name: string) => Uint8Array | null;
+  /** 演示版传入内存存储;不传时用 data/ 目录 */
+  store?: Store;
   listen?: (opts: {
     host: "127.0.0.1";
     port: number;

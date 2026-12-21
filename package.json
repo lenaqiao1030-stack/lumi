@@ -10,7 +10,8 @@
     "lint": "eslint .",
     "typecheck": "tsc --noEmit",
     "test": "vitest run --passWithNoTests",
-    "lumi": "tsc -p tsconfig.build.json && node dist/cli/main.js"
+    "lumi": "tsc -p tsconfig.build.json && node dist/cli/main.js",
+    "demo": "tsc -p tsconfig.build.json && node dist/demo/local.js"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",

@@ -73,6 +73,48 @@ describe("P-37 真实版：数据库、额度、早报", () => {
     expect(String(error)).toBe("CloudDbError: 数据库操作失败：读数据（401）");
   });
 
+  it("P-39 AC-1: 数据库返回看不懂的内容时，错误里没有返回正文", async () => {
+    for (const body of ["not json: 私密内容", '[{"path":"私密内容"}]']) {
+      const { db } = supabase(() => new Response(body, { status: 200 }));
+      const error = await db.loadFiles(ID).catch((reason: unknown) => reason);
+      expect(error).toBeInstanceOf(CloudDbError);
+      expect(String(error)).toBe("CloudDbError: 数据库操作失败：读数据（200）");
+      expect(JSON.stringify(error)).not.toContain("私密内容");
+      expect((error as Error).cause).toBeUndefined();
+    }
+  });
+
+  it("P-39 AC-2: 服务刚启动时先读回今天的用量，超额就不调用；读不到也不调用，恢复后放行", async () => {
+    const db = memoryDb();
+    await db.addUsage("2026-12-22", 100);
+    const complete = vi.fn(async () => ({ text: "好", toolCalls: [], usage: { inputTokens: 1, outputTokens: 1 } }));
+    const search = vi.fn(async () => []);
+    const request = { system: "", messages: [], tools: [], signal: new AbortController().signal };
+    const opts = { maxResults: 1, signal: request.signal };
+    const full = createBudget({ db, dailyTokens: 100, now: () => NOW });
+    await expect(full.wrapModel({ complete }).complete(request)).rejects.toThrow(BudgetError);
+    await expect(full.wrapSearch({ search }).search("a", opts)).rejects.toThrow(BudgetError);
+
+    let down = true;
+    const flaky = createBudget({
+      db: {
+        addUsage: async (day, tokens) => {
+          if (down) throw new Error("down");
+          return db.addUsage(day, tokens);
+        },
+      },
+      dailyTokens: 200,
+      now: () => NOW,
+    });
+    await expect(flaky.wrapModel({ complete }).complete(request)).rejects.toThrow(BudgetError);
+    expect(await flaky.open()).toBe(false);
+    expect(complete).not.toHaveBeenCalled();
+    expect(search).not.toHaveBeenCalled();
+    down = false;
+    await flaky.wrapModel({ complete }).complete(request);
+    expect(complete).toHaveBeenCalledTimes(1);
+  });
+
   it("AC-16: 用量到上限后不再调用模型和搜索，第二天恢复；重启后接着算", async () => {
     let now = NOW;
     const db = memoryDb();

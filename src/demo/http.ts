@@ -2,7 +2,7 @@ import { randomBytes } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { AppRequest, AppResponse } from "../server/handler.js";
 import { renderDemoBar } from "./bar.js";
-import { createDemoSession, DEMO_PORT, type DemoSession } from "./session.js";
+import { createDemoSession, DEMO_PORT, readDemoAsset, type DemoSession } from "./session.js";
 
 /**
  * 演示站的 HTTP 入口(Vercel 函数和本机 `pnpm demo` 共用)。
@@ -132,6 +132,14 @@ export function createDemoHttpHandler(options: DemoHttpOptions = {}): DemoHttpHa
     }
     if (body === null) {
       send(res, 413, { "content-type": "text/plain; charset=utf-8" }, "");
+      return;
+    }
+
+    // 自动演示的脚本：只有演示站有这个地址，产品页面不引用它
+    if (path === "/demo-guide.js") {
+      const script = method === "GET" ? readDemoAsset("demo-guide.js") : null;
+      if (script === null) send(res, 404, { "content-type": "text/plain; charset=utf-8" }, "");
+      else send(res, 200, { "content-type": "text/javascript; charset=utf-8", "cache-control": "no-cache", "x-content-type-options": "nosniff" }, script);
       return;
     }
 

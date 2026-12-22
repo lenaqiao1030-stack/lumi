@@ -1,0 +1,86 @@
+diff --git a/src/demo/http.ts b/src/demo/http.ts
+index 818b895..f409ccd 100644
+--- a/src/demo/http.ts
++++ b/src/demo/http.ts
+@@ -135,6 +135,12 @@ export function createDemoHttpHandler(options: DemoHttpOptions = {}): DemoHttpHa
+       return;
+     }
+ 
++    // 浏览器会和页面同时来要图标；不能为它新开一份数据，否则会换掉访客的 cookie
++    if (path === "/favicon.ico") {
++      send(res, 404, { "cache-control": "public, max-age=86400" }, "");
++      return;
++    }
++
+     // 自动演示的脚本：只有演示站有这个地址，产品页面不引用它
+     if (path === "/demo-guide.js") {
+       const script = method === "GET" ? readDemoAsset("demo-guide.js") : null;
+diff --git a/tests/demo/demo-site.test.ts b/tests/demo/demo-site.test.ts
+index deda5c1..714e338 100644
+--- a/tests/demo/demo-site.test.ts
++++ b/tests/demo/demo-site.test.ts
+@@ -19,11 +19,11 @@ const FILE_SHA256: Record<string, string> = {
+   "src/demo/web.ts": "1b5c717fca55f4b302749087c84d683519d8c96b7f5ba148bf572c1ea66a4bf2",
+   "src/demo/model.ts": "8c98eac4184635afbf1e8997a9601b20104bcd1dc6f068979b8a3ce310c727ac",
+   "src/demo/session.ts": "36edbc6d1e081113f1ea9c62d0c88c688496125bd6d241054bec6f8b53496c0f",
+-  "src/demo/http.ts": "1f719216e406bd6ad5e8875eedcab36306b21f5f2f041eb219d2613c72e7b7c1",
++  "src/demo/http.ts": "3fba266558a51be9366c508823b712e0a42b31e6049f05773b73b79513e4ebbe",
+   "src/demo/bar.ts": "fd11a0d6e296bde6fdd609fc6d44bbf407729682757bcd686ffdcab3f426299d",
+   "src/demo/local.ts": "28bf6fe6195c28591a31b1479440eb3d327605db394e81b39793d108ec0a0a3c",
+   "api/index.js": "f0646ea1f4ac077433d931e39bdb91e638e5a9e2cff053e1f014751243dfddf3",
+-  "vercel.json": "614b937d37454fd59272ce203bae5a57b081fbca6a6c28bfc3c5c0260b6d1ab9",
++  "vercel.json": "a7cf6ad9b4afe3eaa6045191edad3803c6d22eab02c5814c4c77d3ab08e4c30a",
+ };
+ 
+ const EXPECTED_DEMO_SCRIPT = "tsc -p tsconfig.build.json && node dist/demo/local.js";
+diff --git a/tests/demo/demo-static.test.ts b/tests/demo/demo-static.test.ts
+new file mode 100644
+index 0000000..b69e6bd
+--- /dev/null
++++ b/tests/demo/demo-static.test.ts
+@@ -0,0 +1,29 @@
++import { readFileSync } from "node:fs";
++import { join } from "node:path";
++import { describe, expect, it } from "vitest";
++import { withDemoSite } from "../helpers/demo-site-client.js";
++
++describe("P-36 演示中途不被重置", () => {
++  it("AC-1: 脚本和音效由静态文件直接返回,排在函数前面", () => {
++    const config = JSON.parse(readFileSync(join(process.cwd(), "vercel.json"), "utf8")) as {
++      outputDirectory: string;
++      rewrites: { source: string; destination: string }[];
++    };
++    expect(config.outputDirectory).toBe("public");
++    expect(config.rewrites).toEqual([
++      { source: "/assets/:path*", destination: "/:path*" },
++      { source: "/(.*)", destination: "/api" },
++    ]);
++  });
++
++  it("AC-2: 要网站图标和演示脚本时不新开数据、不换 cookie", async () => {
++    await withDemoSite(async ({ client }) => {
++      const icon = await client.get("/favicon.ico");
++      expect(icon.status).toBe(404);
++      expect(icon.headers.get("set-cookie")).toBeNull();
++      const guide = await client.get("/demo-guide.js");
++      expect(guide.status).toBe(200);
++      expect(guide.headers.get("set-cookie")).toBeNull();
++    });
++  });
++});
+diff --git a/vercel.json b/vercel.json
+index 1f8af0b..bab2eeb 100644
+--- a/vercel.json
++++ b/vercel.json
+@@ -10,7 +10,10 @@
+       "maxDuration": 60
+     }
+   },
+-  "rewrites": [{ "source": "/(.*)", "destination": "/api" }],
++  "rewrites": [
++    { "source": "/assets/:path*", "destination": "/:path*" },
++    { "source": "/(.*)", "destination": "/api" }
++  ],
+   "git": {
+     "deploymentEnabled": { "**": false, "main": true }
+   },

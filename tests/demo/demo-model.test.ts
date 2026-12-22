@@ -10,9 +10,9 @@ import { DEMO_NOW } from "../helpers/demo-site-client.js";
 
 const TODAY = "2026-12-21";
 
-function demoDeps(start = TODAY) {
+function demoDeps() {
   return baseCallDeps({
-    model: createDemoModel({ start }),
+    model: createDemoModel({ today: () => TODAY }),
     now: () => DEMO_NOW,
     rules: DEFAULT_RULES,
   });
@@ -50,7 +50,7 @@ describe("演示模型", () => {
       },
       {
         label: "todo",
-        text: "12月28日上午 10 点去 Northwind 面试",
+        text: "12月28日上午 10 点去 OpenAI 面试",
         data: chatBuildData({
           goals: [makeGoal({ id: GOAL_A, title: "拿到 AI 产品经理 offer" })],
           todos: [],
@@ -58,7 +58,7 @@ describe("演示模型", () => {
         }),
       },
       { label: "refuse", text: "帮我给 HR 发封邮件" },
-      { label: "watch", text: "Fabrikam 开发者大会定了日期就告诉我" },
+      { label: "watch", text: "OpenAI 下一届 DevDay 定了日期就告诉我" },
       { label: "remember", text: "记住我更喜欢远程岗位" },
       { label: "forget", text: "忘掉偏好远程" },
       { label: "answer", text: "你好" },

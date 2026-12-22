@@ -11,7 +11,7 @@
   const start = (self && self.dataset.start) || "";
   const RM = matchMedia("(prefers-reduced-motion: reduce)").matches;
   const KEY = "lumi-guide";
-  const FRESH = { mode: "", i: 0, playing: false, speed: 1, small: false, back: -1 };
+  const FRESH = { mode: "", i: 0, playing: false, speed: 1, small: false, back: -1, lost: 0 };
   let st = { ...FRESH };
   try {
     st = { ...FRESH, ...JSON.parse(sessionStorage.getItem(KEY) || "{}") };
@@ -38,35 +38,35 @@
   const STEPS = [
     ["说出目标", "你只说想做成什么。Lumi 整理成一张卡，你确认了才生效。", [
       { go: "/chat" },
-      { type: "在找工作，想这个月拿到 AI 产品经理的 offer。偏企业代理和模型平台，上海、杭州或远程都可以" },
+      { type: "在找工作，想这个月拿到 AI 产品经理的 offer。偏 Agent 和开发者平台，国内或海外都可以" },
       { click: SEND }, { click: CONFIRM, last: true }, { look: "article:last-of-type", ms: 2200 },
     ]],
-    ["记下面试，它马上去查", "加入待办后，Lumi 自己去翻官网和新闻，每一步都看得见。", [
-      { go: "/chat" }, { type: `${day(7)}上午 10 点去 Northwind 面试` },
+    ["记下面试，它马上去查", "加入待办后，Lumi 自己去翻官网，每一步都看得见。", [
+      { go: "/chat" }, { type: `${day(7)}上午 10 点去 OpenAI 面试` },
       { click: SEND }, { click: CONFIRM, last: true }, { look: ".steps, article:last-of-type", ms: 4200 },
     ]],
     ["做不到的事直说", "发邮件不在它的权限里。它不会假装发了，会给一个能做的替代。", [
       { go: "/chat" }, { type: "帮我给 HR 发封邮件" }, { click: SEND }, { look: "article:last-of-type", ms: 3200 },
     ]],
-    ["交代一件要盯的事", "没有日期的事也能盯，有变化才告诉你。", [
-      { go: "/chat" }, { type: "Fabrikam 开发者大会定了日期就告诉我" },
+    ["交代一件要盯的事", "查过了，还没公布，它就如实说。之后有变化才告诉你。", [
+      { go: "/chat" }, { type: "OpenAI 下一届 DevDay 定了日期就告诉我" },
       { click: SEND }, { click: CONFIRM, last: true }, { look: "article:last-of-type", ms: 2600 },
     ]],
-    ["四天后，早报里有一条和你有关", "从新闻直接问「对我有用吗」，有用的一句话写进面试速览。", [
-      { forward: "days" }, { go: "/" }, { click: ".news a[href*='news=']", text: "Northwind" }, { look: ".drawer", ms: 3600 },
+    ["四天后，早报里有一条和你有关", "用的是 12月18日到 20日的真实新闻。直接问「对我有用吗」，有用的写进面试速览。", [
+      { forward: "days" }, { go: "/" }, { click: ".news a[href*='news=']", text: "OpenAI" }, { look: ".drawer", ms: 3600 },
       { ask: true }, { type: "这条对我的面试有用吗" }, { click: SEND }, { click: CONFIRM, last: true }, { look: "article:last-of-type", ms: 2400 },
     ]],
-    ["只有要你定的事才打扰你", "面试改期：冒一个泡泡，写清改到什么时候。速览写好了：安静地挂在待办下面。", [
+    ["只有要你定的事才打扰你", "改期会冒泡泡，速览只安静地挂在待办下面。这里的改期是模拟的，不是 OpenAI 的消息。", [
       { forward: "change" }, { go: "/" }, { look: ".lumi-bl, .suggestion", ms: 5200 },
     ]],
     ["改日期要你点头，资料已经备好", "Lumi 只预填新时间，改不改由你定。速览里每一条都带来源。", [
       // 手机上泡泡旁没有按钮，要先点开泡泡
       { click: ".lumi-bl", unless: DATE, stay: true }, { click: DATE }, { click: '[role="dialog"] form[action$="/date"] button' },
-      { click: '.todo-row a[href^="/todos/"]', text: "Northwind" }, { look: "main section", ms: 5200 },
+      { click: '.todo-row a[href^="/todos/"]', text: "OpenAI" }, { look: "main section", ms: 5200 },
     ]],
     ["面试结束，接上下一步", "打勾后它只问一句。你说二面时间，它记进目标，也排好下一件待办。", [
       { forward: "reminder" }, { go: "/" }, { look: ".reminder", ms: 2600 },
-      { click: '.todo-row form[action$="/done"] button', row: "Northwind" },
+      { click: '.todo-row form[action$="/done"] button', row: "OpenAI" },
       { type: `一面过了，二面${day(14)}上午 10 点` }, { click: SEND }, { click: CONFIRM, last: true },
       { look: "article:last-of-type", ms: 2600 }, { go: "/" }, { look: ".goals", ms: 2600 },
     ]],
@@ -145,7 +145,7 @@ main>form:has(textarea){bottom:calc(var(--lg-h,170px) + 22px)!important}
     if (st.mode === "") {
       box.append(
         el("h3", "Lumi 演示版"),
-        el("p", "8 步看完 Lumi 怎么陪你准备一场面试。数据是虚构的，回答是预设的。"),
+        el("p", "8 步看完 Lumi 怎么陪你准备一场面试。新闻和岗位是真的，回答是预设的，面试和改期是模拟的。"),
       );
       row.append(button("自动播放", () => begin("auto"), true), button("我来点，帮我填好字", () => begin("manual")), small);
       box.append(row);
@@ -198,8 +198,8 @@ main>form:has(textarea){bottom:calc(var(--lg-h,170px) + 22px)!important}
     save();
     go();
   }
-  async function begin(mode) {
-    st = { ...FRESH, mode, playing: true, speed: st.speed };
+  async function begin(mode, lost = 0) {
+    st = { ...FRESH, mode, playing: true, speed: st.speed, lost };
     save();
     try {
       // 开屏动画挡在演示前面，今天先记为看过
@@ -274,11 +274,12 @@ main>form:has(textarea){bottom:calc(var(--lg-h,170px) + 22px)!important}
         const demo = await page("/demo");
         date.textContent = /\d{1,2}月\d{1,2}日/.exec(demo.querySelector("main")?.textContent || "")?.[0] || "";
         const board = await page("/");
+        if (!board.querySelector(".todo-row")) return false;
         if (kind === "change" && board.querySelector("[data-moved]")) return true;
         if (kind === "reminder" && board.querySelector(".reminder")) return true;
         if (kind === "days" && n >= 4) {
           const news = Array.from(board.querySelectorAll(".news a[href*='news=']"));
-          if (news.some((a) => (a.textContent || "").includes("Northwind"))) return true;
+          if (news.some((a) => (a.textContent || "").includes("OpenAI"))) return true;
           const make = demo.querySelector('form[action="/briefings/generate"]');
           if (make) await press(make);
           await sleep(300);
@@ -295,7 +296,18 @@ main>form:has(textarea){bottom:calc(var(--lg-h,170px) + 22px)!important}
       veil.remove();
     }
   }
-  function stuck(my) {
+  // 服务器重启会清空演示数据：说过话之后对话却是空的，就从头来，最多自动两次
+  const SAID = ACTIONS.findIndex((a) => a.click === SEND);
+  async function broken() {
+    if (st.i <= SAID) return false;
+    return (await page("/chat")).querySelector(".msg-user") === null;
+  }
+  async function stuck(my) {
+    if (my !== run) return;
+    if (st.lost < 2 && (await broken())) {
+      if (my === run) await begin(st.mode, st.lost + 1);
+      return;
+    }
     if (my !== run) return;
     st.playing = false;
     note = "这一步没等到结果。点「继续」再试一次，或点「重来」。";
@@ -311,6 +323,7 @@ main>form:has(textarea){bottom:calc(var(--lg-h,170px) + 22px)!important}
     const my = ++run;
     unmark();
     draw();
+    if (location.pathname === "/chat" && st.playing && st.i > SAID && !doc.querySelector(".msg-user")) return stuck(my);
     while (alive(my) && st.i < ACTIONS.length) {
       const a = ACTIONS[st.i];
       const byHand = st.mode === "manual" && !helped;

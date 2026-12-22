@@ -16,11 +16,11 @@ import {
 } from "../helpers/demo-site-client.js";
 
 const FILE_SHA256: Record<string, string> = {
-  "src/demo/web.ts": "1b5c717fca55f4b302749087c84d683519d8c96b7f5ba148bf572c1ea66a4bf2",
-  "src/demo/model.ts": "8c98eac4184635afbf1e8997a9601b20104bcd1dc6f068979b8a3ce310c727ac",
-  "src/demo/session.ts": "36edbc6d1e081113f1ea9c62d0c88c688496125bd6d241054bec6f8b53496c0f",
+  "src/demo/web.ts": "5781f823c2fbdad57d260bc6e8d2ceadc4f836f38df0790c1c7814f9d0cbee52",
+  "src/demo/model.ts": "b39737496405fedd5f9fd9164ccc936f218aa8ffafd9b001ca2d1527133111d7",
+  "src/demo/session.ts": "d4b35dca402d5bb7edc722a26f3cad12ae384b027ba716534e5ec0870982f25e",
   "src/demo/http.ts": "3fba266558a51be9366c508823b712e0a42b31e6049f05773b73b79513e4ebbe",
-  "src/demo/bar.ts": "fd11a0d6e296bde6fdd609fc6d44bbf407729682757bcd686ffdcab3f426299d",
+  "src/demo/bar.ts": "6923feb6197e5c521f303871f4134a62762b23b24ffd0d96a875874eb3539bf8",
   "src/demo/local.ts": "28bf6fe6195c28591a31b1479440eb3d327605db394e81b39793d108ec0a0a3c",
   "api/index.js": "f0646ea1f4ac077433d931e39bdb91e638e5a9e2cff053e1f014751243dfddf3",
   "vercel.json": "a7cf6ad9b4afe3eaa6045191edad3803c6d22eab02c5814c4c77d3ab08e4c30a",
@@ -195,30 +195,30 @@ describe("P-33 演示站", () => {
     await withDemoSite(async ({ client }) => {
       await postChatLine(client, GOAL_DEMO_LINE);
       await confirmPendingCard(client);
-      const chat = await postChatLine(client, "12月28日上午 10 点去 Northwind 面试");
+      const chat = await postChatLine(client, "12月28日上午 10 点去 OpenAI 面试");
       expect(chat.body).toContain("你要做");
       expect(chat.body).toContain("交给 Lumi");
-      expect(chat.body).toContain("Northwind 面试安排与公司近况");
+      expect(chat.body).toContain("OpenAI 面试安排与公司近况");
       expect(chat.body).toContain("自动添加追踪");
-      expect(chat.body).toContain("Northwind 竞品动态");
+      expect(chat.body).toContain("OpenAI 竞品动态");
       const confirmed = await confirmPendingCard(client);
       expect(confirmed.body).toContain("已加入待办");
       expect(confirmed.body).toContain("看了 3 个网页");
     });
   });
 
-  it("AC-13: 做不到与 Fabrikam 追踪", async () => {
+  it("AC-13: 做不到与 DevDay 追踪", async () => {
     await withDemoSite(async ({ client }) => {
       await postChatLine(client, GOAL_DEMO_LINE);
       await confirmPendingCard(client);
       const refuse = await postChatLine(client, "帮我给 HR 发封邮件");
       expect(refuse.body).toContain("做不到");
       expect(refuse.body).not.toContain("/confirm");
-      const watch = await postChatLine(client, "Fabrikam 开发者大会定了日期就告诉我");
+      const watch = await postChatLine(client, "OpenAI 下一届 DevDay 定了日期就告诉我");
       expect(watch.body).toContain("开始追踪");
       await confirmPendingCard(client);
       const watches = await client.get("/watches");
-      expect(watches.body).toContain("Fabrikam 开发者大会日期");
+      expect(watches.body).toContain("OpenAI 下一届 DevDay 日期");
     });
   });
 
@@ -228,9 +228,9 @@ describe("P-33 演示站", () => {
       await withDemoSite(async ({ client }) => {
         await postChatLine(client, GOAL_DEMO_LINE);
         await confirmPendingCard(client);
-        await postChatLine(client, "12月28日上午 10 点去 Northwind 面试");
+        await postChatLine(client, "12月28日上午 10 点去 OpenAI 面试");
         await confirmPendingCard(client);
-        await postChatLine(client, "Fabrikam 开发者大会定了日期就告诉我");
+        await postChatLine(client, "OpenAI 下一届 DevDay 定了日期就告诉我");
         await confirmPendingCard(client);
 
         for (let day = 0; day < 4; day += 1) {
@@ -240,7 +240,7 @@ describe("P-33 演示站", () => {
         const csrf = csrfFrom(home.body);
         await client.postForm("/briefings/generate", { csrf, nonce: freshNonce() });
         let board = await client.get("/");
-        expect(board.body).toContain("Northwind 发布 Agent Studio 2.0");
+        expect(board.body).toContain("OpenAI：研究员常说不清 Codex 做了什么决定");
 
         let found = false;
         for (let step = 0; step < 6; step += 1) {
@@ -262,7 +262,7 @@ describe("P-33 演示站", () => {
   it("AC-15: demoSteps 按开始日生成 8 条演示步骤", () => {
     const steps = demoSteps("2026-12-21");
     expect(steps).toHaveLength(8);
-    expect(steps[1]).toContain("12月28日上午 10 点去 Northwind 面试");
+    expect(steps[1]).toContain("12月28日上午 10 点去 OpenAI 面试");
     expect(steps[7]).toContain("二面1月4日上午 10 点");
   });
 });

@@ -97,20 +97,19 @@ describe("P-37 真实版：数据库、额度、早报", () => {
 
   it("AC-17: 早报全站每天只生成一次，同时要也只生成一次，并放进每位访客的看板", async () => {
     const db = memoryDb();
-    const demo = createDemoModel({ start: "2026-12-22" });
+    const demo = createDemoModel({ today: () => "2026-12-22" });
     const complete = vi.fn(demo.complete.bind(demo));
-    const today = (): string => "2026-12-22";
     const reports = createSharedReports({
       db,
       model: { complete },
-      search: createDemoSearch(today),
+      search: createDemoSearch(),
       secrets: [],
       deps: {
         env: MODEL_ENV,
         stdout: () => {},
         stderr: () => {},
         writeTrace: () => {},
-        fetchImpl: createDemoFetch(today, today()),
+        fetchImpl: createDemoFetch(),
         resolveHost: resolveDemoHost,
         signal: new AbortController().signal,
         now: () => NOW,
@@ -129,7 +128,7 @@ describe("P-37 真实版：数据库、额度、早报", () => {
       const clients: CloudClient[] = [visitor(), visitor()];
       for (const client of clients) {
         await client.join();
-        expect((await client.get("/")).body).toContain("Northwind 发布 Agent Studio 2.0");
+        expect((await client.get("/")).body).toContain("OpenAI：研究员常说不清 Codex 做了什么决定");
         expect((await client.get("/news")).body.match(/href="\/news\/b_2026-12-22_/g)).toHaveLength(1);
       }
     }, { db, reports });

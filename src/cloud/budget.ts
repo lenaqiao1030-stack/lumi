@@ -1,0 +1,88 @@
+import type { ModelClient } from "../agent/index.js";
+import { localDate } from "../pa/clock.js";
+import type { SearchProvider } from "../tools/index.js";
+import type { CloudDb } from "./db.js";
+
+/** 全站每天的模型用量上限。到了上限就不再调用模型，第二天自动恢复。 */
+
+/** 搜索接口不返回用量，按一次固定数目估 */
+export const SEARCH_TOKENS = 5_000;
+
+export class BudgetError extends Error {
+  constructor() {
+    super("今天的体验额度用完了");
+    this.name = "BudgetError";
+  }
+}
+
+export interface Budget {
+  open(): Promise<boolean>;
+  wrapModel(model: ModelClient): ModelClient;
+  wrapSearch(search: SearchProvider): SearchProvider;
+}
+
+export function createBudget(options: { db: Pick<CloudDb, "addUsage">; dailyTokens: number; now: () => Date }): Budget {
+  let day = "";
+  let spent = 0;
+  let unsaved = 0;
+
+  function roll(): void {
+    const today = localDate(options.now());
+    if (today === day) return;
+    day = today;
+    spent = 0;
+    unsaved = 0;
+  }
+
+  /** 把没存上的用量补存，并换回全站当天的总数。存不上时按本机已知的数算，不放行超额。 */
+  async function sync(): Promise<void> {
+    roll();
+    const current = day;
+    const sending = unsaved;
+    unsaved = 0;
+    try {
+      const total = await options.db.addUsage(current, sending);
+      if (current === day) spent = Math.max(spent, total + unsaved);
+    } catch {
+      if (current === day) unsaved += sending;
+    }
+  }
+
+  function charge(tokens: number): void {
+    roll();
+    spent += tokens;
+    unsaved += tokens;
+    void sync();
+  }
+
+  function check(): void {
+    roll();
+    if (spent >= options.dailyTokens) throw new BudgetError();
+  }
+
+  return {
+    async open() {
+      await sync();
+      return spent < options.dailyTokens;
+    },
+    wrapModel(model) {
+      return {
+        async complete(request) {
+          check();
+          const response = await model.complete(request);
+          charge(response.usage.inputTokens + response.usage.outputTokens);
+          return response;
+        },
+      };
+    },
+    wrapSearch(search) {
+      return {
+        async search(query, opts) {
+          check();
+          charge(SEARCH_TOKENS);
+          return search.search(query, opts);
+        },
+      };
+    },
+  };
+}

@@ -1,0 +1,559 @@
+diff --git a/public/demo-guide.js b/public/demo-guide.js
+new file mode 100644
+index 0000000..078c31d
+--- /dev/null
++++ b/public/demo-guide.js
+@@ -0,0 +1,408 @@
++// 演示站的自动演示：在真实页面上自己打字、点按钮。只在演示站加载，产品页面不带它。
++(() => {
++  "use strict";
++  const doc = document;
++  const bar = doc.querySelector(".lumi-demo-bar");
++  if (window.top !== window) {
++    if (bar) bar.remove();
++    return;
++  }
++  const self = doc.currentScript;
++  const start = (self && self.dataset.start) || "";
++  const RM = matchMedia("(prefers-reduced-motion: reduce)").matches;
++  const KEY = "lumi-guide";
++  const FRESH = { mode: "", i: 0, playing: false, speed: 1, small: false, back: -1 };
++  let st = { ...FRESH };
++  try {
++    st = { ...FRESH, ...JSON.parse(sessionStorage.getItem(KEY) || "{}") };
++  } catch {
++    /* 存不了就只在这一页有效 */
++  }
++  if (self && self.dataset.restarted === "1") st = { ...FRESH, speed: st.speed };
++  const save = () => {
++    try {
++      sessionStorage.setItem(KEY, JSON.stringify(st));
++    } catch {
++      /* 同上 */
++    }
++  };
++
++  const day = (n) => {
++    const [y, m, d] = start.split("-").map(Number);
++    const at = new Date(Date.UTC(y, m - 1, d + n));
++    return `${at.getUTCMonth() + 1}月${at.getUTCDate()}日`;
++  };
++  const SEND = 'form[action="/chat"] button';
++  const CONFIRM = 'form[action^="/cards/"][action$="/confirm"] button';
++  const DATE = ".lumi-ask a, .suggestion a[href*='dialog=date']";
++  const STEPS = [
++    ["说出目标", "你只说想做成什么。Lumi 整理成一张卡，你确认了才生效。", [
++      { go: "/chat" },
++      { type: "在找工作，想这个月拿到 AI 产品经理的 offer。偏企业代理和模型平台，上海、杭州或远程都可以" },
++      { click: SEND }, { click: CONFIRM, last: true }, { look: "article:last-of-type", ms: 2200 },
++    ]],
++    ["记下面试，它马上去查", "加入待办后，Lumi 自己去翻官网和新闻，每一步都看得见。", [
++      { go: "/chat" }, { type: `${day(7)}上午 10 点去 Northwind 面试` },
++      { click: SEND }, { click: CONFIRM, last: true }, { look: ".steps, article:last-of-type", ms: 4200 },
++    ]],
++    ["做不到的事直说", "发邮件不在它的权限里。它不会假装发了，会给一个能做的替代。", [
++      { go: "/chat" }, { type: "帮我给 HR 发封邮件" }, { click: SEND }, { look: "article:last-of-type", ms: 3200 },
++    ]],
++    ["交代一件要盯的事", "没有日期的事也能盯，有变化才告诉你。", [
++      { go: "/chat" }, { type: "Fabrikam 开发者大会定了日期就告诉我" },
++      { click: SEND }, { click: CONFIRM, last: true }, { look: "article:last-of-type", ms: 2600 },
++    ]],
++    ["四天后，早报里有一条和你有关", "从新闻直接问「对我有用吗」，有用的一句话写进面试速览。", [
++      { forward: "days" }, { go: "/" }, { click: ".news a[href*='news=']", text: "Northwind" }, { look: ".drawer", ms: 3600 },
++      { ask: true }, { type: "这条对我的面试有用吗" }, { click: SEND }, { click: CONFIRM, last: true }, { look: "article:last-of-type", ms: 2400 },
++    ]],
++    ["只有要你定的事才打扰你", "面试改期：冒一个泡泡，写清改到什么时候。速览写好了：安静地挂在待办下面。", [
++      { forward: "change" }, { go: "/" }, { look: ".lumi-bl, .suggestion", ms: 5200 },
++    ]],
++    ["改日期要你点头，资料已经备好", "Lumi 只预填新时间，改不改由你定。速览里每一条都带来源。", [
++      // 手机上泡泡旁没有按钮，要先点开泡泡
++      { click: ".lumi-bl", unless: DATE, stay: true }, { click: DATE }, { click: '[role="dialog"] form[action$="/date"] button' },
++      { click: '.todo-row a[href^="/todos/"]', text: "Northwind" }, { look: "main section", ms: 5200 },
++    ]],
++    ["面试结束，接上下一步", "打勾后它只问一句。你说二面时间，它记进目标，也排好下一件待办。", [
++      { forward: "reminder" }, { go: "/" }, { look: ".reminder", ms: 2600 },
++      { click: '.todo-row form[action$="/done"] button', row: "Northwind" },
++      { type: `一面过了，二面${day(14)}上午 10 点` }, { click: SEND }, { click: CONFIRM, last: true },
++      { look: "article:last-of-type", ms: 2600 }, { go: "/" }, { look: ".goals", ms: 2600 },
++    ]],
++  ];
++  const ACTIONS = STEPS.flatMap(([, , list], s) => list.map((a) => ({ ...a, s })));
++
++  /* ---------- 面板 ---------- */
++  const style = doc.createElement("style");
++  style.textContent = `
++.lumi-demo-bar{display:none!important}
++.lg{position:fixed;z-index:30;left:50%;bottom:14px;transform:translateX(-50%);width:min(620px,calc(100vw - 20px));box-sizing:border-box;padding:14px 16px 12px;border-radius:20px;background:rgba(20,26,46,.94);color:#fff;font:14px/1.55 system-ui,-apple-system,"PingFang SC",sans-serif;box-shadow:0 18px 50px rgba(20,26,46,.35)}
++.lg h3{margin:0;font:600 16px/1.4 inherit;font-size:16px;color:#fff}
++.lg p{margin:3px 0 0;color:#cdd3ea}
++.lg .n{color:#a9b1d6;font-size:12px}
++.lg .r{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-top:10px}
++.lg button{font:inherit;font-size:13px;min-height:36px;padding:0 14px;border-radius:99px;border:1px solid rgba(255,255,255,.28);background:transparent;color:#fff;cursor:pointer}
++.lg button.m{background:#fff;color:#141a2e;border-color:#fff;font-weight:600}
++.lg button:focus-visible,.lg input:focus-visible{outline:2px solid #a99bff;outline-offset:2px}
++.lg label{display:inline-flex;align-items:center;gap:6px;font-size:13px;color:#cdd3ea}
++.lg input{width:96px;accent-color:#a99bff}
++.lg .x{position:absolute;right:12px;top:16px}
++.lg h3{padding-right:72px}
++.lg .b{height:3px;border-radius:3px;background:rgba(255,255,255,.16);margin-bottom:10px;overflow:hidden}
++.lg .b i{display:block;height:100%;background:linear-gradient(90deg,#8f9bff,#ff9ccb)}
++.lg.s{width:auto;padding:8px 10px}
++.lg-c{position:fixed;z-index:31;left:0;top:0;width:22px;height:22px;pointer-events:none;transition:transform .5s cubic-bezier(.3,.7,.2,1);filter:drop-shadow(0 2px 5px rgba(20,26,46,.45))}
++.lg-t{outline:3px solid #7a5cff!important;outline-offset:4px;border-radius:12px}
++.lg-f{position:fixed;inset:0;z-index:29;display:grid;place-content:center;text-align:center;background:rgba(238,240,250,.86);color:#141a2e;font:16px/1.6 system-ui,-apple-system,"PingFang SC",sans-serif}
++.lg-f b{display:block;font-size:clamp(40px,9vw,72px);font-weight:300;line-height:1.2}
++html{scroll-padding:84px 0 calc(var(--lg-h,170px) + 28px)}
++body{padding-bottom:calc(var(--lg-h,170px) + 28px)}
++main>form:has(textarea){bottom:calc(var(--lg-h,170px) + 22px)!important}
++.lumi-intro~.lg{display:none}
++@media (max-width:640px){.lg{padding:10px 12px}.lg p{font-size:13px}.lg .r{gap:6px}.lg .n{display:none}.lg input{width:74px}.lg button{padding:0 10px}}`;
++  doc.head.append(style);
++  const box = doc.createElement("div");
++  box.className = "lg";
++  box.setAttribute("role", "region");
++  box.setAttribute("aria-label", "自动演示");
++  doc.body.append(box);
++  const cursor = doc.createElement("div");
++  cursor.className = "lg-c";
++  cursor.hidden = true;
++  cursor.innerHTML = '<svg viewBox="0 0 22 22" width="22" height="22"><path d="M3 2l15 8-6.5 1.8L8 18z" fill="#141a2e" stroke="#fff" stroke-width="1.6" stroke-linejoin="round"/></svg>';
++  doc.body.append(cursor);
++
++  // 页面底部给面板让位，输入框和按钮不会被挡住
++  new ResizeObserver(() => doc.documentElement.style.setProperty("--lg-h", `${box.offsetHeight}px`)).observe(box);
++
++  let run = 0;
++  let note = "";
++  function button(label, fn, main) {
++    const el = doc.createElement("button");
++    el.type = "button";
++    el.textContent = label;
++    if (main) el.className = "m";
++    el.addEventListener("click", fn);
++    return el;
++  }
++  function el(tag, text, cls) {
++    const node = doc.createElement(tag);
++    if (cls) node.className = cls;
++    node.textContent = text;
++    return node;
++  }
++  function draw() {
++    box.replaceChildren();
++    box.classList.toggle("s", st.small);
++    if (st.small) {
++      box.append(button("展开演示", () => set({ small: false }), true));
++      return;
++    }
++    const row = el("div", "", "r");
++    const small = button("收起", () => set({ small: true, playing: st.mode === "manual" && st.playing }));
++    small.classList.add("x");
++    if (st.mode === "") {
++      box.append(
++        el("h3", "Lumi 演示版"),
++        el("p", "8 步看完 Lumi 怎么陪你准备一场面试。数据是虚构的，回答是预设的。"),
++      );
++      row.append(button("自动播放", () => begin("auto"), true), button("我来点，帮我填好字", () => begin("manual")), small);
++      box.append(row);
++      return;
++    }
++    const done = st.i >= ACTIONS.length;
++    const s = done ? STEPS.length - 1 : ACTIONS[st.i].s;
++    const progress = el("div", "", "b");
++    const fill = doc.createElement("i");
++    fill.style.width = `${Math.round((st.i / ACTIONS.length) * 100)}%`;
++    progress.append(fill);
++    box.append(progress);
++    if (done) {
++      box.append(el("h3", "演示完了，接下来随便点"), el("p", "页面和按钮都能用，也可以从头再看一遍。"));
++      row.append(button("再看一遍", () => begin(st.mode), true), small);
++      box.append(row);
++      return;
++    }
++    box.append(el("span", `${s + 1} / ${STEPS.length}`, "n"), el("h3", STEPS[s][0]), el("p", note || STEPS[s][1]));
++    if (st.mode === "auto") {
++      row.append(button(st.playing ? "暂停" : "继续", () => set({ playing: !st.playing }), true));
++      const label = el("label", "速度");
++      const range = doc.createElement("input");
++      range.type = "range";
++      range.min = "0.5";
++      range.max = "3";
++      range.step = "0.25";
++      range.value = String(st.speed);
++      const value = el("span", `${st.speed}×`);
++      range.addEventListener("input", () => {
++        st.speed = Number(range.value);
++        value.textContent = `${st.speed}×`;
++        save();
++      });
++      label.append(range, value);
++      row.append(label, button("我来点", () => set({ mode: "manual", playing: true })));
++    } else {
++      row.append(button("替我点这一步", () => {
++        helped = true;
++        go();
++      }, true), button("自动播放", () => set({ mode: "auto", playing: true })));
++    }
++    row.append(button("重来", () => begin(st.mode)), small);
++    box.append(row);
++  }
++  let helped = false;
++  function set(patch) {
++    Object.assign(st, patch);
++    note = "";
++    save();
++    go();
++  }
++  async function begin(mode) {
++    st = { ...FRESH, mode, playing: true, speed: st.speed };
++    save();
++    try {
++      // 开屏动画挡在演示前面，今天先记为看过
++      const now = new Date();
++      localStorage.setItem("lumi:intro", JSON.stringify(`${now.getFullYear()}-${now.getMonth() + 1}-${now.getDate()}`));
++    } catch {
++      /* 不影响演示 */
++    }
++    await fetch("/demo-restart", { method: "POST", redirect: "manual" });
++    location.href = "/chat";
++  }
++
++  /* ---------- 播放 ---------- */
++  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
++  const alive = (my) => my === run && st.playing;
++  async function hold(ms, my) {
++    let left = ms;
++    while (left > 0 && alive(my)) {
++      await sleep(50);
++      left -= 50 * (st.mode === "auto" ? st.speed : 1.6);
++    }
++    return alive(my);
++  }
++  const shown = (node) => node.getClientRects().length > 0 && getComputedStyle(node).visibility !== "hidden";
++  function find(a) {
++    let list = Array.from(doc.querySelectorAll(a.click || a.look || 'form[action="/chat"] [name="text"]')).filter((n) => shown(n) && !box.contains(n));
++    if (a.text) list = list.filter((n) => (n.textContent || "").includes(a.text));
++    if (a.row) list = list.filter((n) => (n.closest("li")?.textContent || "").includes(a.row));
++    return (a.last ? list[list.length - 1] : list[0]) || null;
++  }
++  async function waitFor(a, my) {
++    for (let t = 0; t < 120 && my === run; t++) {
++      const node = find(a) || (a.unless ? find({ click: a.unless }) : null);
++      if (node) return node;
++      await sleep(100);
++    }
++    return null;
++  }
++  async function point(node, my) {
++    node.scrollIntoView({ block: "center", behavior: RM ? "auto" : "smooth" });
++    await hold(RM ? 80 : 420, my);
++    const r = node.getBoundingClientRect();
++    cursor.hidden = false;
++    cursor.style.transitionDuration = RM ? "0s" : `${0.5 / st.speed}s`;
++    cursor.style.transform = `translate(${r.left + Math.min(r.width / 2, 180)}px,${r.top + r.height / 2}px)`;
++    return hold(620, my);
++  }
++  function next(my) {
++    if (my !== run) return false;
++    st.i += 1;
++    note = "";
++    save();
++    draw();
++    return true;
++  }
++  const parse = (html) => new DOMParser().parseFromString(html, "text/html");
++  async function page(path) {
++    return parse(await (await fetch(path)).text());
++  }
++  async function press(form) {
++    const body = new URLSearchParams(new FormData(form));
++    await fetch(form.getAttribute("action"), { method: "POST", body, redirect: "manual" });
++  }
++  // 用演示时钟快进，走的是产品自己的到点逻辑，只是不来回换页
++  async function forward(kind, my) {
++    const veil = el("div", "", "lg-f");
++    const date = el("b", "");
++    veil.append(el("span", kind === "days" ? "四天过去，Lumi 每天照常去查" : "时间快进，Lumi 照常在盯"), date);
++    doc.body.append(veil);
++    try {
++      for (let n = 0; n < 80 && my === run; n++) {
++        const demo = await page("/demo");
++        date.textContent = /\d{1,2}月\d{1,2}日/.exec(demo.querySelector("main")?.textContent || "")?.[0] || "";
++        const board = await page("/");
++        if (kind === "change" && board.querySelector("[data-moved]")) return true;
++        if (kind === "reminder" && board.querySelector(".reminder")) return true;
++        if (kind === "days" && n >= 4) {
++          const news = Array.from(board.querySelectorAll(".news a[href*='news=']"));
++          if (news.some((a) => (a.textContent || "").includes("Northwind"))) return true;
++          const make = demo.querySelector('form[action="/briefings/generate"]');
++          if (make) await press(make);
++          await sleep(300);
++          continue;
++        }
++        const want = kind === "days" ? "plus_day" : "next_due";
++        const form = Array.from(demo.querySelectorAll('form[action="/clock"]')).find((f) => new FormData(f).get("action") === want);
++        if (!form) return false;
++        await press(form);
++        await sleep(RM ? 0 : 260 / st.speed);
++      }
++      return false;
++    } finally {
++      veil.remove();
++    }
++  }
++  function stuck(my) {
++    if (my !== run) return;
++    st.playing = false;
++    note = "这一步没等到结果。点「继续」再试一次，或点「重来」。";
++    save();
++    draw();
++  }
++  let marked = null;
++  function unmark() {
++    if (marked) marked.classList.remove("lg-t");
++    marked = null;
++  }
++  async function go() {
++    const my = ++run;
++    unmark();
++    draw();
++    while (alive(my) && st.i < ACTIONS.length) {
++      const a = ACTIONS[st.i];
++      const byHand = st.mode === "manual" && !helped;
++      if (a.go) {
++        if (location.pathname + location.search === a.go) {
++          next(my);
++          continue;
++        }
++        if (!(await hold(300, my))) return;
++        location.href = a.go;
++        return;
++      }
++      if (a.forward) {
++        const ok = await forward(a.forward, my);
++        if (my !== run) return;
++        if (!ok) return stuck(my);
++        next(my);
++        continue;
++      }
++      if (a.ask) {
++        const link = doc.querySelector("a.bubble");
++        if (!link) return stuck(my);
++        const orb = doc.querySelector(".lumi-hit") || link;
++        if (!(await point(orb, my))) return;
++        next(my);
++        location.href = link.getAttribute("href");
++        return;
++      }
++      const node = await waitFor(a, my);
++      if (my === run && a.unless && find({ click: a.unless })) {
++        next(my);
++        continue;
++      }
++      if (my !== run) return;
++      if (!node) {
++        // 中途去了别的页面：先回到这一步所在的页面再试一次
++        const home = ACTIONS.slice(0, st.i).findLast((item) => item.go);
++        if (home && st.back !== st.i && location.pathname !== home.go) {
++          st.back = st.i;
++          save();
++          location.href = home.go;
++          return;
++        }
++        return stuck(my);
++      }
++      // 填好字以后刷新过页面，字没了就重新填
++      if (a.click === SEND && node.form && !new FormData(node.form).get("text")) {
++        st.i -= 1;
++        save();
++        continue;
++      }
++      if (a.look) {
++        node.scrollIntoView({ block: "center", behavior: RM ? "auto" : "smooth" });
++        if (!(await hold(a.ms, my))) return;
++        next(my);
++        continue;
++      }
++      if (a.type) {
++        if (byHand || RM) {
++          node.value = a.type;
++          node.scrollIntoView({ block: "center" });
++        } else {
++          if (!(await point(node, my))) return;
++          for (let k = 1; k <= a.type.length; k++) {
++            if (my !== run) return;
++            node.value = a.type.slice(0, k);
++            if (!(await hold(45, my))) return;
++          }
++        }
++        next(my);
++        continue;
++      }
++      // 点击：手动时把按钮圈出来等人点；自动时替他点
++      if (byHand) {
++        node.scrollIntoView({ block: "center", behavior: RM ? "auto" : "smooth" });
++        marked = node;
++        node.classList.add("lg-t");
++        node.addEventListener("click", () => {
++          if (my !== run) return;
++          next(my);
++          if (a.stay) setTimeout(go, 700);
++        }, { once: true, capture: true });
++        return;
++      }
++      if (!(await point(node, my))) return;
++      helped = false;
++      next(my);
++      node.click();
++      if (!a.stay) return;
++      if (!(await hold(900, my))) return;
++    }
++    if (my === run) draw();
++  }
++  go();
++})();
+diff --git a/public/lumi.js b/public/lumi.js
+index eebe923..1a9a62d 100644
+--- a/public/lumi.js
++++ b/public/lumi.js
+@@ -194,7 +194,9 @@
+         if (node.matches(".news")) right.append(node);
+         else if (node.matches("h1, .board-status, .reminders, .goals, .todos, section, article") && !node.matches('[role="dialog"], .drawer, .backdrop')) left.append(node);
+       }
+-      main.prepend(cols);
++      const ask = main.querySelector(":scope > .ask");
++      if (ask) ask.after(cols);
++      else main.prepend(cols);
+       cols.append(left, right);
+       main.classList.add("has-cols");
+     }
+diff --git a/src/demo/bar.ts b/src/demo/bar.ts
+index 595f5aa..28c4958 100644
+--- a/src/demo/bar.ts
++++ b/src/demo/bar.ts
+@@ -56,5 +56,7 @@ export function renderDemoBar(input: { start: string; restarted: boolean }): str
+     '<form method="post" action="/demo-restart"><button type="submit">重新开始</button></form>',
+     `<details class="lumi-demo-steps"><summary>演示步骤</summary><ol>${steps}</ol></details>`,
+     "</div>",
++    // 有脚本时，说明条换成自动演示面板；没有脚本时说明条照旧
++    `<script src="/demo-guide.js" data-start="${escapeHtml(input.start)}" data-restarted="${input.restarted ? "1" : "0"}" defer></script>`,
+   ].join("");
+ }
+diff --git a/src/demo/http.ts b/src/demo/http.ts
+index 33b8754..818b895 100644
+--- a/src/demo/http.ts
++++ b/src/demo/http.ts
+@@ -2,7 +2,7 @@ import { randomBytes } from "node:crypto";
+ import type { IncomingMessage, ServerResponse } from "node:http";
+ import type { AppRequest, AppResponse } from "../server/handler.js";
+ import { renderDemoBar } from "./bar.js";
+-import { createDemoSession, DEMO_PORT, type DemoSession } from "./session.js";
++import { createDemoSession, DEMO_PORT, readDemoAsset, type DemoSession } from "./session.js";
+ 
+ /**
+  * 演示站的 HTTP 入口(Vercel 函数和本机 `pnpm demo` 共用)。
+@@ -135,6 +135,14 @@ export function createDemoHttpHandler(options: DemoHttpOptions = {}): DemoHttpHa
+       return;
+     }
+ 
++    // 自动演示的脚本：只有演示站有这个地址，产品页面不引用它
++    if (path === "/demo-guide.js") {
++      const script = method === "GET" ? readDemoAsset("demo-guide.js") : null;
++      if (script === null) send(res, 404, { "content-type": "text/plain; charset=utf-8" }, "");
++      else send(res, 200, { "content-type": "text/javascript; charset=utf-8", "cache-control": "no-cache", "x-content-type-options": "nosniff" }, script);
++      return;
++    }
++
+     if (path === "/demo-restart") {
+       if (method !== "POST") {
+         send(res, 405, { allow: "POST" }, "");
+diff --git a/tests/demo/demo-guide.test.ts b/tests/demo/demo-guide.test.ts
+new file mode 100644
+index 0000000..638da06
+--- /dev/null
++++ b/tests/demo/demo-guide.test.ts
+@@ -0,0 +1,56 @@
++import { readFileSync } from "node:fs";
++import { join } from "node:path";
++import { describe, expect, it } from "vitest";
++import { renderDemoBar } from "../../src/demo/bar.js";
++import { withDemoSite } from "../helpers/demo-site-client.js";
++import { createHarness, getRequest } from "../server/helpers/harness.js";
++
++function read(path: string): string {
++  return readFileSync(join(process.cwd(), path), "utf8");
++}
++
++describe("P-35 自动演示", () => {
++  it("AC-1: 演示站返回自动演示脚本,只接受 GET", async () => {
++    await withDemoSite(async ({ client }) => {
++      const script = await client.get("/demo-guide.js");
++      expect(script.status).toBe(200);
++      expect(script.headers.get("content-type")).toBe("text/javascript; charset=utf-8");
++      expect(script.body).toBe(read("public/demo-guide.js"));
++      expect((await client.postForm("/demo-guide.js", {})).status).toBe(404);
++    });
++  });
++
++  it("AC-2: 演示站每页带脚本和开始日期,说明条仍在", async () => {
++    await withDemoSite(async ({ client }) => {
++      for (const path of ["/", "/chat", "/demo"]) {
++        const page = await client.get(path);
++        expect(page.body).toMatch(/<script src="\/demo-guide\.js" data-start="\d{4}-\d{2}-\d{2}" data-restarted="0" defer><\/script>/);
++        expect(page.body).toContain('<div class="lumi-demo-bar"');
++      }
++    });
++    expect(renderDemoBar({ start: "2026-12-22", restarted: true })).toContain('data-restarted="1"');
++  });
++
++  it("AC-3: 产品自己的页面不带自动演示", async () => {
++    const harness = createHarness();
++    for (const path of ["/", "/chat"]) {
++      const page = await harness.handler(getRequest(path, {}, harness.port));
++      expect(page.body).not.toContain("demo-guide");
++    }
++    expect(read("public/lumi.js")).not.toContain("demo-guide");
++  });
++
++  it("AC-4: 有自动播放、我来点和 0.5 到 3 倍的速度,共 8 步", () => {
++    const js = read("public/demo-guide.js");
++    expect(js).toContain('button("自动播放", () => begin("auto"), true)');
++    expect(js).toContain('button("我来点，帮我填好字", () => begin("manual"))');
++    expect(js).toContain('range.min = "0.5"');
++    expect(js).toContain('range.max = "3"');
++    const steps = js.slice(js.indexOf("const STEPS = ["), js.indexOf("const ACTIONS"));
++    expect(steps.match(/^ {4}\["/gm)).toHaveLength(8);
++  });
++
++  it("AC-5: 「怎么样了？」留在看板顶部", () => {
++    expect(read("public/lumi.js")).toContain('const ask = main.querySelector(":scope > .ask");\n      if (ask) ask.after(cols);');
++  });
++});
+diff --git a/tests/demo/demo-site.test.ts b/tests/demo/demo-site.test.ts
+index bf4f63a..deda5c1 100644
+--- a/tests/demo/demo-site.test.ts
++++ b/tests/demo/demo-site.test.ts
+@@ -19,8 +19,8 @@ const FILE_SHA256: Record<string, string> = {
+   "src/demo/web.ts": "1b5c717fca55f4b302749087c84d683519d8c96b7f5ba148bf572c1ea66a4bf2",
+   "src/demo/model.ts": "8c98eac4184635afbf1e8997a9601b20104bcd1dc6f068979b8a3ce310c727ac",
+   "src/demo/session.ts": "36edbc6d1e081113f1ea9c62d0c88c688496125bd6d241054bec6f8b53496c0f",
+-  "src/demo/http.ts": "8ba123dc24e66ef84d63d5cc2f58189164bac743baf530ca47f3cbdba8ca8850",
+-  "src/demo/bar.ts": "341747d1921016ba96f49f3755fb1f2d3a0c8265b8d72335d027d0ace6194bba",
++  "src/demo/http.ts": "1f719216e406bd6ad5e8875eedcab36306b21f5f2f041eb219d2613c72e7b7c1",
++  "src/demo/bar.ts": "fd11a0d6e296bde6fdd609fc6d44bbf407729682757bcd686ffdcab3f426299d",
+   "src/demo/local.ts": "28bf6fe6195c28591a31b1479440eb3d327605db394e81b39793d108ec0a0a3c",
+   "api/index.js": "f0646ea1f4ac077433d931e39bdb91e638e5a9e2cff053e1f014751243dfddf3",
+   "vercel.json": "614b937d37454fd59272ce203bae5a57b081fbca6a6c28bfc3c5c0260b6d1ab9",
+diff --git a/tests/server/visual-v6.test.ts b/tests/server/visual-v6.test.ts
+index ac2c9b7..8e63cfb 100644
+--- a/tests/server/visual-v6.test.ts
++++ b/tests/server/visual-v6.test.ts
+@@ -38,7 +38,7 @@ const SKY = '<div class="sky" aria-hidden="true"><i></i><i></i><i></i><i></i><i>
+ 
+ const ASSET_HASHES: Record<string, string> = {
+   "src/server/theme.ts": "03364b3c00430e635c483d13a2b96fe5df31e9edbd1f22b85c5e08898a7bc4f7",
+-  "public/lumi.js": "4d7131c99ebc1da82ae30a5b41b1001ff5d95fa0f2e652c0dcb919c5ab440d6a",
++  "public/lumi.js": "7c4a10b6c8a3152a454eb63d629518087f366cd154a8d256a00e2dda5d18024e",
+   "tests/helpers/page-script.ts": "9c23dca618506be7c405cb7e967af5065ba2fb535a4cec0003ad04effc081b5f",
+   "public/sfx/add.mp3": "9d696e6f4d7e3418fe804e70a68e70f59f8ff6e4a56d384a34b3b6cb22d5deb7",
+   "public/sfx/ask.mp3": "b4ce4a95af861bac19c4ff3f5f4b67aa987f35ddecb7c822dfc8656dafd1b91b",

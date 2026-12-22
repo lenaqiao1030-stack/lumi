@@ -135,6 +135,12 @@ export function createDemoHttpHandler(options: DemoHttpOptions = {}): DemoHttpHa
       return;
     }
 
+    // 浏览器会和页面同时来要图标；不能为它新开一份数据，否则会换掉访客的 cookie
+    if (path === "/favicon.ico") {
+      send(res, 404, { "cache-control": "public, max-age=86400" }, "");
+      return;
+    }
+
     // 自动演示的脚本：只有演示站有这个地址，产品页面不引用它
     if (path === "/demo-guide.js") {
       const script = method === "GET" ? readDemoAsset("demo-guide.js") : null;

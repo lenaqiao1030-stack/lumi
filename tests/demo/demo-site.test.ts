@@ -19,11 +19,11 @@ const FILE_SHA256: Record<string, string> = {
   "src/demo/web.ts": "1b5c717fca55f4b302749087c84d683519d8c96b7f5ba148bf572c1ea66a4bf2",
   "src/demo/model.ts": "8c98eac4184635afbf1e8997a9601b20104bcd1dc6f068979b8a3ce310c727ac",
   "src/demo/session.ts": "36edbc6d1e081113f1ea9c62d0c88c688496125bd6d241054bec6f8b53496c0f",
-  "src/demo/http.ts": "1f719216e406bd6ad5e8875eedcab36306b21f5f2f041eb219d2613c72e7b7c1",
+  "src/demo/http.ts": "3fba266558a51be9366c508823b712e0a42b31e6049f05773b73b79513e4ebbe",
   "src/demo/bar.ts": "fd11a0d6e296bde6fdd609fc6d44bbf407729682757bcd686ffdcab3f426299d",
   "src/demo/local.ts": "28bf6fe6195c28591a31b1479440eb3d327605db394e81b39793d108ec0a0a3c",
   "api/index.js": "f0646ea1f4ac077433d931e39bdb91e638e5a9e2cff053e1f014751243dfddf3",
-  "vercel.json": "614b937d37454fd59272ce203bae5a57b081fbca6a6c28bfc3c5c0260b6d1ab9",
+  "vercel.json": "a7cf6ad9b4afe3eaa6045191edad3803c6d22eab02c5814c4c77d3ab08e4c30a",
 };
 
 const EXPECTED_DEMO_SCRIPT = "tsc -p tsconfig.build.json && node dist/demo/local.js";

@@ -53,6 +53,8 @@ const visitorRow = z.object({
 });
 const inviteRow = z.object({ disabled: z.boolean(), expires_at: z.string().nullable() });
 const fileRow = z.object({ path: z.string(), content: z.string() });
+/** 只写不读的请求 */
+const NOTHING = z.unknown();
 const reportRow = z.object({ day: z.string(), content: z.string() });
 
 function live(row: { disabled: boolean; expires_at: string | null }, now: Date): boolean {
@@ -67,7 +69,14 @@ export function createSupabaseDb(options: {
 }): CloudDb {
   const base = `${options.url.replace(/\/+$/, "")}/rest/v1`;
 
-  async function call(action: string, method: string, path: string, body?: unknown, prefer?: string): Promise<unknown> {
+  async function call<T>(
+    action: string,
+    schema: z.ZodType<T>,
+    method: string,
+    path: string,
+    body?: unknown,
+    prefer?: string,
+  ): Promise<T> {
     const headers: Record<string, string> = { apikey: options.secretKey, "content-type": "application/json" };
     // 旧式密钥是 JWT，还要放进 authorization；新式 sb_secret_ 密钥只认 apikey
     if (!options.secretKey.startsWith("sb_")) headers.authorization = `Bearer ${options.secretKey}`;
@@ -87,64 +96,68 @@ export function createSupabaseDb(options: {
       await response.body?.cancel();
       throw new CloudDbError(action, response.status);
     }
-    const text = await response.text();
-    return text.length === 0 ? null : (JSON.parse(text) as unknown);
+    // 解析和校验失败的原始错误可能带着返回正文，一律换成固定文字
+    try {
+      const text = await response.text();
+      return schema.parse(text.length === 0 ? null : (JSON.parse(text) as unknown));
+    } catch {
+      throw new CloudDbError(action, response.status);
+    }
   }
 
   const eq = (value: string): string => `eq.${encodeURIComponent(value)}`;
 
   return {
     async inviteOpen(code) {
-      const rows = z.array(inviteRow).parse(await call("查邀请码", "GET", `invites?select=disabled,expires_at&code=${eq(code)}`));
+      const rows = await call("查邀请码", z.array(inviteRow), "GET", `invites?select=disabled,expires_at&code=${eq(code)}`);
       const row = rows[0];
       return row !== undefined && live(row, options.now());
     },
     async joinInvite(code, tokenHash) {
-      return z.uuid().nullable().parse(await call("新访客", "POST", "rpc/join_invite", { p_code: code, p_token_hash: tokenHash }));
+      return call("新访客", z.uuid().nullable(), "POST", "rpc/join_invite", { p_code: code, p_token_hash: tokenHash });
     },
     async findVisitor(tokenHash) {
-      const rows = z.array(visitorRow).parse(
-        await call(
-          "查访客",
-          "GET",
-          `visitors?select=id,messages_used,invites(messages_per_visitor,disabled,expires_at)&token_hash=${eq(tokenHash)}`,
-        ),
+      const rows = await call(
+        "查访客",
+        z.array(visitorRow),
+        "GET",
+        `visitors?select=id,messages_used,invites(messages_per_visitor,disabled,expires_at)&token_hash=${eq(tokenHash)}`,
       );
       const row = rows[0];
       if (row === undefined || !live(row.invites, options.now())) return null;
       return { id: row.id, messagesUsed: row.messages_used, messagesLimit: row.invites.messages_per_visitor };
     },
     async useMessage(visitorId) {
-      return z.number().int().parse(await call("记一句话", "POST", "rpc/use_message", { p_visitor: visitorId }));
+      return call("记一句话", z.number().int(), "POST", "rpc/use_message", { p_visitor: visitorId });
     },
     async touchVisitor(visitorId) {
-      await call("记来访", "PATCH", `visitors?id=${eq(visitorId)}`, { last_seen_at: options.now().toISOString() }, "return=minimal");
+      await call("记来访", NOTHING, "PATCH", `visitors?id=${eq(visitorId)}`, { last_seen_at: options.now().toISOString() }, "return=minimal");
     },
     async loadFiles(visitorId) {
-      const rows = z.array(fileRow).parse(await call("读数据", "GET", `visitor_files?select=path,content&visitor_id=${eq(visitorId)}`));
+      const rows = await call("读数据", z.array(fileRow), "GET", `visitor_files?select=path,content&visitor_id=${eq(visitorId)}`);
       return new Map(rows.map((row) => [row.path, row.content]));
     },
     async saveFiles(visitorId, files) {
       if (files.size === 0) return;
       const updated = options.now().toISOString();
       const rows = [...files].map(([path, content]) => ({ visitor_id: visitorId, path, content, updated_at: updated }));
-      await call("存数据", "POST", "visitor_files?on_conflict=visitor_id,path", rows, "resolution=merge-duplicates,return=minimal");
+      await call("存数据", NOTHING, "POST", "visitor_files?on_conflict=visitor_id,path", rows, "resolution=merge-duplicates,return=minimal");
     },
     async deleteVisitor(visitorId) {
-      await call("删访客", "DELETE", `visitors?id=${eq(visitorId)}`, undefined, "return=minimal");
+      await call("删访客", NOTHING, "DELETE", `visitors?id=${eq(visitorId)}`, undefined, "return=minimal");
     },
     async purgeVisitors(days) {
-      return z.number().int().parse(await call("清理过期", "POST", "rpc/purge_visitors", { p_days: days }));
+      return call("清理过期", z.number().int(), "POST", "rpc/purge_visitors", { p_days: days });
     },
     async addUsage(day, tokens) {
-      return z.number().parse(await call("记用量", "POST", "rpc/add_usage", { p_day: day, p_tokens: tokens }));
+      return call("记用量", z.number(), "POST", "rpc/add_usage", { p_day: day, p_tokens: tokens });
     },
     async latestReport() {
-      const rows = z.array(reportRow).parse(await call("读早报", "GET", "shared_reports?select=day,content&order=day.desc&limit=1"));
+      const rows = await call("读早报", z.array(reportRow), "GET", "shared_reports?select=day,content&order=day.desc&limit=1");
       return rows[0] ?? null;
     },
     async saveReport(report) {
-      await call("存早报", "POST", "shared_reports?on_conflict=day", report, "resolution=merge-duplicates,return=minimal");
+      await call("存早报", NOTHING, "POST", "shared_reports?on_conflict=day", report, "resolution=merge-duplicates,return=minimal");
     },
   };
 }

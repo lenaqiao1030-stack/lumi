@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import { lookup } from "node:dns/promises";
 import { createServer } from "node:http";
 import { z } from "zod";
@@ -28,8 +29,10 @@ const envSchema = z.object({
   LUMI_DAILY_TOKENS: z.coerce.number().int().positive(),
 });
 
+/** 每次启动一个编号，方便在日志里分清是哪一次运行 */
+const runId = randomBytes(6).toString("hex");
 const log = (text: string): void => {
-  process.stdout.write(`${text}\n`);
+  process.stdout.write(`${JSON.stringify({ at: new Date().toISOString(), run_id: runId, message: text })}\n`);
 };
 
 const demo = createDemoHttpHandler();

@@ -25,6 +25,9 @@ export function createBudget(options: { db: Pick<CloudDb, "addUsage">; dailyToke
   let day = "";
   let spent = 0;
   let unsaved = 0;
+  /** 今天的总数有没有从数据库读到过；没读到之前不放行 */
+  let known = false;
+  let reading: Promise<void> | null = null;
 
   function roll(): void {
     const today = localDate(options.now());
@@ -32,6 +35,7 @@ export function createBudget(options: { db: Pick<CloudDb, "addUsage">; dailyToke
     day = today;
     spent = 0;
     unsaved = 0;
+    known = false;
   }
 
   /** 把没存上的用量补存，并换回全站当天的总数。存不上时按本机已知的数算，不放行超额。 */
@@ -42,7 +46,10 @@ export function createBudget(options: { db: Pick<CloudDb, "addUsage">; dailyToke
     unsaved = 0;
     try {
       const total = await options.db.addUsage(current, sending);
-      if (current === day) spent = Math.max(spent, total + unsaved);
+      if (current === day) {
+        spent = Math.max(spent, total + unsaved);
+        known = true;
+      }
     } catch {
       if (current === day) unsaved += sending;
     }
@@ -55,20 +62,28 @@ export function createBudget(options: { db: Pick<CloudDb, "addUsage">; dailyToke
     void sync();
   }
 
-  function check(): void {
+  /** 服务刚启动或刚过零点时，先从数据库读回今天已经用了多少；读不到就当作不能用 */
+  async function allowed(): Promise<boolean> {
     roll();
-    if (spent >= options.dailyTokens) throw new BudgetError();
+    if (!known) {
+      reading ??= sync().finally(() => {
+        reading = null;
+      });
+      await reading;
+    }
+    return known && spent < options.dailyTokens;
+  }
+
+  async function check(): Promise<void> {
+    if (!(await allowed())) throw new BudgetError();
   }
 
   return {
-    async open() {
-      await sync();
-      return spent < options.dailyTokens;
-    },
+    open: allowed,
     wrapModel(model) {
       return {
         async complete(request) {
-          check();
+          await check();
           const response = await model.complete(request);
           charge(response.usage.inputTokens + response.usage.outputTokens);
           return response;
@@ -78,7 +93,7 @@ export function createBudget(options: { db: Pick<CloudDb, "addUsage">; dailyToke
     wrapSearch(search) {
       return {
         async search(query, opts) {
-          check();
+          await check();
           charge(SEARCH_TOKENS);
           return search.search(query, opts);
         },

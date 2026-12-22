@@ -213,6 +213,8 @@ export interface CliDeps {
   readAsset?: (name: string) => Uint8Array | null;
   /** 演示版传入内存存储;不传时用 data/ 目录 */
   store?: Store;
+  /** 真实版传入全站共用的早报;不传时自己检索和写作 */
+  runBriefing?: () => Promise<{ reportId: string | null; error?: string }>;
   listen?: (opts: {
     host: "127.0.0.1";
     port: number;

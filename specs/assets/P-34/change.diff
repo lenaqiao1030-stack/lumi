@@ -1,0 +1,837 @@
+diff --git a/public/lumi.js b/public/lumi.js
+index ea15bc1..eebe923 100644
+--- a/public/lumi.js
++++ b/public/lumi.js
+@@ -1,4 +1,4 @@
+-// Lumi 前端：光泡、交付泡泡、开屏、对话板块与音效。页面不依赖它也能完整使用。
++// Lumi 前端：光泡、待确认泡泡、开屏、对话板块与音效。页面不依赖它也能完整使用。
+ (() => {
+   "use strict";
+   const doc = document;
+@@ -188,7 +188,7 @@
+       right.className = "col-r";
+       field = doc.createElement("div");
+       field.className = "lumi-field";
+-      field.setAttribute("aria-label", "Lumi 和它做好的东西");
++      field.setAttribute("aria-label", "Lumi 和要你定的事");
+       right.append(field);
+       for (const node of Array.from(main.children)) {
+         if (node.matches(".news")) right.append(node);
+@@ -425,8 +425,8 @@ void main(){
+   let sc = 1;
+   let chatOpen = false;
+   const P = { x: -1e4, y: -1e4, vx: 0, vy: 0, t: 0, in: false };
+-  const SLOTS = [[0.74, 0.24], [0.86, 0.72], [0.48, 0.14], [0.16, 0.2], [0.66, 0.9], [0.92, 0.36]];
+-  const SLOTS_M = [[0.76, 0.26], [0.82, 0.76], [0.42, 0.14], [0.1, 0.2], [0.56, 0.9], [0.94, 0.5]];
++  const SLOTS = [[0.72, 0.22], [0.8, 0.68]];
++  const SLOTS_M = [[0.76, 0.26], [0.8, 0.76]];
+   function fieldRect() {
+     return field ? field.getBoundingClientRect() : null;
+   }
+@@ -530,7 +530,8 @@ void main(){
+           b.vx = Math.cos(b.dir) * 150;
+           b.vy = Math.sin(b.dir) * 150;
+           kick(lumi, b.dir + Math.PI, 0.06);
+-          play(b.kind === "decide" ? "ask" : "deliver");
++          play("ask");
++          if (!RM) kick(b, -Math.PI / 2, 0.09);
+           lumi.flash = 0.6;
+         }
+       } else if (b.state === "pop") {
+@@ -549,7 +550,7 @@ void main(){
+           fxx += Math.sin(T * 0.31 + b.seed * 20) * 10;
+           fyy += Math.cos(T * 0.27 + b.seed * 13) * 8;
+         }
+-        if (P.in && !RM && b.alpha > 0.3) {
++        if (P.in && !RM && b.alpha > 0.3 && b.kind !== "decide") {
+           const dx = b.x - P.x;
+           const dy = b.y - P.y;
+           const d = Math.hypot(dx, dy);
+@@ -634,6 +635,7 @@ void main(){
+       const b = B[i];
+       if (b.dead) {
+         if (b.lab) b.lab.remove();
++        if (b.ask) b.ask.remove();
+         B.splice(i, 1);
+         continue;
+       }
+@@ -652,6 +654,11 @@ void main(){
+         b.lab.style.opacity = b.state === "bud" ? "0" : String(b.alpha);
+         b.lab.style.pointerEvents = b.alpha > 0.6 && b.state === "live" ? "auto" : "none";
+       }
++      if (b.ask) {
++        b.ask.style.transform = `translate(${b.x}px,${b.y + b.r + 8}px) translateX(-50%)`;
++        b.ask.style.opacity = b.state === "live" ? String(b.alpha) : "0";
++        b.ask.style.pointerEvents = b.alpha > 0.6 && b.state === "live" ? "auto" : "none";
++      }
+     }
+     if (phase === "reveal") {
+       revT += dt;
+@@ -688,12 +695,6 @@ void main(){
+       d.l -= dt;
+     }
+     for (let i = drops.length - 1; i >= 0; i--) if (drops[i].l <= 0) drops.splice(i, 1);
+-    for (const b of B) {
+-      if (b.kind === "decide" && b.state === "live" && T - (b.nudge || 0) > 11) {
+-        b.nudge = T;
+-        kick(b, -Math.PI / 2, 0.045);
+-      }
+-    }
+   }
+   function burst(b) {
+     const n = Math.round(14 + b.r * 0.25);
+@@ -837,7 +838,7 @@ void main(){
+     cx.globalAlpha = 1;
+   }
+ 
+-  /* ---------- suggestions become bubbles on the board ---------- */
++  /* ---------- only what needs your decision becomes a bubble ---------- */
+   const sheet = doc.createElement("div");
+   sheet.className = "lumi-sheet";
+   sheet.hidden = true;
+@@ -845,35 +846,14 @@ void main(){
+   sheet.setAttribute("aria-label", "Lumi 的建议");
+   doc.body.append(sheet);
+   const holder = doc.querySelector(".suggestions");
+-  function cutTitle(text) {
+-    const s = text.trim();
+-    return s.length > 9 ? s.slice(0, 9) + "…" : s;
+-  }
+-  function readCards() {
+-    if (!holder) return [];
+-    const out = [];
+-    for (const art of Array.from(holder.querySelectorAll(".suggestion"))) {
+-      const forms = Array.from(art.querySelectorAll("form")).map((f) => f.getAttribute("action") || "");
+-      const m = forms.map((a) => /^\/suggestions\/([A-Za-z0-9_]+)\/(view|keep|retain)$/.exec(a)).find(Boolean);
+-      if (!m) continue;
+-      const ps = Array.from(art.querySelectorAll(":scope > p")).map((p) => (p.textContent || "").trim());
+-      const head = ps[0] || "";
+-      const title = head.includes("·") ? head.split("·").slice(1).join("·").trim() : ps[1] || "";
+-      let label;
+-      let kind;
+-      if (m[2] === "view") {
+-        kind = "ready";
+-        label = { i: "已备好 · " + (ps[1] || ""), b: (ps[1] || "资料") + "好了", s: cutTitle(title) };
+-      } else if (m[2] === "keep") {
+-        kind = "decide";
+-        label = { i: "待确认", b: "要你定", s: cutTitle(title) };
+-      } else {
+-        kind = "trim";
+-        label = { i: "建议清理", b: ps[2] || "放了很久", s: cutTitle(ps[1] || "") };
+-      }
+-      out.push({ id: m[1], kind, label, art });
+-    }
+-    return out;
++  // the first two become bubbles; any others stay as cards on the page
++  const cards = [];
++  for (const art of holder ? Array.from(holder.querySelectorAll(".suggestion")) : []) {
++    const form = art.querySelector('form[action$="/keep"]');
++    const m = form ? /^\/suggestions\/([A-Za-z0-9_]+)\/keep$/.exec(form.getAttribute("action") || "") : null;
++    if (!m || cards.length >= SLOTS.length) continue;
++    art.classList.add("in-bubble");
++    cards.push({ id: m[1], title: art.dataset.title || "", moved: art.dataset.moved || "", art, form });
+   }
+   function freeSlot() {
+     const used = new Set(B.filter((b) => b.si !== undefined && !b.dead).map((b) => b.si));
+@@ -883,8 +863,7 @@ void main(){
+   function addBubble(card, bud) {
+     const si = freeSlot();
+     if (si === null) return;
+-    const r0 = card.kind === "decide" ? 66 : card.kind === "trim" ? 56 : 64;
+-    const b = mk({ kind: card.kind, card, si, r0, film: card.kind === "decide" ? 1 : card.kind === "trim" ? 4 : 0, glow: card.kind === "trim" ? 0.5 : 0.85, state: bud ? "bud" : "live", bt: 0, r: bud ? 0 : r0 * 0.3 });
++    const b = mk({ kind: "decide", card, si, r0: 88, film: 1, glow: 0.85, state: bud ? "bud" : "live", bt: 0, r: bud ? 0 : 26 });
+     homes();
+     b.lw = b.r0 * sc;
+     b.tr = b.lw;
+@@ -895,15 +874,13 @@ void main(){
+     b.dir = Math.atan2(b.hy - lumi.y, b.hx - lumi.x);
+     const lab = doc.createElement("button");
+     lab.type = "button";
+-    lab.className = "lumi-bl" + (card.kind === "decide" ? " decide" : "");
+-    const i = doc.createElement("i");
+-    i.textContent = card.label.i;
+-    const bb = doc.createElement("b");
+-    bb.textContent = card.label.b;
+-    const sp = doc.createElement("span");
+-    sp.textContent = card.label.s;
+-    lab.append(i, bb, sp);
+-    lab.setAttribute("aria-label", `${card.label.i}：${card.label.b}，${card.label.s}`);
++    lab.className = "lumi-bl decide";
++    const what = doc.createElement("i");
++    what.textContent = card.title;
++    const moved = doc.createElement("b");
++    moved.textContent = card.moved;
++    lab.append(what, moved);
++    lab.setAttribute("aria-label", `待确认：${card.title}，${card.moved}`);
+     lab.style.width = lab.style.height = 2 * b.lw + "px";
+     lab.addEventListener("pointerenter", () => {
+       b.hover = true;
+@@ -914,6 +891,17 @@ void main(){
+     lab.addEventListener("click", (event) => popBubble(b, event));
+     layer.insertBefore(lab, tip);
+     b.lab = lab;
++    const link = card.art.querySelector("a[href]");
++    const ask = doc.createElement("div");
++    ask.className = "lumi-ask";
++    if (link) ask.append(link.cloneNode(true));
++    const keep = doc.createElement("button");
++    keep.type = "button";
++    keep.textContent = "保持不变";
++    keep.addEventListener("click", () => card.form.requestSubmit());
++    ask.append(keep);
++    layer.insertBefore(ask, tip);
++    b.ask = ask;
+   }
+   function popBubble(b, event) {
+     if (b.state !== "live") return;
+@@ -935,19 +923,10 @@ void main(){
+     b.hole = 0.01;
+     play("pop");
+     const card = b.card;
+-    setTimeout(() => {
+-      if (card.kind === "ready") {
+-        const form = card.art.querySelector("form");
+-        if (form) {
+-          form.dataset.lumiGo = "1";
+-          form.requestSubmit();
+-        }
+-        return;
+-      }
+-      openSheet(card.art);
+-    }, 160);
++    setTimeout(() => openSheet(card.art), 160);
+   }
+   function openSheet(art) {
++    art.classList.remove("in-bubble");
+     sheet.replaceChildren();
+     const close = doc.createElement("button");
+     close.type = "button";
+@@ -971,7 +950,6 @@ void main(){
+     }, 380);
+   }
+   function placeCards(withBud) {
+-    const cards = readCards();
+     const seen = new Set(store.get("seen", []));
+     let delay = withBud ? 900 : 300;
+     for (const card of cards) {
+@@ -1024,7 +1002,7 @@ void main(){
+     }
+   }
+   function tipLines() {
+-    if (onBoard) return ["Hi，我是 Lumi。", `我在盯 ${watchCount()} 件事，做好了会自己浮上来。`, "点一下，跟我说话。"];
++    if (onBoard) return ["Hi，我是 Lumi。", `我在盯 ${watchCount()} 件事，做好了会放在看板上。`, "点一下，跟我说话。"];
+     const spans = bubbleLink ? Array.from(bubbleLink.querySelectorAll("span")).map((s) => (s.textContent || "").trim()) : [];
+     return [spans[0] || "我是 Lumi。", spans[1] || "", ""];
+   }
+@@ -1085,7 +1063,7 @@ void main(){
+     chatBox.style.left = Math.max(12, x) + "px";
+     chatBox.style.top = Math.max(64, y) + "px";
+   }
+-  const INTRO_LINE = "Hi，我是 Lumi。你告诉我想做成的事，我替你盯着变化、整理资料，做好了就放进泡泡里；只有需要你拍板的事，我才会来问你。";
++  const INTRO_LINE = "Hi，我是 Lumi。你告诉我想做成的事，我替你盯着变化、整理资料，做好了就放在看板上；只有需要你拍板的事，我才会冒泡泡来问你。";
+   function openChat() {
+     if (chatOpen) return;
+     chatOpen = true;
+diff --git a/src/demo/bar.ts b/src/demo/bar.ts
+index 4cb7e75..595f5aa 100644
+--- a/src/demo/bar.ts
++++ b/src/demo/bar.ts
+@@ -17,8 +17,8 @@ export function demoSteps(start: string): string[] {
+     "说「帮我给 HR 发封邮件」，看 Lumi 直说做不到",
+     "说「Fabrikam 开发者大会定了日期就告诉我」，点「开始追踪」",
+     "打开「演示时钟」，点 4 次「快进 1 天」（看板还没有今天的早报时，再点「现在生成早报」）；回看板，点早报里 Northwind 那条新闻，再点右下角的 Lumi 问「这条对我的面试有用吗」，点「写进速览」",
+-    "在演示时钟点「跳到下一个到点」，直到看板上 Lumi 说「有 1 件要你定」，点开 Lumi 看它交回的建议",
+-    "点「改日期」→「确定」，再点进面试待办，看速览和追踪记录",
++    "在演示时钟点「跳到下一个到点」，直到看板上 Lumi 说「有 1 件要你定」，看它冒出的泡泡；速览写好了会安静地挂在面试待办下面",
++    "点泡泡下面的「改日期」→「确定」（手机上先点开泡泡），再点进面试待办，看速览和追踪记录",
+     `继续「跳到下一个到点」到面试当天，给面试打勾，在「怎么样了」里说「一面过了，二面${second}上午 10 点」，点「记下」`,
+   ];
+ }
+diff --git a/src/server/copy.ts b/src/server/copy.ts
+index a812124..a2a4178 100644
+--- a/src/server/copy.ts
++++ b/src/server/copy.ts
+@@ -46,7 +46,7 @@ export const COPY = {
+   boardGreeting: (hour: number): string => (hour < 5 ? "晚上好" : hour < 11 ? "早上好" : hour < 18 ? "下午好" : "晚上好"),
+   boardGreetingTail: "交给我吧。",
+   boardStatus: (ready: number, decide: number, watching: number): string =>
+-    (ready > 0 ? `我做好了 ${ready} 件，放在泡泡里。` : "做好的你都看过了。") +
++    (ready > 0 ? `我做好了 ${ready} 件，放在看板上。` : "做好的你都看过了。") +
+     (decide > 0 ? `有 ${decide} 件要你定。` : "没有要你定的事。") +
+     `我在盯 ${watching} 件。`,
+   newsTitle: "AI 早报",
+@@ -286,9 +286,9 @@ export const COPY = {
+   suggestChangeDate: "改日期",
+   suggestKeep: "保持不变",
+   suggestRetain: "保留",
+-  suggestReady: (title: string) => "已备好 · " + title,
+-  suggestBrief: "速览",
+-  suggestList: "清单",
++  suggestMoved: (when: string) => "改到 " + when,
++  suggestBriefReady: "已备好 · 速览",
++  suggestListReady: "已备好 · 清单",
+   suggestView: "查看",
+   readyHeadline: "速览写好了",
+   listReadyHeadline: "清单整理好了",
+diff --git a/src/server/handler.ts b/src/server/handler.ts
+index dc57030..f456881 100644
+--- a/src/server/handler.ts
++++ b/src/server/handler.ts
+@@ -22,7 +22,7 @@ import {
+ import type { Store } from "../store/index.js";
+ import { COPY } from "./copy.js";
+ import { renderAboutPage } from "./pages/about.js";
+-import { boardReminders, renderBoardPage, renderReminders, renderSuggestionSection } from "./pages/board.js";
++import { boardReminders, renderAttachedCards, renderBoardPage, renderReminders, renderSuggestionSection, type SuggestionInput } from "./pages/board.js";
+ import { renderChatPage } from "./pages/chat.js";
+ import { renderDemoPage } from "./pages/demo.js";
+ import { renderNewsDetailPage, renderNewsListPage } from "./pages/news.js";
+@@ -412,9 +412,8 @@ export function createHandler(ctx: HandlerContext): (req: AppRequest) => Promise
+     return renderReminders(boardReminders(file.items, ctx.userId, ctx.clock.now()), ctx.csrfToken);
+   }
+ 
+-  function suggestionsHtml(): string {
+-    const now = ctx.clock.now();
+-    return renderSuggestionSection({
++  function suggestionInput(now: Date): SuggestionInput {
++    return {
+       suggestions: ctx.store.read("suggestions", suggestionsFileSchema, { version: 1, items: [] }).items,
+       todos: ctx.store.read("todos", todosFileSchema, { version: 1, items: [] }).items,
+       runs: ctx.store.read("runs", runsFileSchema, { version: 1, items: [] }).items,
+@@ -422,7 +421,7 @@ export function createHandler(ctx: HandlerContext): (req: AppRequest) => Promise
+       userId: ctx.userId,
+       now,
+       csrf: ctx.csrfToken,
+-    });
++    };
+   }
+ 
+   function goalDialog(pathname: string, query: URLSearchParams, override: GoalDialogState | null): string | undefined {
+@@ -466,14 +465,16 @@ export function createHandler(ctx: HandlerContext): (req: AppRequest) => Promise
+     const todoDialog = dialogHtml(data, "/", query, override);
+     const goals = goalDialog("/", goalOverride === null ? query : new URLSearchParams(), goalOverride);
+     const news = boardNews(query);
++    const suggestions = suggestionInput(now);
++    const cards = renderAttachedCards(suggestions);
+     return html(status, renderBoardPage({
+       newsBody: news.body,
+       drawer: news.drawer,
+       bubble: news.bubble,
+-      todos: renderTodoBlock(data, ctx.csrfToken),
++      todos: renderTodoBlock(data, ctx.csrfToken, cards),
+       reminders: remindersHtml(),
+-      goals: renderGoalBlock(loadGoals(ctx.store, ctx.userId, now)),
+-      suggestions: suggestionsHtml(),
++      goals: renderGoalBlock(loadGoals(ctx.store, ctx.userId, now), cards),
++      suggestions: renderSuggestionSection(suggestions),
+       greeting: boardGreeting(now),
+       dialog: todoDialog ?? goals ?? frame.dialog,
+       toast: frame.toast,
+diff --git a/src/server/pages/board.ts b/src/server/pages/board.ts
+index cf2aaf4..eff32aa 100644
+--- a/src/server/pages/board.ts
++++ b/src/server/pages/board.ts
+@@ -2,7 +2,7 @@ import { idleDayCount, visibleSuggestions } from "../../pa/attention.js";
+ import { localDate } from "../../pa/clock.js";
+ import { escapeHtml } from "../../page/render.js";
+ import type { Goal, Notice, Run, Suggestion, Todo } from "../../schemas/index.js";
+-import { COPY } from "../copy.js";
++import { COPY, dateLabel } from "../copy.js";
+ import { renderPage, type Bubble, type PageInput } from "./layout.js";
+ import { postForm } from "./parts.js";
+ 
+@@ -76,52 +76,51 @@ function sourceTitle(runId: string | null, runs: readonly Run[], userId: string)
+   return title;
+ }
+ 
+-function goalReadyArticle(card: Suggestion, goal: Goal, csrf: string): string {
++function proposedLabel(date: string, time: string | null): string {
++  const [year, month, day] = date.split("-").map(Number);
++  const label = dateLabel(new Date(year ?? 1970, (month ?? 1) - 1, day ?? 1));
++  return time === null || time.length === 0 ? label : label + " " + time;
++}
++
++function decideArticle(card: Suggestion, todo: Todo, source: string | null, csrf: string): string {
++  if (card.kind !== "time_change" || card.proposedDate === null) return "";
++  const href = changeHref(todo.id, card.proposedDate, card.proposedTime);
++  const moved = COPY.suggestMoved(proposedLabel(card.proposedDate, card.proposedTime));
++  const sourceLine = source === null ? "" : `<p>${escapeHtml(COPY.suggestSource(source))}</p>`;
++  const keep = postForm({
++    action: "/suggestions/" + card.id + "/keep",
++    csrf,
++    fields: { ret: "/" },
++    buttons: [{ label: COPY.suggestKeep, role: "secondary" }],
++  });
++  return `<article class="suggestion" data-title="${escapeHtml(todo.title)}" data-moved="${escapeHtml(moved)}"><p>${escapeHtml(COPY.suggestPending(todo.title))}</p><p>${escapeHtml(card.headline)}</p>${sourceLine}<p><a href="${escapeHtml(href)}">${escapeHtml(COPY.suggestChangeDate)}</a></p>${keep}</article>`;
++}
++
++function readyCard(card: Suggestion, label: string, csrf: string): string {
+   const view = postForm({
+     action: "/suggestions/" + card.id + "/view",
+     csrf,
+     fields: { ret: "/" },
+-    buttons: [{ label: COPY.suggestView, role: "primary" }],
++    buttons: [{ label: COPY.suggestView, role: "secondary" }],
+   });
+-  return `<article class="suggestion"><p>${escapeHtml(COPY.suggestReady(goal.title))}</p><p>${escapeHtml(COPY.suggestList)}</p>${view}</article>`;
++  return `<li class="board-card"><span>${escapeHtml(label)}</span>${view}</li>`;
+ }
+ 
+-function suggestionArticle(card: Suggestion, todo: Todo, source: string | null, now: Date, csrf: string): string {
+-  if (card.kind === "ready") {
+-    const view = postForm({
+-      action: "/suggestions/" + card.id + "/view",
+-      csrf,
+-      fields: { ret: "/" },
+-      buttons: [{ label: COPY.suggestView, role: "primary" }],
+-    });
+-    return `<article class="suggestion"><p>${escapeHtml(COPY.suggestReady(todo.title))}</p><p>${escapeHtml(COPY.suggestBrief)}</p>${view}</article>`;
+-  }
++function trimCard(card: Suggestion, todo: Todo, now: Date, csrf: string): string {
+   if (card.proposedDate === null) return "";
+-  if (card.kind === "time_change") {
+-    const href = changeHref(todo.id, card.proposedDate, card.proposedTime);
+-    const sourceLine = source === null ? "" : `<p>${escapeHtml(COPY.suggestSource(source))}</p>`;
+-    const keep = postForm({
+-      action: "/suggestions/" + card.id + "/keep",
+-      csrf,
+-      fields: { ret: "/" },
+-      buttons: [{ label: COPY.suggestKeep, role: "secondary" }],
+-    });
+-    return `<article class="suggestion"><p>${escapeHtml(COPY.suggestPending(todo.title))}</p><p>${escapeHtml(card.headline)}</p>${sourceLine}<p><a href="${escapeHtml(href)}">${escapeHtml(COPY.suggestChangeDate)}</a></p>${keep}</article>`;
+-  }
+-  if (card.kind !== "trim") return "";
+-  const href = changeHref(todo.id, card.proposedDate, null);
+   const retain = postForm({
+     action: "/suggestions/" + card.id + "/retain",
+     csrf,
+     fields: { ret: "/" },
+     buttons: [{ label: COPY.suggestRetain, role: "secondary" }],
+   });
+-  const days = escapeHtml(COPY.suggestIdle(idleDayCount(todo.lastTouchedAt, now)));
++  const label = COPY.suggestTrim + " · " + COPY.suggestIdle(idleDayCount(todo.lastTouchedAt, now));
++  const href = escapeHtml(changeHref(todo.id, card.proposedDate, null));
+   const remove = escapeHtml("/?dialog=delete:" + todo.id);
+-  return `<article class="suggestion"><p>${escapeHtml(COPY.suggestTrim)}</p><p>${escapeHtml(todo.title)}</p><p>${days}</p><p><a href="${escapeHtml(href)}">${escapeHtml(COPY.suggestChangeDate)}</a></p><p><a href="${remove}">${escapeHtml(COPY.todoDelete)}</a></p>${retain}</article>`;
++  return `<li class="board-card"><span>${escapeHtml(label)}</span><a href="${href}">${escapeHtml(COPY.suggestChangeDate)}</a><a href="${remove}">${escapeHtml(COPY.todoDelete)}</a>${retain}</li>`;
+ }
+ 
+-export function renderSuggestionSection(input: {
++export interface SuggestionInput {
+   suggestions: readonly Suggestion[];
+   todos: readonly Todo[];
+   runs: readonly Run[];
+@@ -129,26 +128,44 @@ export function renderSuggestionSection(input: {
+   now: Date;
+   csrf: string;
+   goals?: readonly Goal[];
+-}): string {
+-  const today = localDate(input.now);
+-  const visible = visibleSuggestions(input.suggestions, input.todos, input.userId, today, input.now, input.goals);
++}
++
++function visibleCards(input: SuggestionInput): Suggestion[] {
++  return visibleSuggestions(input.suggestions, input.todos, input.userId, localDate(input.now), input.now, input.goals);
++}
++
++/** 要你定的：放在看板最上面，有脚本时变成泡泡。 */
++export function renderSuggestionSection(input: SuggestionInput): string {
+   const articles: string[] = [];
+-  for (const card of visible) {
+-    if (card.kind === "ready" && card.todoId === null && card.goalId !== null) {
+-      const goal = (input.goals ?? []).find((item) => item.id === card.goalId && item.userId === input.userId);
+-      if (goal === undefined) continue;
+-      articles.push(goalReadyArticle(card, goal, input.csrf));
+-      continue;
+-    }
++  for (const card of visibleCards(input)) {
+     const todo = input.todos.find((item) => item.id === card.todoId && item.userId === input.userId);
+     if (todo === undefined) continue;
+-    const html = suggestionArticle(card, todo, sourceTitle(card.runId, input.runs, input.userId), input.now, input.csrf);
++    const html = decideArticle(card, todo, sourceTitle(card.runId, input.runs, input.userId), input.csrf);
+     if (html.length > 0) articles.push(html);
+   }
+   if (articles.length === 0) return "";
+   return `<section class="suggestions"><h2>${escapeHtml(COPY.suggestTitle)}</h2>${articles.join("")}</section>`;
+ }
+ 
++/** 不急的：已备好与建议清理，按待办编号或目标编号挂在那一行下面。 */
++export function renderAttachedCards(input: SuggestionInput): Map<string, string> {
++  const cards = new Map<string, string>();
++  const add = (id: string, html: string): void => {
++    if (html.length > 0) cards.set(id, (cards.get(id) ?? "") + html);
++  };
++  for (const card of visibleCards(input)) {
++    if (card.kind === "ready" && card.todoId === null && card.goalId !== null) {
++      add(card.goalId, readyCard(card, COPY.suggestListReady, input.csrf));
++      continue;
++    }
++    const todo = input.todos.find((item) => item.id === card.todoId && item.userId === input.userId);
++    if (todo === undefined) continue;
++    if (card.kind === "ready") add(todo.id, readyCard(card, COPY.suggestBriefReady, input.csrf));
++    if (card.kind === "trim") add(todo.id, trimCard(card, todo, input.now, input.csrf));
++  }
++  return cards;
++}
++
+ export function renderNewsBlock(body: string): string {
+   return [
+     '<section class="news">',
+@@ -170,9 +187,9 @@ export function renderBoardPage(input: Frame & { newsBody: string; drawer?: stri
+   const body = [
+     head,
+     input.reminders ?? renderReminders(),
++    renderSuggestions(input.suggestions ?? ""),
+     renderGoals(input.goals ?? ""),
+     renderTodos(input.todos ?? ""),
+-    renderSuggestions(input.suggestions ?? ""),
+     renderNewsBlock(input.newsBody),
+     input.drawer ?? "",
+   ].join("");
+diff --git a/src/server/pages/goals.ts b/src/server/pages/goals.ts
+index 24e667d..a4fd679 100644
+--- a/src/server/pages/goals.ts
++++ b/src/server/pages/goals.ts
+@@ -95,14 +95,14 @@ export function loadGoals(store: Store, userId: string, now: Date): ShownGoal[]
+   }));
+ }
+ 
+-export function renderGoalBlock(goals: readonly ShownGoal[]): string {
++export function renderGoalBlock(goals: readonly ShownGoal[], cards: ReadonlyMap<string, string> = new Map()): string {
+   if (goals.length === 0) return "";
+   const active = goals.filter((item) => item.goal.status === "active").sort(byCreated);
+   const ended = goals.filter((item) => item.goal.status !== "active").sort(byEnded);
+   const rows = active
+     .map((item) => {
+       const due = item.deadlineLabel === null ? "" : `<span class="muted">${escapeHtml(item.deadlineLabel)}</span>`;
+-      return `<li><a class="goal-row" href="/goals/${escapeHtml(item.goal.id)}"><span class="muted">目标</span><span>${escapeHtml(item.goal.title)}</span>${due}<span>›</span></a></li>`;
++      return `<li><a class="goal-row" href="/goals/${escapeHtml(item.goal.id)}"><span class="muted">目标</span><span>${escapeHtml(item.goal.title)}</span>${due}<span>›</span></a></li>${cards.get(item.goal.id) ?? ""}`;
+     })
+     .join("");
+   const list = rows.length === 0 ? "" : `<ul>${rows}</ul>`;
+diff --git a/src/server/pages/todos.ts b/src/server/pages/todos.ts
+index 113361c..f2640dc 100644
+--- a/src/server/pages/todos.ts
++++ b/src/server/pages/todos.ts
+@@ -292,15 +292,20 @@ function rowHtml(row: TodoRow, csrf: string, ret: string): string {
+   return `<li class="todo-row" id="todo-${row.id}">${lead}${title}${dot}${label}${menu(row, csrf, ret, "board")}</li>`;
+ }
+ 
+-export function renderTodoList(rows: readonly TodoRow[], csrf: string, ret: string): string {
++export function renderTodoList(
++  rows: readonly TodoRow[],
++  csrf: string,
++  ret: string,
++  cards: ReadonlyMap<string, string> = new Map(),
++): string {
+   if (rows.length === 0) return "";
+-  return `<ul>${rows.map((row) => rowHtml(row, csrf, ret)).join("")}</ul>`;
++  return `<ul>${rows.map((row) => rowHtml(row, csrf, ret) + (cards.get(row.id) ?? "")).join("")}</ul>`;
+ }
+ 
+-export function renderTodoBlock(data: TodoPageData, csrf: string): string {
++export function renderTodoBlock(data: TodoPageData, csrf: string, cards?: ReadonlyMap<string, string>): string {
+   const open = data.open.length === 0
+     ? `<p>${escapeHtml(COPY.todoEmpty)}</p>`
+-    : renderTodoList(data.open, csrf, "/");
++    : renderTodoList(data.open, csrf, "/", cards);
+   const done = data.doneToday.length === 0
+     ? ""
+     : `<details><summary>${escapeHtml(COPY.todoDoneSummary(data.doneToday.length))}</summary><ul>${data.doneToday
+diff --git a/src/server/theme.ts b/src/server/theme.ts
+index f00c234..ffa3477 100644
+--- a/src/server/theme.ts
++++ b/src/server/theme.ts
+@@ -266,6 +266,16 @@ details:not(.menu):not(.hint)[open] > summary::before { transform: rotate(90deg)
+ }
+ .suggestion > form { display: inline-block; margin-top: var(--space-sm); margin-right: var(--space-sm); }
+ 
++/* quiet cards hung under a todo or a goal */
++.board-card {
++  display: flex; flex-wrap: wrap; align-items: center; gap: 0.35rem 0.9rem; border-top: 0 !important;
++  margin: 0 0 0.6rem !important; padding: 0.4rem 0.5rem 0.4rem 0.9rem !important; border-radius: var(--radius-sm);
++  background: var(--color-brand-soft); font-size: var(--font-size-small);
++}
++.board-card > span { flex: 1; color: var(--color-muted); }
++.board-card form { margin: 0; }
++.goals .board-card { margin-top: 0.4rem !important; padding: 0.4rem 0.5rem 0.4rem 0.9rem !important; }
++
+ /* news */
+ .news-head { display: flex; justify-content: space-between; align-items: baseline; gap: var(--space-md); }
+ .news-head a { font-size: var(--font-size-small); color: var(--color-muted); }
+@@ -377,7 +387,8 @@ p > span[id^="src-"] { display: block; padding: 0.1rem 0; }
+ .board-cols { display: grid; grid-template-columns: minmax(0, 26rem) minmax(0, 1fr); gap: 0 var(--space-xl); align-items: start; }
+ body[data-page="board"] main.has-cols { max-width: var(--board-width); }
+ .lumi-field { position: relative; height: clamp(22rem, 54vh, 38rem); margin-bottom: var(--space-md); }
+-.lumi-on .suggestions { display: none; }
++.lumi-on .suggestion.in-bubble { display: none; }
++.lumi-on .suggestions:not(:has(> .suggestion:not(.in-bubble))) { display: none; }
+ 
+ /* Lumi layer */
+ .lumi-gl { position: fixed; inset: 0; width: 100%; height: 100%; z-index: 4; pointer-events: none; }
+@@ -391,7 +402,16 @@ body[data-page="board"] main.has-cols { max-width: var(--board-width); }
+ .lumi-bl i { display: block; font-style: normal; font-size: 0.6875rem; color: var(--color-muted); }
+ .lumi-bl b { display: block; font-size: 0.875rem; font-weight: 600; color: var(--color-text); }
+ .lumi-bl span { display: block; font-size: var(--font-size-tiny); color: var(--color-muted); max-width: 7.5rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+-.lumi-bl.decide i, .lumi-bl.decide b { color: var(--color-accent); }
++.lumi-bl.decide { font-family: inherit; justify-items: center; }
++.lumi-bl.decide i { max-width: 6.5rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
++.lumi-bl.decide b { color: var(--color-accent); max-width: 7rem; word-break: keep-all; }
++.lumi-ask { position: absolute; left: 0; top: 0; display: flex; gap: 0.4rem; white-space: nowrap; }
++.lumi-ask a, .lumi-ask button {
++  display: inline-flex; align-items: center; min-height: 2.5rem; padding: 0 1rem; border-radius: var(--radius-pill); cursor: pointer;
++  font: inherit; font-size: var(--font-size-small); text-decoration: none; border: var(--hairline) solid var(--color-rim);
++  background: var(--color-surface-solid); color: var(--color-text);
++}
++.lumi-ask a { background: var(--color-brand); color: var(--color-brand-ink); font-weight: 500; }
+ .lumi-on .bubble { opacity: 0; pointer-events: none; }
+ .lumi-tip {
+   position: absolute; left: 0; top: 0; width: max-content; max-width: min(19rem, 72vw);
+@@ -455,6 +475,7 @@ body > header, body > main, .lumi-layer { transition: opacity 1s ease 0.1s; }
+   .board-cols > .col-r > .lumi-field { order: 2; }
+   .board-cols > .col-r > * { order: 4; }
+   .lumi-field { height: max(20rem, 46vh); }
++  .lumi-ask { display: none; }
+ }
+ @media (max-width: 40rem) {
+   body > header { gap: var(--space-xs); padding: 0.6rem var(--space-md); }
+diff --git a/tests/demo/demo-site.test.ts b/tests/demo/demo-site.test.ts
+index 319aa01..bf4f63a 100644
+--- a/tests/demo/demo-site.test.ts
++++ b/tests/demo/demo-site.test.ts
+@@ -20,7 +20,7 @@ const FILE_SHA256: Record<string, string> = {
+   "src/demo/model.ts": "8c98eac4184635afbf1e8997a9601b20104bcd1dc6f068979b8a3ce310c727ac",
+   "src/demo/session.ts": "36edbc6d1e081113f1ea9c62d0c88c688496125bd6d241054bec6f8b53496c0f",
+   "src/demo/http.ts": "8ba123dc24e66ef84d63d5cc2f58189164bac743baf530ca47f3cbdba8ca8850",
+-  "src/demo/bar.ts": "6c8f33992a487a0a81fc833bf8285c5788e0d6d57e99c4fc504b1ff513f08d4e",
++  "src/demo/bar.ts": "341747d1921016ba96f49f3755fb1f2d3a0c8265b8d72335d027d0ace6194bba",
+   "src/demo/local.ts": "28bf6fe6195c28591a31b1479440eb3d327605db394e81b39793d108ec0a0a3c",
+   "api/index.js": "f0646ea1f4ac077433d931e39bdb91e638e5a9e2cff053e1f014751243dfddf3",
+   "vercel.json": "614b937d37454fd59272ce203bae5a57b081fbca6a6c28bfc3c5c0260b6d1ab9",
+diff --git a/tests/server/board-mobile-orb.test.ts b/tests/server/board-mobile-orb.test.ts
+index f44717a..8df4eb1 100644
+--- a/tests/server/board-mobile-orb.test.ts
++++ b/tests/server/board-mobile-orb.test.ts
+@@ -7,7 +7,7 @@ import { themeCss } from "../../src/server/theme.js";
+ const MOBILE_BOARD_COLS =
+   "  .board-cols { display: flex; flex-direction: column; align-items: stretch; }";
+ const OLD_MOBILE_BOARD_COLS = "  .board-cols { display: flex; flex-direction: column; }";
+-const THEME_SHA256 = "18a75f91ba09e83c429625cb308329e77dd4e0c54c3e6fe973a748a68285ce2a";
++const THEME_SHA256 = "03364b3c00430e635c483d13a2b96fe5df31e9edbd1f22b85c5e08898a7bc4f7";
+ const OLD_THEME_SHA256 = "4b39a2e05f1ba8ac4040267e9c07a5e74dd8414f46f7489773c98258cbbab45e";
+ 
+ function sha256(path: string): string {
+diff --git a/tests/server/brief.test.ts b/tests/server/brief.test.ts
+index 1466dfe..9613f56 100644
+--- a/tests/server/brief.test.ts
++++ b/tests/server/brief.test.ts
+@@ -194,7 +194,7 @@ describe("server brief", () => {
+     const pending = timeChange();
+     harness.store.write("suggestions", suggestionsFileSchema, { version: 1, items: [trim, ready, pending] });
+     const page = await harness.handler(getRequest("/", {}, harness.port));
+-    expect(page.body).toContain("已备好 · Anthropic 面试");
++    expect(page.body).toContain("已备好 · 速览");
+     expect(page.body).toContain("速览");
+     expect(page.body).toContain(`action="/suggestions/${READY}/view"`);
+     const pendingAt = page.body.indexOf("待确认");
+diff --git a/tests/server/goal-list.test.ts b/tests/server/goal-list.test.ts
+index dceb35e..d6b9155 100644
+--- a/tests/server/goal-list.test.ts
++++ b/tests/server/goal-list.test.ts
+@@ -139,7 +139,7 @@ describe("server goal list", () => {
+     const ready = goalListReady(GOAL, MATERIAL, { id: READY });
+     harness.store.write("suggestions", suggestionsFileSchema, { version: 1, items: [ready] });
+     const board = await harness.handler(getRequest("/", {}, harness.port));
+-    expect(board.body).toContain("已备好 · 拿到 AI 产品经理 offer");
++    expect(board.body).toContain("已备好 · 清单");
+     expect(board.body).toContain("清单");
+     expect(board.body).toContain(`action="/suggestions/${READY}/view"`);
+ 
+diff --git a/tests/server/three-notices.test.ts b/tests/server/three-notices.test.ts
+new file mode 100644
+index 0000000..02bb891
+--- /dev/null
++++ b/tests/server/three-notices.test.ts
+@@ -0,0 +1,158 @@
++import { readFileSync } from "node:fs";
++import { join } from "node:path";
++import { describe, expect, it } from "vitest";
++import { demoSteps } from "../../src/demo/bar.js";
++import {
++  goalsFileSchema,
++  suggestionSchema,
++  suggestionsFileSchema,
++  todoSchema,
++  todosFileSchema,
++  type Suggestion,
++  type Todo,
++} from "../../src/schemas/index.js";
++import { COPY } from "../../src/server/copy.js";
++import { themeCss } from "../../src/server/theme.js";
++import { GOAL_A, makeGoal } from "../helpers/chat-harness.js";
++import { createHarness, getRequest } from "./helpers/harness.js";
++
++const NOW = new Date(2026, 11, 20, 9, 0, 0, 0);
++const INTERVIEW = "t_notice000001";
++const NOTES = "t_notice000002";
++
++function todo(fields: Partial<Todo>): Todo {
++  return todoSchema.parse({
++    id: INTERVIEW,
++    userId: "me",
++    title: "Northwind 面试",
++    kind: "once",
++    date: "2026-12-22",
++    time: "10:00",
++    remind: "none",
++    repeat: null,
++    repeatLog: null,
++    goalId: null,
++    order: 1,
++    status: "open",
++    doneAt: null,
++    deletedAt: null,
++    lastTouchedAt: new Date(2026, 11, 10, 9, 0).toISOString(),
++    trimAsked: false,
++    sourceMessageId: null,
++    createdAt: NOW.toISOString(),
++    ...fields,
++  });
++}
++
++function card(id: string, kind: Suggestion["kind"], fields: Partial<Suggestion>): Suggestion {
++  return suggestionSchema.parse({
++    id,
++    userId: "me",
++    kind,
++    todoId: null,
++    goalId: null,
++    materialId: null,
++    runId: null,
++    headline: "面试时间有变动",
++    proposedDate: null,
++    proposedTime: null,
++    status: "shown",
++    queuedFor: null,
++    resolution: null,
++    createdAt: NOW.toISOString(),
++    shownAt: NOW.toISOString(),
++    resolvedAt: null,
++    ...fields,
++  });
++}
++
++const CHANGE = card("s_notice000001", "time_change", { todoId: INTERVIEW, proposedDate: "2026-12-23", proposedTime: "14:00" });
++const BRIEF = card("s_notice000002", "ready", { todoId: INTERVIEW, materialId: "m_notice000001" });
++const LIST = card("s_notice000003", "ready", { goalId: GOAL_A, materialId: "m_notice000002" });
++const TRIM = card("s_notice000004", "trim", { todoId: NOTES, proposedDate: "2026-12-21" });
++
++async function board(items: Suggestion[]): Promise<string> {
++  const harness = createHarness({ realNow: () => NOW });
++  harness.store.write("goals", goalsFileSchema, { version: 1, items: [makeGoal({ id: GOAL_A })] });
++  harness.store.write("todos", todosFileSchema, {
++    version: 1,
++    items: [todo({}), todo({ id: NOTES, title: "整理笔记", date: null, time: null, order: 2 })],
++  });
++  harness.store.write("suggestions", suggestionsFileSchema, { version: 1, items });
++  return (await harness.handler(getRequest("/", {}, harness.port))).body;
++}
++
++function script(): string {
++  return readFileSync(join(process.cwd(), "public/lumi.js"), "utf8");
++}
++
++function section(html: string): string {
++  return /<section class="suggestions">[\s\S]*?<\/section>/.exec(html)?.[0] ?? "";
++}
++
++describe("P-34 三种通知方式", () => {
++  it("AC-1: 速览和建议清理挂在各自的待办下面,不进「Lumi 的建议」", async () => {
++    const html = await board([BRIEF, TRIM]);
++    expect(section(html)).toBe("");
++    const first = html.indexOf(`id="todo-${INTERVIEW}"`);
++    const second = html.indexOf(`id="todo-${NOTES}"`);
++    const brief = html.indexOf("已备好 · 速览");
++    const trim = html.indexOf("建议清理 · 10 天没动");
++    expect(first).toBeGreaterThan(-1);
++    expect(brief).toBeGreaterThan(first);
++    expect(second).toBeGreaterThan(brief);
++    expect(trim).toBeGreaterThan(second);
++    expect(html).toContain(`action="/suggestions/${BRIEF.id}/view"`);
++    expect(html).toContain(`/?dialog=date:${NOTES}&amp;d=2026-12-21`);
++    expect(html).toContain(`/?dialog=delete:${NOTES}`);
++    expect(html).toContain(`action="/suggestions/${TRIM.id}/retain"`);
++  });
++
++  it("AC-2: 目标的清单挂在目标下面", async () => {
++    const html = await board([LIST]);
++    const goal = html.indexOf(`href="/goals/${GOAL_A}"`);
++    const list = html.indexOf("已备好 · 清单");
++    expect(goal).toBeGreaterThan(-1);
++    expect(list).toBeGreaterThan(goal);
++    expect(html.indexOf(`id="todo-${INTERVIEW}"`)).toBeGreaterThan(list);
++    expect(html).toContain(`action="/suggestions/${LIST.id}/view"`);
++  });
++
++  it("AC-3: 待确认在目标和待办上面,带改到什么时候和两个按钮", async () => {
++    const html = await board([CHANGE, BRIEF]);
++    const part = section(html);
++    expect(part).toContain('data-title="Northwind 面试"');
++    expect(part).toContain('data-moved="改到 12月23日 14:00"');
++    expect(part).toContain("改日期");
++    expect(part).toContain(`action="/suggestions/${CHANGE.id}/keep"`);
++    expect(part).not.toContain("已备好");
++    expect(html.indexOf(part)).toBeLessThan(html.indexOf('<section class="goals">'));
++    const dayOnly = section(await board([{ ...CHANGE, proposedTime: null }]));
++    expect(dayOnly).toContain('data-moved="改到 12月23日"');
++  });
++
++  it("AC-4: 脚本只把待确认变成泡泡,不再定时晃动", () => {
++    const js = script();
++    expect(js).toContain('form[action$="/keep"]');
++    expect(js).not.toContain("b.nudge");
++    expect(js).not.toContain('kind: "trim"');
++    expect(js).not.toContain('kind = "ready"');
++    expect(js).toContain("if (!RM) kick(b, -Math.PI / 2, 0.09);");
++  });
++
++  it("AC-5: 只隐藏已变成泡泡的卡片,手机上不显示泡泡旁的按钮", () => {
++    const css = themeCss();
++    expect(css).not.toContain(".lumi-on .suggestions { display: none; }");
++    expect(css).toContain(".lumi-on .suggestion.in-bubble { display: none; }");
++    expect(css.slice(css.indexOf("@media (max-width: 54rem)"))).toContain(".lumi-ask { display: none; }");
++  });
++
++  it("AC-6: 文案不再说做好的东西放在泡泡里", () => {
++    expect(COPY.boardStatus(1, 0, 2)).toBe("我做好了 1 件，放在看板上。没有要你定的事。我在盯 2 件。");
++    const js = script();
++    expect(js).toContain("做好了就放在看板上；只有需要你拍板的事，我才会冒泡泡来问你。");
++    expect(js).toContain("做好了会放在看板上。");
++    expect(js).not.toMatch(/放进泡泡|浮上来/);
++    expect(demoSteps("2026-12-21")[5]).toContain("挂在面试待办下面");
++  });
++});
+diff --git a/tests/server/visual-v6.test.ts b/tests/server/visual-v6.test.ts
+index ffed951..ac2c9b7 100644
+--- a/tests/server/visual-v6.test.ts
++++ b/tests/server/visual-v6.test.ts
+@@ -37,8 +37,8 @@ const CSP =
+ const SKY = '<div class="sky" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></div>';
+ 
+ const ASSET_HASHES: Record<string, string> = {
+-  "src/server/theme.ts": "18a75f91ba09e83c429625cb308329e77dd4e0c54c3e6fe973a748a68285ce2a",
+-  "public/lumi.js": "b7465766993aa20eed828e002731ba3138bf5cf3c7972e094f51d775e57f7c23",
++  "src/server/theme.ts": "03364b3c00430e635c483d13a2b96fe5df31e9edbd1f22b85c5e08898a7bc4f7",
++  "public/lumi.js": "4d7131c99ebc1da82ae30a5b41b1001ff5d95fa0f2e652c0dcb919c5ab440d6a",
+   "tests/helpers/page-script.ts": "9c23dca618506be7c405cb7e967af5065ba2fb535a4cec0003ad04effc081b5f",
+   "public/sfx/add.mp3": "9d696e6f4d7e3418fe804e70a68e70f59f8ff6e4a56d384a34b3b6cb22d5deb7",
+   "public/sfx/ask.mp3": "b4ce4a95af861bac19c4ff3f5f4b67aa987f35ddecb7c822dfc8656dafd1b91b",
+@@ -387,7 +387,7 @@ describe("P-30 v6 视觉", () => {
+ 
+   it("AC-8: boardStatus 固定文案", () => {
+     expect(COPY.boardStatus(0, 0, 2)).toBe("做好的你都看过了。没有要你定的事。我在盯 2 件。");
+-    expect(COPY.boardStatus(1, 3, 0)).toBe("我做好了 1 件，放在泡泡里。有 3 件要你定。我在盯 0 件。");
++    expect(COPY.boardStatus(1, 3, 0)).toBe("我做好了 1 件，放在看板上。有 3 件要你定。我在盯 0 件。");
+   });
+ 
+   it("AC-9: 静态资源文件哈希与表一致", () => {

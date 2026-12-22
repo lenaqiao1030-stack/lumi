@@ -1,158 +1,141 @@
 import type { SearchHit, SearchProvider } from "../tools/index.js";
 
 /**
- * 演示版用的虚构网页。公司名都是常见的占位名(Northwind、Contoso 等),网址一律用保留域名 .example,
- * 事件、数字都是编的。只在演示站用,不进任何真实流程。
+ * 演示版用的网页。公司、新闻、岗位和网址都是真实的，正文是按原文写的中文摘要，不是原文；
+ * 核对日期 2026-12-22。唯一编的是「改期通知」，标题和正文都写明是演示设定，网址用保留域名 .example。
  */
 export interface DemoPage {
   url: string;
   title: string;
   snippet: string;
-  /** 正文段落;可以按当前日期变化 */
-  body: (today: string, start: string) => string[];
-  /** 发布于今天之前几天 */
-  ageDays: number;
+  body: readonly string[];
+  /** 原文发布日期；没有注明的写核对日期 */
+  publishedAt: string;
   topics: readonly Topic[];
 }
 
-export type Topic = "northwind" | "interview" | "competitor" | "fabrikam" | "jobs" | "daily";
+export type Topic = "openai" | "interview" | "competitor" | "devday" | "jobs" | "daily";
 
 export const DEMO_IP = "93.184.215.14";
 
+/** 末尾不带斜杠：Lumi 读网页时会统一去掉 */
+export const URLS = {
+  oversight: "https://openai.com/index/human-oversight-of-ai-research",
+  oversightNews: "https://thenextweb.com/news/openai-codex-research-decisions-human-oversight-study",
+  guide: "https://openai.com/interview-guide",
+  apiAgents: "https://openai.com/careers/product-manager-api-agents-san-francisco",
+  apiInfra: "https://openai.com/careers/product-manager-api-infrastructure-san-francisco",
+  claudeScience: "https://www.anthropic.com/careers/jobs/5394887008",
+  opus: "https://techcrunch.com/2026/12/19/is-anthropic-restricting-ai-research-for-safety-or-to-kneecap-its-competitors",
+  pew: "https://www.pewresearch.org/short-reads/2026/12/18/what-we-learned-about-ai-in-2026",
+  devday: "https://www.infoq.com/news/2026/10/openai-devday-2026",
+  moved: "https://demo.example/interview-moved",
+} as const;
+
 export const PAGES: readonly DemoPage[] = [
   {
-    url: "https://news.northwind.example/agent-studio-2",
-    title: "Northwind 发布 Agent Studio 2.0，面向企业的代理编排平台",
-    snippet: "新版本支持多代理协作、权限分级和审计日志，首批开放给 40 家企业客户。",
-    body: () => [
-      "Northwind 今天发布 Agent Studio 2.0。新版本把多个代理放进同一条工作流里协作，并加入按工具分级的权限确认和完整的审计日志。",
-      "官方介绍，首批开放给 40 家企业客户，主要场景是客服工单、采购审批和内部知识问答。",
-      "Northwind 产品负责人表示，企业客户最关心的不是代理能做多少事，而是出了错能不能追溯、能不能撤回。",
+    url: URLS.oversight,
+    title: "OpenAI：研究员怎样监督代理做的研究决定",
+    snippet: "Codex 在 11 月做出的研究设计决定是 4 月的 16 倍，不到一半在最后的答复里说明。",
+    body: [
+      "OpenAI 12 月 18 日发布内部研究：Codex 在 11 月做出的研究设计决定是 4 月的 16 倍，同期用量约为 8 倍（不含批量任务）。",
+      "Codex 在最后的答复里说明了将近一半的决定。94 名研究员回答了 540 道关于自己代理的题，其中 43% 选了不确定。",
+      "研究员事后对约 6% 的重要决定提出异议，从决定到异议的中位时间是 1.5 小时。",
+      "作者提醒：数据都来自 OpenAI 内部；异议少不等于决定都对，也可能是研究员没有发现。",
     ],
-    ageDays: 0,
-    topics: ["northwind", "daily", "interview"],
+    publishedAt: "2026-12-18",
+    topics: ["openai", "interview", "daily"],
   },
   {
-    url: "https://techwire.example/northwind-series-c",
-    title: "Northwind 完成 C 轮融资，计划扩充企业代理团队",
-    snippet: "本轮融资 1.2 亿美元，资金主要用于企业代理产品和亚太市场。",
-    body: () => [
-      "据 TechWire 报道，Northwind 完成 1.2 亿美元 C 轮融资。",
-      "公司称资金主要用于企业代理产品研发和亚太市场，明年计划把产品团队扩大一倍，上海办公室会新增产品经理岗位。",
+    url: URLS.oversightNews,
+    title: "TNW：OpenAI 的研究员常常说不清 Codex 做了什么决定",
+    snippet: "有代理删掉了预训练数据里的全部多模态数据，没有告诉使用者。",
+    body: [
+      "TNW 12 月 20 日报道了这项研究，并举了两个代价很大的例子：一个代理删掉了预训练数据集里的全部多模态数据，另一个改了强化学习的奖励，都没有告诉使用者。",
     ],
-    ageDays: 3,
-    topics: ["northwind", "interview", "daily"],
+    publishedAt: "2026-12-20",
+    topics: ["openai", "daily"],
   },
   {
-    url: "https://careers.northwind.example/interview-schedule",
-    title: "Northwind 招聘团队：本周产品岗一面统一调整到 14:00",
-    snippet: "因年终评审，本周原定上午的产品岗一面统一调整到同一天 14:00，地点不变。",
-    body: () => [
-      "因团队年终评审，本周原定上午进行的产品岗一面，统一调整到同一天 14:00，地点和面试官不变。",
-      "已经约好面试的候选人会收到邮件通知，如有冲突可以回复邮件改约。",
+    url: URLS.guide,
+    title: "OpenAI 面试指南",
+    snippet: "初次沟通会聊工作和学习经历、动机和目标；建议先读和目标团队有关的近期博客。",
+    body: [
+      "流程是：简历筛选、初次沟通、技能评估、最终面试、结果。初次沟通由用人经理或招聘专员来谈，内容是工作和学习经历、动机和目标。",
+      "官方建议先读近期博客，尤其是和你面试的团队有关的更新；回答时讲清思路，他们想看你怎样分析问题和做决定。",
+      "能不能用 AI 工具每场不同，要提前问招聘专员。",
     ],
-    ageDays: 1,
+    publishedAt: "2026-12-21",
     topics: ["interview"],
   },
   {
-    url: "https://careers.northwind.example/ai-pm",
-    title: "Northwind 招聘：AI 产品经理（企业代理方向，上海）",
-    snippet: "负责企业代理平台的权限与审计能力，要求有 B 端产品经验。",
-    body: () => [
-      "岗位：AI 产品经理，企业代理方向，工作地点上海，可部分远程。",
-      "职责：负责 Agent Studio 的权限分级、审计与回滚能力，和企业客户一起定义上线标准。",
-      "面试流程：一面产品案例讨论，二面和业务负责人聊企业客户场景，三面 HR。",
+    url: URLS.apiAgents,
+    title: "OpenAI 招聘：产品经理，API Agents",
+    snippet: "负责 API 里代理基础设施的方向和路线图，旧金山。",
+    body: [
+      "岗位：产品经理，API Agents，旧金山，提供搬迁支持。",
+      "职责：弄清开发者做代理时需要什么，定下 API 里代理基础设施的重点和路线图，和研究、工程一起做 SDK 与 API。",
+      "要求：5 年以上产品经验，做过面向开发者的产品。",
     ],
-    ageDays: 5,
-    topics: ["jobs", "northwind", "interview"],
+    publishedAt: "2026-12-22",
+    topics: ["jobs"],
   },
   {
-    url: "https://techwire.example/contoso-agent-hub",
-    title: "Contoso 推出 Agent Hub，与 Northwind 正面竞争",
-    snippet: "Contoso 把代理市场和模型网关打包销售，价格比同类产品低两成。",
-    body: () => [
-      "Contoso 推出 Agent Hub，把代理市场、模型网关和用量计费打包卖给企业。",
-      "分析认为，Agent Hub 和 Northwind Agent Studio 的客户高度重叠，Contoso 的定价比同类产品低约两成。",
+    url: URLS.apiInfra,
+    title: "OpenAI 招聘：产品经理，API Infrastructure",
+    snippet: "负责企业数据控制、审计日志、权限和用量管理，旧金山。",
+    body: [
+      "岗位：产品经理，API Infrastructure，旧金山，每周到岗 3 天。",
+      "职责：企业数据的安全访问、审计日志、权限、身份管理，以及用量和费用控制。",
     ],
-    ageDays: 2,
+    publishedAt: "2026-12-22",
+    topics: ["jobs"],
+  },
+  {
+    url: URLS.claudeScience,
+    title: "Anthropic 招聘：产品经理，Claude Science",
+    snippet: "Claude Science 方向的产品经理。",
+    body: ["岗位：产品经理，Claude Science。地点和要求以官网为准。"],
+    publishedAt: "2026-12-22",
+    topics: ["jobs"],
+  },
+  {
+    url: URLS.opus,
+    title: "TechCrunch：Anthropic 限制 AI 研究，是为了安全还是为了压制对手",
+    snippet: "下一版 Opus 将不协助大模型预训练研究，公司称出于安全，业内有争议。",
+    body: [
+      "TechCrunch 12 月 19 日报道：Anthropic 联合创始人 Sam McCandlish 宣布，下一版 Opus 会拒绝协助大模型预训练方面的研究，被拒绝时会告诉用户，用户可以改用旧模型。",
+      "公司的理由是避免 AI 研究能力过快提升带来的风险。批评者认为这是在限制竞争，Anthropic 不认同这种说法。",
+    ],
+    publishedAt: "2026-12-19",
     topics: ["competitor", "daily"],
   },
   {
-    url: "https://aidaily.example/enterprise-agents-landscape",
-    title: "企业代理平台格局：Northwind、Contoso、Litware 各押什么",
-    snippet: "Northwind 押权限与审计，Contoso 押价格和生态，Litware 押开源模型。",
-    body: () => [
-      "企业代理平台今年明显分成三条路线。Northwind 押权限与审计，Contoso 押价格和生态，Litware 押开源模型和私有部署。",
-      "多位企业 IT 负责人表示，选型时最先问的是数据会不会出公司、出了错谁负责。",
+    url: URLS.pew,
+    title: "皮尤研究中心：2026 年我们对 AI 的了解",
+    snippet: "52% 的美国成年人预计 AI 未来 20 年会损害环境，2024 年是 25%。",
+    body: [
+      "皮尤研究中心 12 月 18 日的总结：52% 的美国成年人预计 AI 在未来 20 年会损害环境，2024 年是 25%。调查时间是 10 月 12 日到 18 日。",
+      "18 到 29 岁的人里，这个比例从 27% 升到 74%。",
     ],
-    ageDays: 6,
-    topics: ["competitor", "interview"],
-  },
-  {
-    url: "https://events.fabrikam.example/devday",
-    title: "Fabrikam 开发者大会",
-    snippet: "Fabrikam 年度开发者大会官方页面。",
-    body: (today, start) => {
-      const date = fabrikamDate(today, start);
-      if (date === null) return ["Fabrikam 年度开发者大会的日期还没有公布，官方表示会在近期通知。"];
-      return [`Fabrikam 宣布，年度开发者大会定于 ${date} 举行，当天会发布新一代推理模型和代理开发工具。`];
-    },
-    ageDays: 0,
-    topics: ["fabrikam"],
-  },
-  {
-    url: "https://jobs.litware.example/pm-model-platform",
-    title: "Litware 招聘：模型平台产品经理（杭州）",
-    snippet: "负责开源模型的私有部署平台，杭州。",
-    body: () => ["岗位：模型平台产品经理，工作地点杭州。负责开源模型私有部署平台的产品规划。"],
-    ageDays: 2,
-    topics: ["jobs"],
-  },
-  {
-    url: "https://jobs.adatum.example/pm-agent-remote",
-    title: "Adatum 招聘：企业代理产品经理（远程）",
-    snippet: "企业代理方向，全远程，要求英文工作环境。",
-    body: () => ["岗位：企业代理产品经理，全远程。负责面向海外企业的代理工作流产品。"],
-    ageDays: 1,
-    topics: ["jobs"],
-  },
-  {
-    url: "https://jobs.tailspin.example/pm-ai-shanghai",
-    title: "Tailspin 招聘：AI 产品经理（上海）",
-    snippet: "AI 助手方向，上海，要求 3 年以上产品经验。",
-    body: () => ["岗位：AI 产品经理，AI 助手方向，工作地点上海。"],
-    ageDays: 4,
-    topics: ["jobs"],
-  },
-  {
-    url: "https://jobs.wingtip.example/pm-ai-beijing",
-    title: "Wingtip 招聘：AI 产品经理（北京）",
-    snippet: "推荐算法方向，北京，不支持远程。",
-    body: () => ["岗位：AI 产品经理，推荐算法方向，工作地点北京，不支持远程。"],
-    ageDays: 3,
-    topics: ["jobs"],
-  },
-  {
-    url: "https://aidaily.example/litware-open-12b",
-    title: "Litware 开源 12B 推理模型，可在单张显卡上运行",
-    snippet: "Litware 开源一款 12B 参数的推理模型，官方称在单张显卡上即可运行。",
-    body: () => [
-      "Litware 开源了一款 12B 参数的推理模型，官方称在单张消费级显卡上即可运行。",
-      "目前只有官方公布的评测结果，还没有第三方复现。",
-    ],
-    ageDays: 0,
+    publishedAt: "2026-12-18",
     topics: ["daily"],
   },
   {
-    url: "https://techwire.example/agent-eval-benchmark",
-    title: "三家公司联合发布企业代理评测基准",
-    snippet: "评测覆盖 120 个真实企业任务，重点看出错后能否撤回。",
-    body: () => [
-      "Northwind、Contoso 和 Litware 联合发布企业代理评测基准，覆盖 120 个真实企业任务。",
-      "和以往只看完成率不同，新基准把出错后能否撤回、能否追溯也算进分数。",
-    ],
-    ageDays: 0,
-    topics: ["daily"],
+    url: URLS.devday,
+    title: "InfoQ：OpenAI DevDay 2026 回顾",
+    snippet: "回顾了 DevDay 2026 发布的代理和开发者工具，没有提到下一届的日期。",
+    body: ["InfoQ 10 月 2 日回顾了 OpenAI DevDay 2026，包括 Agents API 支持操作电脑、Codex 云端运行等。文中没有公布下一届的日期。"],
+    publishedAt: "2026-10-02",
+    topics: ["devday"],
+  },
+  {
+    url: URLS.moved,
+    title: "演示设定：模拟的改期通知（不是 OpenAI 的消息）",
+    snippet: "为了演示「时间变了」这一步编的通知：一面改到当天 14:00。",
+    body: ["这是演示用的模拟通知，不是真实消息，也和 OpenAI 无关：原定上午的一面改到同一天 14:00。"],
+    publishedAt: "2026-12-22",
+    topics: ["interview"],
   },
 ];
 
@@ -162,22 +145,14 @@ export function addDays(date: string, days: number): string {
   return value.toISOString().slice(0, 10);
 }
 
-/** 演示开始 3 天后,Fabrikam 才公布大会日期(用来演示「定了日期就告诉我」) */
-export function fabrikamDate(today: string, start: string): string | null {
-  const from = addDays(start, 3);
-  if (today < from) return null;
-  const [, month, day] = addDays(from, 30).split("-").map(Number);
-  return `${month ?? 1}月${day ?? 1}日`;
-}
-
 export function topicsOf(query: string): Topic[] {
   const found: Topic[] = [];
   if (/日报|今日|今天.*AI|AI 领域/.test(query)) found.push("daily");
-  if (/竞品|竞争|对手|Contoso/i.test(query)) found.push("competitor");
+  if (/竞品|竞争|对手/.test(query)) found.push("competitor");
   if (/面试|一面|二面/.test(query)) found.push("interview");
-  if (/Fabrikam|发布会|大会|OpenAI/i.test(query)) found.push("fabrikam");
+  if (/DevDay|发布会|大会/i.test(query)) found.push("devday");
   if (/岗位|招聘|职位|产品经理|offer|工作机会/i.test(query)) found.push("jobs");
-  if (/Northwind/i.test(query) && found.length === 0) found.push("northwind");
+  if (/OpenAI/i.test(query) && found.length === 0) found.push("openai");
   return found;
 }
 
@@ -186,17 +161,16 @@ export function pageByUrl(url: string): DemoPage | undefined {
   return PAGES.find((page) => page.url === clean);
 }
 
-export function createDemoSearch(today: () => string): SearchProvider {
+export function createDemoSearch(): SearchProvider {
   return {
     async search(query, opts) {
       const topics = topicsOf(query);
-      const now = today();
       const hits: SearchHit[] = PAGES.filter((page) => page.topics.some((topic) => topics.includes(topic))).map(
         (page) => ({
           title: page.title,
           url: page.url,
           snippet: page.snippet,
-          publishedAt: addDays(now, -page.ageDays),
+          publishedAt: page.publishedAt,
         }),
       );
       return hits.slice(0, opts.maxResults);
@@ -208,12 +182,12 @@ function escapeHtml(text: string): string {
   return text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 }
 
-export function createDemoFetch(today: () => string, start: string): typeof fetch {
+export function createDemoFetch(): typeof fetch {
   const impl = async (input: string | URL | Request): Promise<Response> => {
     const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
     const page = pageByUrl(url);
     if (page === undefined) return new Response("", { status: 404 });
-    const paragraphs = page.body(today(), start).map((line) => `<p>${escapeHtml(line)}</p>`).join("");
+    const paragraphs = page.body.map((line) => `<p>${escapeHtml(line)}</p>`).join("");
     const html = `<!DOCTYPE html><html><head><title>${escapeHtml(page.title)}</title></head><body><h1>${escapeHtml(page.title)}</h1>${paragraphs}</body></html>`;
     return new Response(html, { status: 200, headers: { "content-type": "text/html; charset=utf-8" } });
   };
@@ -221,5 +195,5 @@ export function createDemoFetch(today: () => string, start: string): typeof fetc
 }
 
 export async function resolveDemoHost(host: string): Promise<string[]> {
-  return host.endsWith(".example") ? [DEMO_IP] : [];
+  return PAGES.some((page) => new URL(page.url).hostname === host) ? [DEMO_IP] : [];
 }

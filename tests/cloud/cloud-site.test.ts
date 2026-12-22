@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 import type { CloudDb } from "../../src/cloud/db.js";
 import { CloudClient, CODE, formOf, memoryDb, pendingCard, withCloud } from "../helpers/cloud-harness.js";
 
-const INTERVIEW = "12月29日上午 10 点去 Northwind 面试";
+const INTERVIEW = "12月29日上午 10 点去 OpenAI 面试";
 
 async function addInterview(client: CloudClient): Promise<void> {
   expect((await client.say(INTERVIEW)).status).toBe(303);
@@ -61,11 +61,11 @@ describe("P-37 真实版：邀请与多用户", () => {
       await b.join();
       await addInterview(a);
       const mine = await a.get("/");
-      expect(mine.body).toContain("Northwind 面试");
+      expect(mine.body).toContain("OpenAI 面试");
       const id = /href="\/todos\/(t_[a-z0-9]{12})"/.exec(mine.body)?.[1] ?? "";
       expect(id).not.toBe("");
-      expect((await b.get("/")).body).not.toContain("Northwind");
-      expect((await b.get("/chat")).body).not.toContain("Northwind");
+      expect((await b.get("/")).body).not.toContain("OpenAI");
+      expect((await b.get("/chat")).body).not.toContain("OpenAI");
       expect((await b.get(`/todos/${id}`)).status).toBe(404);
     });
   });
@@ -83,7 +83,7 @@ describe("P-37 真实版：邀请与多用户", () => {
     await withCloud(async ({ port }) => {
       const response = await fetch(`http://127.0.0.1:${String(port)}/`, { headers: { cookie: `lumi_visitor=${token}` } });
       const body = await response.text();
-      expect(body).toContain("Northwind 面试");
+      expect(body).toContain("OpenAI 面试");
       expect(body).toContain("还能说 4 句");
     }, { db });
   });
@@ -124,7 +124,7 @@ describe("P-37 真实版：邀请与多用户", () => {
       await client.join();
       await addInterview(client);
       expect((await client.post("/my-data/delete", {}, "https://evil.example")).status).toBe(403);
-      expect((await client.get("/")).body).toContain("Northwind");
+      expect((await client.get("/")).body).toContain("OpenAI");
       expect((await client.get("/my-data/delete")).body).toContain("不能恢复");
       expect((await client.post("/my-data/delete")).status).toBe(303);
       expect((await client.get("/")).body).toBe("DEMO");
@@ -188,7 +188,7 @@ describe("P-37 真实版：邀请与多用户", () => {
     expect(failures).toBe(1);
     await withCloud(async ({ port }) => {
       const response = await fetch(`http://127.0.0.1:${String(port)}/`, { headers: { cookie: `lumi_visitor=${token}` } });
-      expect(await response.text()).toContain("Northwind 面试");
+      expect(await response.text()).toContain("OpenAI 面试");
     }, { db });
   });
 

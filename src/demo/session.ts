@@ -79,7 +79,7 @@ export async function createDemoSession(now: () => Date = () => new Date()): Pro
   const { fs, files } = createMemoryFs();
   const store = createFileStore("data", fs);
   const start = localDate(now());
-  // 模型、搜索、网页用的「今天」要跟随演示时钟(快进后会变),从时钟文件里算
+  // 模型用的「今天」要跟随演示时钟(快进后会变),从时钟文件里算
   const clockNow = (): Date => {
     const text = files.get("data/clock.json");
     let offset = 0;
@@ -92,8 +92,7 @@ export async function createDemoSession(now: () => Date = () => new Date()): Pro
     }
     return new Date(now().getTime() + offset);
   };
-  const today = (): string => localDate(clockNow());
-  const model = createDemoModel({ start });
+  const model = createDemoModel({ today: () => localDate(clockNow()) });
   const controller = new AbortController();
   let resolveHandler: (handler: (req: AppRequest) => Promise<AppResponse>) => void = () => {};
   const ready = new Promise<(req: AppRequest) => Promise<AppResponse>>((resolve) => {
@@ -112,12 +111,12 @@ export async function createDemoSession(now: () => Date = () => new Date()): Pro
     stdout: () => {},
     stderr: () => {},
     writeTrace: () => {},
-    fetchImpl: createDemoFetch(today, start),
+    fetchImpl: createDemoFetch(),
     resolveHost: resolveDemoHost,
     signal: controller.signal,
     now,
     model,
-    searchProvider: createDemoSearch(today),
+    searchProvider: createDemoSearch(),
     writeFile: (path, content) => {
       files.set(normalize(path), content);
     },

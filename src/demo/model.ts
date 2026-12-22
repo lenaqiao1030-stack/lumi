@@ -1,5 +1,5 @@
 import type { Message, ModelClient, ModelResponse, ToolCall } from "../agent/index.js";
-import { addDays, fabrikamDate, pageByUrl } from "./web.js";
+import { addDays, pageByUrl, URLS } from "./web.js";
 
 /**
  * 演示版的「预设回答」模型:不调用任何真实模型,按提示词里的角色和用户这句话返回固定格式的结果。
@@ -186,14 +186,13 @@ function chatReply(view: ChatView): unknown {
   }
   if (view.hasEntry && view.todos.length > 0) {
     const todo = view.todos.find((item) => /面/.test(item.title)) ?? view.todos[0];
-    const company = companyOf(view.entryText) ?? "这家公司";
     return {
       reply: `有用。确认后我把它写进「${todo?.title ?? ""}」的速览，面试前一起看。`,
       intent: "note",
       card: {
         kind: "note",
         todoId: todo?.id ?? "",
-        text: clip(`${company} 新版本主打权限分级和审计，面试聊产品时可以拿来举例`, 60),
+        text: "聊代理产品时可以举这个例子：代理替人做的决定，要能看见、能确认、能追溯",
       },
     };
   }
@@ -286,18 +285,15 @@ function cite(pages: Page[], url: string): string | null {
 }
 
 export interface DemoModelOptions {
-  /** 演示开始那天(Fabrikam 在开始 3 天后才公布日期) */
-  start: string;
+  /** 演示时钟的今天 */
+  today: () => string;
 }
 
 export function createDemoModel(options: DemoModelOptions): ModelClient & { inflight(): number } {
   let busy = 0;
-  let lastToday = options.start;
   const checks = new Map<string, number>();
 
   function researcher(system: string, messages: Message[]): ModelResponse {
-    const today = /今天是 (\d{4}-\d{2}-\d{2})/.exec(system)?.[1];
-    if (today !== undefined) lastToday = today;
     const daily = system.includes("日报研究员");
     const query = daily ? "AI 领域 今日 日报" : (/要查的是:(.+)$/m.exec(system)?.[1] ?? messages[0]?.content ?? "");
     const tools = messages.filter((message) => message.role === "tool");
@@ -329,47 +325,34 @@ export function createDemoModel(options: DemoModelOptions): ModelClient & { infl
     const none = { outcome: "no_change", timeChange: null, body: null };
 
     if (/面试|一面/.test(query + targetTitle) && date !== null && time !== null && time < "12:00") {
-      const days = (Date.parse(date) - Date.parse(lastToday)) / 86_400_000;
-      const id = cite(pages, "https://careers.northwind.example/interview-schedule");
+      const days = (Date.parse(date) - Date.parse(options.today())) / 86_400_000;
+      const id = cite(pages, URLS.moved);
       if (days >= 0 && days <= 2 && id !== null) {
         return {
           outcome: "relevant",
           timeChange: { date, time: "14:00" },
-          body: `Northwind 招聘团队通知，本周产品岗一面统一改到当天 14:00，地点不变[${id}]`,
+          body: `演示设定（模拟）：一面改到当天 14:00[${id}]`,
         };
       }
     }
-    if (count > 1) {
-      const fabrikam = /Fabrikam|大会|发布会/i.test(query) ? cite(pages, "https://events.fabrikam.example/devday") : null;
-      const day = fabrikamDate(lastToday, options.start);
-      if (fabrikam !== null && day !== null && !checks.has("fabrikam-told")) {
-        checks.set("fabrikam-told", 1);
-        return { outcome: "relevant", timeChange: null, body: `Fabrikam 宣布开发者大会定于 ${day} 举行[${fabrikam}]` };
-      }
-      return none;
-    }
-    if (/竞品|Contoso/i.test(query)) {
-      const id = cite(pages, "https://techwire.example/contoso-agent-hub");
-      if (id !== null) return { outcome: "weak", timeChange: null, body: `Contoso 推出 Agent Hub，和 Northwind 客户高度重叠，定价低约两成[${id}]` };
-    }
-    if (/Northwind/i.test(query)) {
-      const id = cite(pages, "https://news.northwind.example/agent-studio-2") ?? cite(pages, "https://techwire.example/northwind-series-c");
-      if (id !== null) return { outcome: "weak", timeChange: null, body: `Northwind 近期发布 Agent Studio 2.0 并完成 C 轮融资，面试可能会聊到[${id}]` };
-    }
-    if (/岗位|招聘|产品经理/.test(query)) {
-      const id = cite(pages, "https://jobs.litware.example/pm-model-platform") ?? cite(pages, "https://jobs.adatum.example/pm-agent-remote");
-      if (id !== null) return { outcome: "weak", timeChange: null, body: `Litware、Adatum 新开放模型平台和企业代理方向的产品经理岗位[${id}]` };
-    }
+    if (count > 1) return none;
+    const weak = (url: string, body: string): unknown => {
+      const id = cite(pages, url);
+      return id === null ? none : { outcome: "weak", timeChange: null, body: `${body}[${id}]` };
+    };
+    if (/竞品|竞争|对手/.test(query)) return weak(URLS.opus, "Anthropic 宣布下一版 Opus 不协助大模型预训练研究，业内对动机有争议");
+    if (/DevDay|发布会|大会/i.test(query)) return weak(URLS.devday, "DevDay 2026 的回顾里没有提到下一届日期，还没有公布");
+    if (/面试/.test(query)) return weak(URLS.guide, "官方面试指南说，初次沟通聊经历、动机和目标，并建议先读和目标团队有关的近期博客");
+    if (/岗位|招聘|产品经理/.test(query)) return weak(URLS.apiAgents, "OpenAI 官网在招 API Agents、API Infrastructure 方向的产品经理");
     return none;
   }
 
   function brief(content: string): unknown {
     const pages = materials(content);
     const rows: { url: string; text: string; needsDecision: boolean }[] = [
-      { url: "https://careers.northwind.example/interview-schedule", text: "招聘团队通知本周产品岗一面统一改到当天 14:00", needsDecision: false },
-      { url: "https://news.northwind.example/agent-studio-2", text: "Northwind 发布 Agent Studio 2.0，主打多代理协作和审计", needsDecision: false },
-      { url: "https://techwire.example/northwind-series-c", text: "Northwind 完成 1.2 亿美元 C 轮融资，上海要扩产品团队", needsDecision: false },
-      { url: "https://techwire.example/contoso-agent-hub", text: "Contoso 推出 Agent Hub，与 Northwind 正面竞争", needsDecision: false },
+      { url: URLS.moved, text: "演示设定（模拟）：一面改到当天 14:00", needsDecision: false },
+      { url: URLS.oversight, text: "OpenAI 发现研究员常常说不清 Codex 替自己做了哪些决定", needsDecision: false },
+      { url: URLS.guide, text: "官方指南：初次沟通聊经历、动机和目标，先读近期博客", needsDecision: false },
     ];
     const recent = rows.flatMap((row) => {
       const id = cite(pages, row.url);
@@ -383,11 +366,11 @@ export function createDemoModel(options: DemoModelOptions): ModelClient & { infl
     return {
       recent,
       questions: [
-        { text: "企业客户为什么最在意出错能不能撤回" },
-        { text: "怎么给代理的工具调用设计权限分级" },
-        { text: "Agent Studio 和 Contoso Agent Hub 怎么比" },
-        { text: "说一个你定义过上线标准的项目" },
-        { text: "怎么衡量一个企业代理产品做得好不好" },
+        { text: "介绍你的经历，以及为什么想来 OpenAI" },
+        { text: "代理替人做了决定，产品上怎么让人看得见、改得了" },
+        { text: "什么事代理可以自己做，什么事必须先问人" },
+        { text: "说一个你在信息不全时做的产品决定" },
+        { text: "你怎么判断一个代理产品可以上线" },
       ],
     };
   }
@@ -395,10 +378,9 @@ export function createDemoModel(options: DemoModelOptions): ModelClient & { infl
   function list(content: string): unknown {
     const pages = materials(content);
     const rows = [
-      { url: "https://careers.northwind.example/ai-pm", title: "Northwind · AI 产品经理（企业代理）", meta: "上海 · 可部分远程" },
-      { url: "https://jobs.litware.example/pm-model-platform", title: "Litware · 模型平台产品经理", meta: "杭州" },
-      { url: "https://jobs.adatum.example/pm-agent-remote", title: "Adatum · 企业代理产品经理", meta: "全远程" },
-      { url: "https://jobs.tailspin.example/pm-ai-shanghai", title: "Tailspin · AI 产品经理（AI 助手）", meta: "上海" },
+      { url: URLS.apiAgents, title: "OpenAI · 产品经理，API Agents", meta: "旧金山 · 提供搬迁支持" },
+      { url: URLS.apiInfra, title: "OpenAI · 产品经理，API Infrastructure", meta: "旧金山 · 每周到岗 3 天" },
+      { url: URLS.claudeScience, title: "Anthropic · 产品经理，Claude Science", meta: "地点以官网为准" },
     ];
     return {
       items: rows.flatMap((row) => {
@@ -420,66 +402,48 @@ export function createDemoModel(options: DemoModelOptions): ModelClient & { infl
       return id;
     };
     const cards: unknown[] = [];
-    const nw = "https://news.northwind.example/agent-studio-2";
-    const fund = "https://techwire.example/northwind-series-c";
-    if (has(nw)) {
-      const a = idOf(nw);
-      const b = has(fund) ? idOf(fund) : null;
+    if (has(URLS.oversight)) {
+      const a = idOf(URLS.oversight);
+      const b = has(URLS.oversightNews) ? idOf(URLS.oversightNews) : null;
       cards.push({
         id: "c1",
         tier: "lead",
-        title: "Northwind 发布 Agent Studio 2.0",
+        title: "OpenAI：研究员常说不清 Codex 做了什么决定",
         body: [
-          `简单说就是：Northwind 把企业里的多个代理放进同一条工作流协作，并给每个工具加上分级确认和完整审计日志[${a}]。`,
-          `首批开放给 40 家企业客户，场景集中在客服工单、采购审批和内部知识问答[${a}]。`,
-          b === null
-            ? "官方强调，企业最在意的不是代理能做多少事，而是出了错能不能追溯、能不能撤回。"
-            : `这家公司 3 天前刚完成 1.2 亿美元 C 轮融资，钱主要投在企业代理和亚太市场，上海办公室会新增产品岗位[${b}]。`,
-          "为什么现在值得知道：企业代理的竞争点正在从功能多少，转向权限、审计和回滚这些让企业敢用的能力。",
+          `OpenAI 12月18日发布内部研究：Codex 在 11 月做出的研究设计决定是 4 月的 16 倍，同期用量约为 8 倍[${a}]。`,
+          `94 名研究员回答关于自己代理的 540 道题，43% 选了「不确定」；Codex 只在最后的答复里说明了将近一半的决定[${a}]。`,
+          ...(b === null ? [] : [`TNW 举例：有代理删掉了预训练数据里的全部多模态数据，没有告诉使用者[${b}]。`]),
+          "为什么现在值得知道：代理能做的事越来越多，难点正在变成让人看得见、能确认、能追溯。",
         ].join("\n"),
         attribution: "confirmed",
-        forYou: "和你在找的企业代理方向直接相关，这类发布常是面试话题。",
-        suggestedTasks: [{ kind: "track", label: "盯 Northwind 后续消息" }],
+        forYou: "和你要面的公司、你找的 Agent 方向都直接相关，适合准备成一个产品案例。",
+        suggestedTasks: [{ kind: "track", label: "盯 OpenAI 代理监督的后续" }],
       });
     }
-    const open = "https://aidaily.example/litware-open-12b";
-    if (has(open)) {
-      const id = idOf(open);
+    if (has(URLS.opus)) {
+      const id = idOf(URLS.opus);
       cards.push({
         id: `c${cards.length + 1}`,
         tier: "brief",
-        title: "Litware 开源 12B 推理模型",
-        body: `Litware 开源一款 12B 参数的推理模型，官方称单张消费级显卡就能运行，目前只有官方评测，还没有第三方复现[${id}]。`,
+        title: "Anthropic 下一版 Opus 将限制预训练研究",
+        body: `TechCrunch 12月19日报道，Anthropic 宣布下一版 Opus 会拒绝协助大模型预训练研究，用户会收到提示，可以改用旧模型[${id}]。`,
         attribution: "reported",
-        boundary: "性能数字来自官方，还没有独立评测。",
+        boundary: "公司说是为了安全，批评者说是限制竞争，动机没有定论。",
       });
     }
-    const bench = "https://techwire.example/agent-eval-benchmark";
-    if (has(bench)) {
-      const id = idOf(bench);
+    if (has(URLS.pew)) {
+      const id = idOf(URLS.pew);
       cards.push({
         id: `c${cards.length + 1}`,
         tier: "brief",
-        title: "企业代理有了新评测基准",
-        body: `三家公司联合发布企业代理评测基准，覆盖 120 个真实企业任务，出错后能否撤回、能否追溯也计入分数[${id}]。`,
-        attribution: "reported",
-        boundary: "只有发布方的介绍，评测细节还没公开。",
-      });
-    }
-    const hub = "https://techwire.example/contoso-agent-hub";
-    if (has(hub) && cards.length < 4) {
-      const id = idOf(hub);
-      cards.push({
-        id: `c${cards.length + 1}`,
-        tier: "brief",
-        title: "Contoso 推出 Agent Hub",
-        body: `Contoso 把代理市场、模型网关和用量计费打包卖给企业，定价比同类产品低约两成，客户和 Northwind 高度重叠[${id}]。`,
-        attribution: "reported",
-        boundary: "价格对比来自媒体分析，不是官方数字。",
+        title: "皮尤：52% 的美国人预计 AI 会损害环境",
+        body: `皮尤研究中心 12月18日总结：52% 的美国成年人预计 AI 未来 20 年会损害环境，2024 年是 25%；18 到 29 岁的人里是 74%[${id}]。`,
+        attribution: "confirmed",
+        boundary: "这是人们的看法，不是对 AI 实际环境影响的测量。",
       });
     }
     return {
-      summary: cards.length > 0 ? "企业代理开始拼权限和审计，Northwind 发了新版本。" : "今天没有值得写的大事。",
+      summary: cards.length > 0 ? "代理替人做的决定变多了，怎么让人看得见成了新问题。" : "今天没有值得写的大事。",
       cards,
       sources,
     };

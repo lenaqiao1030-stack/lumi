@@ -12,12 +12,12 @@ export function demoSteps(start: string): string[] {
   const interview = monthDay(addDays(start, 7));
   const second = monthDay(addDays(start, 14));
   return [
-    "点右下角的 Lumi，说「在找工作，想这个月拿到 AI 产品经理的 offer。偏企业代理和模型平台，上海、杭州或远程都可以」，点「确认」",
-    `说「${interview}上午 10 点去 Northwind 面试」，点「加入待办」，看 Lumi 马上去查的第一次追踪`,
+    "点右下角的 Lumi，说「在找工作，想这个月拿到 AI 产品经理的 offer。偏 Agent 和开发者平台，国内或海外都可以」，点「确认」",
+    `说「${interview}上午 10 点去 OpenAI 面试」，点「加入待办」，看 Lumi 马上去查的第一次追踪`,
     "说「帮我给 HR 发封邮件」，看 Lumi 直说做不到",
-    "说「Fabrikam 开发者大会定了日期就告诉我」，点「开始追踪」",
-    "打开「演示时钟」，点 4 次「快进 1 天」（看板还没有今天的早报时，再点「现在生成早报」）；回看板，点早报里 Northwind 那条新闻，再点右下角的 Lumi 问「这条对我的面试有用吗」，点「写进速览」",
-    "在演示时钟点「跳到下一个到点」，直到看板上 Lumi 说「有 1 件要你定」，看它冒出的泡泡；速览写好了会安静地挂在面试待办下面",
+    "说「OpenAI 下一届 DevDay 定了日期就告诉我」，点「开始追踪」",
+    "打开「演示时钟」，点 4 次「快进 1 天」（看板还没有今天的早报时，再点「现在生成早报」）；回看板，点早报里 OpenAI 那条新闻，再点右下角的 Lumi 问「这条对我的面试有用吗」，点「写进速览」",
+    "在演示时钟点「跳到下一个到点」，直到看板上 Lumi 说「有 1 件要你定」，看它冒出的泡泡（改期是模拟的）；速览写好了会安静地挂在面试待办下面",
     "点泡泡下面的「改日期」→「确定」（手机上先点开泡泡），再点进面试待办，看速览和追踪记录",
     `继续「跳到下一个到点」到面试当天，给面试打勾，在「怎么样了」里说「一面过了，二面${second}上午 10 点」，点「记下」`,
   ];
@@ -50,7 +50,7 @@ export function renderDemoBar(input: { start: string; restarted: boolean }): str
     `<style>${STYLE}</style>`,
     '<div class="lumi-demo-bar" role="note">',
     "<strong>Lumi 演示版</strong>",
-    "<span>虚构数据 · 预设回答</span>",
+    "<span>真实新闻和岗位 · 预设回答 · 改期是模拟的</span>",
     note,
     '<a href="/demo">演示时钟</a>',
     '<form method="post" action="/demo-restart"><button type="submit">重新开始</button></form>',

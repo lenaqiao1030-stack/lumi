@@ -1,4 +1,4 @@
-// Lumi 前端：光泡、交付泡泡、开屏、对话板块与音效。页面不依赖它也能完整使用。
+// Lumi 前端：光泡、待确认泡泡、开屏、对话板块与音效。页面不依赖它也能完整使用。
 (() => {
   "use strict";
   const doc = document;
@@ -188,7 +188,7 @@
       right.className = "col-r";
       field = doc.createElement("div");
       field.className = "lumi-field";
-      field.setAttribute("aria-label", "Lumi 和它做好的东西");
+      field.setAttribute("aria-label", "Lumi 和要你定的事");
       right.append(field);
       for (const node of Array.from(main.children)) {
         if (node.matches(".news")) right.append(node);
@@ -425,8 +425,8 @@ void main(){
   let sc = 1;
   let chatOpen = false;
   const P = { x: -1e4, y: -1e4, vx: 0, vy: 0, t: 0, in: false };
-  const SLOTS = [[0.74, 0.24], [0.86, 0.72], [0.48, 0.14], [0.16, 0.2], [0.66, 0.9], [0.92, 0.36]];
-  const SLOTS_M = [[0.76, 0.26], [0.82, 0.76], [0.42, 0.14], [0.1, 0.2], [0.56, 0.9], [0.94, 0.5]];
+  const SLOTS = [[0.72, 0.22], [0.8, 0.68]];
+  const SLOTS_M = [[0.76, 0.26], [0.8, 0.76]];
   function fieldRect() {
     return field ? field.getBoundingClientRect() : null;
   }
@@ -530,7 +530,8 @@ void main(){
           b.vx = Math.cos(b.dir) * 150;
           b.vy = Math.sin(b.dir) * 150;
           kick(lumi, b.dir + Math.PI, 0.06);
-          play(b.kind === "decide" ? "ask" : "deliver");
+          play("ask");
+          if (!RM) kick(b, -Math.PI / 2, 0.09);
           lumi.flash = 0.6;
         }
       } else if (b.state === "pop") {
@@ -549,7 +550,7 @@ void main(){
           fxx += Math.sin(T * 0.31 + b.seed * 20) * 10;
           fyy += Math.cos(T * 0.27 + b.seed * 13) * 8;
         }
-        if (P.in && !RM && b.alpha > 0.3) {
+        if (P.in && !RM && b.alpha > 0.3 && b.kind !== "decide") {
           const dx = b.x - P.x;
           const dy = b.y - P.y;
           const d = Math.hypot(dx, dy);
@@ -634,6 +635,7 @@ void main(){
       const b = B[i];
       if (b.dead) {
         if (b.lab) b.lab.remove();
+        if (b.ask) b.ask.remove();
         B.splice(i, 1);
         continue;
       }
@@ -651,6 +653,11 @@ void main(){
         b.lab.style.transform = `translate(${b.x - b.lw}px,${b.y - b.lw}px) scale(${s.toFixed(3)})`;
         b.lab.style.opacity = b.state === "bud" ? "0" : String(b.alpha);
         b.lab.style.pointerEvents = b.alpha > 0.6 && b.state === "live" ? "auto" : "none";
+      }
+      if (b.ask) {
+        b.ask.style.transform = `translate(${b.x}px,${b.y + b.r + 8}px) translateX(-50%)`;
+        b.ask.style.opacity = b.state === "live" ? String(b.alpha) : "0";
+        b.ask.style.pointerEvents = b.alpha > 0.6 && b.state === "live" ? "auto" : "none";
       }
     }
     if (phase === "reveal") {
@@ -688,12 +695,6 @@ void main(){
       d.l -= dt;
     }
     for (let i = drops.length - 1; i >= 0; i--) if (drops[i].l <= 0) drops.splice(i, 1);
-    for (const b of B) {
-      if (b.kind === "decide" && b.state === "live" && T - (b.nudge || 0) > 11) {
-        b.nudge = T;
-        kick(b, -Math.PI / 2, 0.045);
-      }
-    }
   }
   function burst(b) {
     const n = Math.round(14 + b.r * 0.25);
@@ -837,7 +838,7 @@ void main(){
     cx.globalAlpha = 1;
   }
 
-  /* ---------- suggestions become bubbles on the board ---------- */
+  /* ---------- only what needs your decision becomes a bubble ---------- */
   const sheet = doc.createElement("div");
   sheet.className = "lumi-sheet";
   sheet.hidden = true;
@@ -845,35 +846,14 @@ void main(){
   sheet.setAttribute("aria-label", "Lumi 的建议");
   doc.body.append(sheet);
   const holder = doc.querySelector(".suggestions");
-  function cutTitle(text) {
-    const s = text.trim();
-    return s.length > 9 ? s.slice(0, 9) + "…" : s;
-  }
-  function readCards() {
-    if (!holder) return [];
-    const out = [];
-    for (const art of Array.from(holder.querySelectorAll(".suggestion"))) {
-      const forms = Array.from(art.querySelectorAll("form")).map((f) => f.getAttribute("action") || "");
-      const m = forms.map((a) => /^\/suggestions\/([A-Za-z0-9_]+)\/(view|keep|retain)$/.exec(a)).find(Boolean);
-      if (!m) continue;
-      const ps = Array.from(art.querySelectorAll(":scope > p")).map((p) => (p.textContent || "").trim());
-      const head = ps[0] || "";
-      const title = head.includes("·") ? head.split("·").slice(1).join("·").trim() : ps[1] || "";
-      let label;
-      let kind;
-      if (m[2] === "view") {
-        kind = "ready";
-        label = { i: "已备好 · " + (ps[1] || ""), b: (ps[1] || "资料") + "好了", s: cutTitle(title) };
-      } else if (m[2] === "keep") {
-        kind = "decide";
-        label = { i: "待确认", b: "要你定", s: cutTitle(title) };
-      } else {
-        kind = "trim";
-        label = { i: "建议清理", b: ps[2] || "放了很久", s: cutTitle(ps[1] || "") };
-      }
-      out.push({ id: m[1], kind, label, art });
-    }
-    return out;
+  // the first two become bubbles; any others stay as cards on the page
+  const cards = [];
+  for (const art of holder ? Array.from(holder.querySelectorAll(".suggestion")) : []) {
+    const form = art.querySelector('form[action$="/keep"]');
+    const m = form ? /^\/suggestions\/([A-Za-z0-9_]+)\/keep$/.exec(form.getAttribute("action") || "") : null;
+    if (!m || cards.length >= SLOTS.length) continue;
+    art.classList.add("in-bubble");
+    cards.push({ id: m[1], title: art.dataset.title || "", moved: art.dataset.moved || "", art, form });
   }
   function freeSlot() {
     const used = new Set(B.filter((b) => b.si !== undefined && !b.dead).map((b) => b.si));
@@ -883,8 +863,7 @@ void main(){
   function addBubble(card, bud) {
     const si = freeSlot();
     if (si === null) return;
-    const r0 = card.kind === "decide" ? 66 : card.kind === "trim" ? 56 : 64;
-    const b = mk({ kind: card.kind, card, si, r0, film: card.kind === "decide" ? 1 : card.kind === "trim" ? 4 : 0, glow: card.kind === "trim" ? 0.5 : 0.85, state: bud ? "bud" : "live", bt: 0, r: bud ? 0 : r0 * 0.3 });
+    const b = mk({ kind: "decide", card, si, r0: 88, film: 1, glow: 0.85, state: bud ? "bud" : "live", bt: 0, r: bud ? 0 : 26 });
     homes();
     b.lw = b.r0 * sc;
     b.tr = b.lw;
@@ -895,15 +874,13 @@ void main(){
     b.dir = Math.atan2(b.hy - lumi.y, b.hx - lumi.x);
     const lab = doc.createElement("button");
     lab.type = "button";
-    lab.className = "lumi-bl" + (card.kind === "decide" ? " decide" : "");
-    const i = doc.createElement("i");
-    i.textContent = card.label.i;
-    const bb = doc.createElement("b");
-    bb.textContent = card.label.b;
-    const sp = doc.createElement("span");
-    sp.textContent = card.label.s;
-    lab.append(i, bb, sp);
-    lab.setAttribute("aria-label", `${card.label.i}：${card.label.b}，${card.label.s}`);
+    lab.className = "lumi-bl decide";
+    const what = doc.createElement("i");
+    what.textContent = card.title;
+    const moved = doc.createElement("b");
+    moved.textContent = card.moved;
+    lab.append(what, moved);
+    lab.setAttribute("aria-label", `待确认：${card.title}，${card.moved}`);
     lab.style.width = lab.style.height = 2 * b.lw + "px";
     lab.addEventListener("pointerenter", () => {
       b.hover = true;
@@ -914,6 +891,17 @@ void main(){
     lab.addEventListener("click", (event) => popBubble(b, event));
     layer.insertBefore(lab, tip);
     b.lab = lab;
+    const link = card.art.querySelector("a[href]");
+    const ask = doc.createElement("div");
+    ask.className = "lumi-ask";
+    if (link) ask.append(link.cloneNode(true));
+    const keep = doc.createElement("button");
+    keep.type = "button";
+    keep.textContent = "保持不变";
+    keep.addEventListener("click", () => card.form.requestSubmit());
+    ask.append(keep);
+    layer.insertBefore(ask, tip);
+    b.ask = ask;
   }
   function popBubble(b, event) {
     if (b.state !== "live") return;
@@ -935,19 +923,10 @@ void main(){
     b.hole = 0.01;
     play("pop");
     const card = b.card;
-    setTimeout(() => {
-      if (card.kind === "ready") {
-        const form = card.art.querySelector("form");
-        if (form) {
-          form.dataset.lumiGo = "1";
-          form.requestSubmit();
-        }
-        return;
-      }
-      openSheet(card.art);
-    }, 160);
+    setTimeout(() => openSheet(card.art), 160);
   }
   function openSheet(art) {
+    art.classList.remove("in-bubble");
     sheet.replaceChildren();
     const close = doc.createElement("button");
     close.type = "button";
@@ -971,7 +950,6 @@ void main(){
     }, 380);
   }
   function placeCards(withBud) {
-    const cards = readCards();
     const seen = new Set(store.get("seen", []));
     let delay = withBud ? 900 : 300;
     for (const card of cards) {
@@ -1024,7 +1002,7 @@ void main(){
     }
   }
   function tipLines() {
-    if (onBoard) return ["Hi，我是 Lumi。", `我在盯 ${watchCount()} 件事，做好了会自己浮上来。`, "点一下，跟我说话。"];
+    if (onBoard) return ["Hi，我是 Lumi。", `我在盯 ${watchCount()} 件事，做好了会放在看板上。`, "点一下，跟我说话。"];
     const spans = bubbleLink ? Array.from(bubbleLink.querySelectorAll("span")).map((s) => (s.textContent || "").trim()) : [];
     return [spans[0] || "我是 Lumi。", spans[1] || "", ""];
   }
@@ -1085,7 +1063,7 @@ void main(){
     chatBox.style.left = Math.max(12, x) + "px";
     chatBox.style.top = Math.max(64, y) + "px";
   }
-  const INTRO_LINE = "Hi，我是 Lumi。你告诉我想做成的事，我替你盯着变化、整理资料，做好了就放进泡泡里；只有需要你拍板的事，我才会来问你。";
+  const INTRO_LINE = "Hi，我是 Lumi。你告诉我想做成的事，我替你盯着变化、整理资料，做好了就放在看板上；只有需要你拍板的事，我才会冒泡泡来问你。";
   function openChat() {
     if (chatOpen) return;
     chatOpen = true;

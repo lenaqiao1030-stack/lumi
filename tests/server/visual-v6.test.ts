@@ -37,8 +37,8 @@ const CSP =
 const SKY = '<div class="sky" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></div>';
 
 const ASSET_HASHES: Record<string, string> = {
-  "src/server/theme.ts": "18a75f91ba09e83c429625cb308329e77dd4e0c54c3e6fe973a748a68285ce2a",
-  "public/lumi.js": "b7465766993aa20eed828e002731ba3138bf5cf3c7972e094f51d775e57f7c23",
+  "src/server/theme.ts": "03364b3c00430e635c483d13a2b96fe5df31e9edbd1f22b85c5e08898a7bc4f7",
+  "public/lumi.js": "4d7131c99ebc1da82ae30a5b41b1001ff5d95fa0f2e652c0dcb919c5ab440d6a",
   "tests/helpers/page-script.ts": "9c23dca618506be7c405cb7e967af5065ba2fb535a4cec0003ad04effc081b5f",
   "public/sfx/add.mp3": "9d696e6f4d7e3418fe804e70a68e70f59f8ff6e4a56d384a34b3b6cb22d5deb7",
   "public/sfx/ask.mp3": "b4ce4a95af861bac19c4ff3f5f4b67aa987f35ddecb7c822dfc8656dafd1b91b",
@@ -387,7 +387,7 @@ describe("P-30 v6 视觉", () => {
 
   it("AC-8: boardStatus 固定文案", () => {
     expect(COPY.boardStatus(0, 0, 2)).toBe("做好的你都看过了。没有要你定的事。我在盯 2 件。");
-    expect(COPY.boardStatus(1, 3, 0)).toBe("我做好了 1 件，放在泡泡里。有 3 件要你定。我在盯 0 件。");
+    expect(COPY.boardStatus(1, 3, 0)).toBe("我做好了 1 件，放在看板上。有 3 件要你定。我在盯 0 件。");
   });
 
   it("AC-9: 静态资源文件哈希与表一致", () => {

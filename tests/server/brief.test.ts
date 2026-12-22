@@ -194,7 +194,7 @@ describe("server brief", () => {
     const pending = timeChange();
     harness.store.write("suggestions", suggestionsFileSchema, { version: 1, items: [trim, ready, pending] });
     const page = await harness.handler(getRequest("/", {}, harness.port));
-    expect(page.body).toContain("已备好 · Anthropic 面试");
+    expect(page.body).toContain("已备好 · 速览");
     expect(page.body).toContain("速览");
     expect(page.body).toContain(`action="/suggestions/${READY}/view"`);
     const pendingAt = page.body.indexOf("待确认");

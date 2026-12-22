@@ -95,14 +95,14 @@ export function loadGoals(store: Store, userId: string, now: Date): ShownGoal[] 
   }));
 }
 
-export function renderGoalBlock(goals: readonly ShownGoal[]): string {
+export function renderGoalBlock(goals: readonly ShownGoal[], cards: ReadonlyMap<string, string> = new Map()): string {
   if (goals.length === 0) return "";
   const active = goals.filter((item) => item.goal.status === "active").sort(byCreated);
   const ended = goals.filter((item) => item.goal.status !== "active").sort(byEnded);
   const rows = active
     .map((item) => {
       const due = item.deadlineLabel === null ? "" : `<span class="muted">${escapeHtml(item.deadlineLabel)}</span>`;
-      return `<li><a class="goal-row" href="/goals/${escapeHtml(item.goal.id)}"><span class="muted">目标</span><span>${escapeHtml(item.goal.title)}</span>${due}<span>›</span></a></li>`;
+      return `<li><a class="goal-row" href="/goals/${escapeHtml(item.goal.id)}"><span class="muted">目标</span><span>${escapeHtml(item.goal.title)}</span>${due}<span>›</span></a></li>${cards.get(item.goal.id) ?? ""}`;
     })
     .join("");
   const list = rows.length === 0 ? "" : `<ul>${rows}</ul>`;

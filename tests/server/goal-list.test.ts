@@ -139,7 +139,7 @@ describe("server goal list", () => {
     const ready = goalListReady(GOAL, MATERIAL, { id: READY });
     harness.store.write("suggestions", suggestionsFileSchema, { version: 1, items: [ready] });
     const board = await harness.handler(getRequest("/", {}, harness.port));
-    expect(board.body).toContain("已备好 · 拿到 AI 产品经理 offer");
+    expect(board.body).toContain("已备好 · 清单");
     expect(board.body).toContain("清单");
     expect(board.body).toContain(`action="/suggestions/${READY}/view"`);
 

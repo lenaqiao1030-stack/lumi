@@ -292,15 +292,20 @@ function rowHtml(row: TodoRow, csrf: string, ret: string): string {
   return `<li class="todo-row" id="todo-${row.id}">${lead}${title}${dot}${label}${menu(row, csrf, ret, "board")}</li>`;
 }
 
-export function renderTodoList(rows: readonly TodoRow[], csrf: string, ret: string): string {
+export function renderTodoList(
+  rows: readonly TodoRow[],
+  csrf: string,
+  ret: string,
+  cards: ReadonlyMap<string, string> = new Map(),
+): string {
   if (rows.length === 0) return "";
-  return `<ul>${rows.map((row) => rowHtml(row, csrf, ret)).join("")}</ul>`;
+  return `<ul>${rows.map((row) => rowHtml(row, csrf, ret) + (cards.get(row.id) ?? "")).join("")}</ul>`;
 }
 
-export function renderTodoBlock(data: TodoPageData, csrf: string): string {
+export function renderTodoBlock(data: TodoPageData, csrf: string, cards?: ReadonlyMap<string, string>): string {
   const open = data.open.length === 0
     ? `<p>${escapeHtml(COPY.todoEmpty)}</p>`
-    : renderTodoList(data.open, csrf, "/");
+    : renderTodoList(data.open, csrf, "/", cards);
   const done = data.doneToday.length === 0
     ? ""
     : `<details><summary>${escapeHtml(COPY.todoDoneSummary(data.doneToday.length))}</summary><ul>${data.doneToday

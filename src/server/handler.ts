@@ -22,7 +22,7 @@ import {
 import type { Store } from "../store/index.js";
 import { COPY } from "./copy.js";
 import { renderAboutPage } from "./pages/about.js";
-import { boardReminders, renderBoardPage, renderReminders, renderSuggestionSection } from "./pages/board.js";
+import { boardReminders, renderAttachedCards, renderBoardPage, renderReminders, renderSuggestionSection, type SuggestionInput } from "./pages/board.js";
 import { renderChatPage } from "./pages/chat.js";
 import { renderDemoPage } from "./pages/demo.js";
 import { renderNewsDetailPage, renderNewsListPage } from "./pages/news.js";
@@ -412,9 +412,8 @@ export function createHandler(ctx: HandlerContext): (req: AppRequest) => Promise
     return renderReminders(boardReminders(file.items, ctx.userId, ctx.clock.now()), ctx.csrfToken);
   }
 
-  function suggestionsHtml(): string {
-    const now = ctx.clock.now();
-    return renderSuggestionSection({
+  function suggestionInput(now: Date): SuggestionInput {
+    return {
       suggestions: ctx.store.read("suggestions", suggestionsFileSchema, { version: 1, items: [] }).items,
       todos: ctx.store.read("todos", todosFileSchema, { version: 1, items: [] }).items,
       runs: ctx.store.read("runs", runsFileSchema, { version: 1, items: [] }).items,
@@ -422,7 +421,7 @@ export function createHandler(ctx: HandlerContext): (req: AppRequest) => Promise
       userId: ctx.userId,
       now,
       csrf: ctx.csrfToken,
-    });
+    };
   }
 
   function goalDialog(pathname: string, query: URLSearchParams, override: GoalDialogState | null): string | undefined {
@@ -466,14 +465,16 @@ export function createHandler(ctx: HandlerContext): (req: AppRequest) => Promise
     const todoDialog = dialogHtml(data, "/", query, override);
     const goals = goalDialog("/", goalOverride === null ? query : new URLSearchParams(), goalOverride);
     const news = boardNews(query);
+    const suggestions = suggestionInput(now);
+    const cards = renderAttachedCards(suggestions);
     return html(status, renderBoardPage({
       newsBody: news.body,
       drawer: news.drawer,
       bubble: news.bubble,
-      todos: renderTodoBlock(data, ctx.csrfToken),
+      todos: renderTodoBlock(data, ctx.csrfToken, cards),
       reminders: remindersHtml(),
-      goals: renderGoalBlock(loadGoals(ctx.store, ctx.userId, now)),
-      suggestions: suggestionsHtml(),
+      goals: renderGoalBlock(loadGoals(ctx.store, ctx.userId, now), cards),
+      suggestions: renderSuggestionSection(suggestions),
       greeting: boardGreeting(now),
       dialog: todoDialog ?? goals ?? frame.dialog,
       toast: frame.toast,

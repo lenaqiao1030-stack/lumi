@@ -46,7 +46,7 @@ export const COPY = {
   boardGreeting: (hour: number): string => (hour < 5 ? "晚上好" : hour < 11 ? "早上好" : hour < 18 ? "下午好" : "晚上好"),
   boardGreetingTail: "交给我吧。",
   boardStatus: (ready: number, decide: number, watching: number): string =>
-    (ready > 0 ? `我做好了 ${ready} 件，放在泡泡里。` : "做好的你都看过了。") +
+    (ready > 0 ? `我做好了 ${ready} 件，放在看板上。` : "做好的你都看过了。") +
     (decide > 0 ? `有 ${decide} 件要你定。` : "没有要你定的事。") +
     `我在盯 ${watching} 件。`,
   newsTitle: "AI 早报",
@@ -286,9 +286,9 @@ export const COPY = {
   suggestChangeDate: "改日期",
   suggestKeep: "保持不变",
   suggestRetain: "保留",
-  suggestReady: (title: string) => "已备好 · " + title,
-  suggestBrief: "速览",
-  suggestList: "清单",
+  suggestMoved: (when: string) => "改到 " + when,
+  suggestBriefReady: "已备好 · 速览",
+  suggestListReady: "已备好 · 清单",
   suggestView: "查看",
   readyHeadline: "速览写好了",
   listReadyHeadline: "清单整理好了",

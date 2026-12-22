@@ -2,7 +2,7 @@ import { idleDayCount, visibleSuggestions } from "../../pa/attention.js";
 import { localDate } from "../../pa/clock.js";
 import { escapeHtml } from "../../page/render.js";
 import type { Goal, Notice, Run, Suggestion, Todo } from "../../schemas/index.js";
-import { COPY } from "../copy.js";
+import { COPY, dateLabel } from "../copy.js";
 import { renderPage, type Bubble, type PageInput } from "./layout.js";
 import { postForm } from "./parts.js";
 
@@ -76,52 +76,51 @@ function sourceTitle(runId: string | null, runs: readonly Run[], userId: string)
   return title;
 }
 
-function goalReadyArticle(card: Suggestion, goal: Goal, csrf: string): string {
+function proposedLabel(date: string, time: string | null): string {
+  const [year, month, day] = date.split("-").map(Number);
+  const label = dateLabel(new Date(year ?? 1970, (month ?? 1) - 1, day ?? 1));
+  return time === null || time.length === 0 ? label : label + " " + time;
+}
+
+function decideArticle(card: Suggestion, todo: Todo, source: string | null, csrf: string): string {
+  if (card.kind !== "time_change" || card.proposedDate === null) return "";
+  const href = changeHref(todo.id, card.proposedDate, card.proposedTime);
+  const moved = COPY.suggestMoved(proposedLabel(card.proposedDate, card.proposedTime));
+  const sourceLine = source === null ? "" : `<p>${escapeHtml(COPY.suggestSource(source))}</p>`;
+  const keep = postForm({
+    action: "/suggestions/" + card.id + "/keep",
+    csrf,
+    fields: { ret: "/" },
+    buttons: [{ label: COPY.suggestKeep, role: "secondary" }],
+  });
+  return `<article class="suggestion" data-title="${escapeHtml(todo.title)}" data-moved="${escapeHtml(moved)}"><p>${escapeHtml(COPY.suggestPending(todo.title))}</p><p>${escapeHtml(card.headline)}</p>${sourceLine}<p><a href="${escapeHtml(href)}">${escapeHtml(COPY.suggestChangeDate)}</a></p>${keep}</article>`;
+}
+
+function readyCard(card: Suggestion, label: string, csrf: string): string {
   const view = postForm({
     action: "/suggestions/" + card.id + "/view",
     csrf,
     fields: { ret: "/" },
-    buttons: [{ label: COPY.suggestView, role: "primary" }],
+    buttons: [{ label: COPY.suggestView, role: "secondary" }],
   });
-  return `<article class="suggestion"><p>${escapeHtml(COPY.suggestReady(goal.title))}</p><p>${escapeHtml(COPY.suggestList)}</p>${view}</article>`;
+  return `<li class="board-card"><span>${escapeHtml(label)}</span>${view}</li>`;
 }
 
-function suggestionArticle(card: Suggestion, todo: Todo, source: string | null, now: Date, csrf: string): string {
-  if (card.kind === "ready") {
-    const view = postForm({
-      action: "/suggestions/" + card.id + "/view",
-      csrf,
-      fields: { ret: "/" },
-      buttons: [{ label: COPY.suggestView, role: "primary" }],
-    });
-    return `<article class="suggestion"><p>${escapeHtml(COPY.suggestReady(todo.title))}</p><p>${escapeHtml(COPY.suggestBrief)}</p>${view}</article>`;
-  }
+function trimCard(card: Suggestion, todo: Todo, now: Date, csrf: string): string {
   if (card.proposedDate === null) return "";
-  if (card.kind === "time_change") {
-    const href = changeHref(todo.id, card.proposedDate, card.proposedTime);
-    const sourceLine = source === null ? "" : `<p>${escapeHtml(COPY.suggestSource(source))}</p>`;
-    const keep = postForm({
-      action: "/suggestions/" + card.id + "/keep",
-      csrf,
-      fields: { ret: "/" },
-      buttons: [{ label: COPY.suggestKeep, role: "secondary" }],
-    });
-    return `<article class="suggestion"><p>${escapeHtml(COPY.suggestPending(todo.title))}</p><p>${escapeHtml(card.headline)}</p>${sourceLine}<p><a href="${escapeHtml(href)}">${escapeHtml(COPY.suggestChangeDate)}</a></p>${keep}</article>`;
-  }
-  if (card.kind !== "trim") return "";
-  const href = changeHref(todo.id, card.proposedDate, null);
   const retain = postForm({
     action: "/suggestions/" + card.id + "/retain",
     csrf,
     fields: { ret: "/" },
     buttons: [{ label: COPY.suggestRetain, role: "secondary" }],
   });
-  const days = escapeHtml(COPY.suggestIdle(idleDayCount(todo.lastTouchedAt, now)));
+  const label = COPY.suggestTrim + " · " + COPY.suggestIdle(idleDayCount(todo.lastTouchedAt, now));
+  const href = escapeHtml(changeHref(todo.id, card.proposedDate, null));
   const remove = escapeHtml("/?dialog=delete:" + todo.id);
-  return `<article class="suggestion"><p>${escapeHtml(COPY.suggestTrim)}</p><p>${escapeHtml(todo.title)}</p><p>${days}</p><p><a href="${escapeHtml(href)}">${escapeHtml(COPY.suggestChangeDate)}</a></p><p><a href="${remove}">${escapeHtml(COPY.todoDelete)}</a></p>${retain}</article>`;
+  return `<li class="board-card"><span>${escapeHtml(label)}</span><a href="${href}">${escapeHtml(COPY.suggestChangeDate)}</a><a href="${remove}">${escapeHtml(COPY.todoDelete)}</a>${retain}</li>`;
 }
 
-export function renderSuggestionSection(input: {
+export interface SuggestionInput {
   suggestions: readonly Suggestion[];
   todos: readonly Todo[];
   runs: readonly Run[];
@@ -129,24 +128,42 @@ export function renderSuggestionSection(input: {
   now: Date;
   csrf: string;
   goals?: readonly Goal[];
-}): string {
-  const today = localDate(input.now);
-  const visible = visibleSuggestions(input.suggestions, input.todos, input.userId, today, input.now, input.goals);
+}
+
+function visibleCards(input: SuggestionInput): Suggestion[] {
+  return visibleSuggestions(input.suggestions, input.todos, input.userId, localDate(input.now), input.now, input.goals);
+}
+
+/** 要你定的：放在看板最上面，有脚本时变成泡泡。 */
+export function renderSuggestionSection(input: SuggestionInput): string {
   const articles: string[] = [];
-  for (const card of visible) {
-    if (card.kind === "ready" && card.todoId === null && card.goalId !== null) {
-      const goal = (input.goals ?? []).find((item) => item.id === card.goalId && item.userId === input.userId);
-      if (goal === undefined) continue;
-      articles.push(goalReadyArticle(card, goal, input.csrf));
-      continue;
-    }
+  for (const card of visibleCards(input)) {
     const todo = input.todos.find((item) => item.id === card.todoId && item.userId === input.userId);
     if (todo === undefined) continue;
-    const html = suggestionArticle(card, todo, sourceTitle(card.runId, input.runs, input.userId), input.now, input.csrf);
+    const html = decideArticle(card, todo, sourceTitle(card.runId, input.runs, input.userId), input.csrf);
     if (html.length > 0) articles.push(html);
   }
   if (articles.length === 0) return "";
   return `<section class="suggestions"><h2>${escapeHtml(COPY.suggestTitle)}</h2>${articles.join("")}</section>`;
+}
+
+/** 不急的：已备好与建议清理，按待办编号或目标编号挂在那一行下面。 */
+export function renderAttachedCards(input: SuggestionInput): Map<string, string> {
+  const cards = new Map<string, string>();
+  const add = (id: string, html: string): void => {
+    if (html.length > 0) cards.set(id, (cards.get(id) ?? "") + html);
+  };
+  for (const card of visibleCards(input)) {
+    if (card.kind === "ready" && card.todoId === null && card.goalId !== null) {
+      add(card.goalId, readyCard(card, COPY.suggestListReady, input.csrf));
+      continue;
+    }
+    const todo = input.todos.find((item) => item.id === card.todoId && item.userId === input.userId);
+    if (todo === undefined) continue;
+    if (card.kind === "ready") add(todo.id, readyCard(card, COPY.suggestBriefReady, input.csrf));
+    if (card.kind === "trim") add(todo.id, trimCard(card, todo, input.now, input.csrf));
+  }
+  return cards;
 }
 
 export function renderNewsBlock(body: string): string {
@@ -170,9 +187,9 @@ export function renderBoardPage(input: Frame & { newsBody: string; drawer?: stri
   const body = [
     head,
     input.reminders ?? renderReminders(),
+    renderSuggestions(input.suggestions ?? ""),
     renderGoals(input.goals ?? ""),
     renderTodos(input.todos ?? ""),
-    renderSuggestions(input.suggestions ?? ""),
     renderNewsBlock(input.newsBody),
     input.drawer ?? "",
   ].join("");

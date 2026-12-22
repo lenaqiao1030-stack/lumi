@@ -1,0 +1,137 @@
+import { describe, expect, it, vi } from "vitest";
+import { BudgetError, createBudget, SEARCH_TOKENS } from "../../src/cloud/budget.js";
+import { CloudDbError, createSupabaseDb } from "../../src/cloud/db.js";
+import { createSharedReports } from "../../src/cloud/reports.js";
+import { createDemoModel } from "../../src/demo/model.js";
+import { createDemoFetch, createDemoSearch, resolveDemoHost } from "../../src/demo/web.js";
+import { CloudClient, memoryDb, MODEL_ENV, NOW, withCloud } from "../helpers/cloud-harness.js";
+
+const ID = "3f1c2b6a-9d4e-4f7a-8b1c-2d3e4f5a6b7c";
+const SECRET = "sb_secret_test_value_0000";
+
+function supabase(reply: (url: string, init: RequestInit) => Response, secretKey = SECRET) {
+  const calls: { url: string; init: RequestInit }[] = [];
+  const fetchImpl = (async (input: string | URL | Request, init: RequestInit = {}) => {
+    const url = String(input);
+    calls.push({ url, init });
+    return reply(url, init);
+  }) as typeof fetch;
+  return { calls, db: createSupabaseDb({ url: "https://demo.supabase.co/", secretKey, fetchImpl, now: () => NOW }) };
+}
+
+describe("P-37 真实版：数据库、额度、早报", () => {
+  it("AC-13: 数据库请求带密钥，条件值转义，结果按格式校验", async () => {
+    const { calls, db } = supabase(() =>
+      Response.json([{ id: ID, messages_used: 2, invites: { messages_per_visitor: 10, disabled: false, expires_at: null } }]),
+    );
+    expect(await db.findVisitor("a&b=c")).toEqual({ id: ID, messagesUsed: 2, messagesLimit: 10 });
+    expect(calls[0]?.url).toContain("https://demo.supabase.co/rest/v1/visitors?");
+    expect(calls[0]?.url).toContain("token_hash=eq.a%26b%3Dc");
+    const headers = new Headers(calls[0]?.init.headers);
+    expect(headers.get("apikey")).toBe(SECRET);
+    expect(headers.get("authorization")).toBeNull();
+    const old = supabase(() => Response.json([]), "eyJ.old.key");
+    await old.db.loadFiles(ID);
+    expect(new Headers(old.calls[0]?.init.headers).get("authorization")).toBe("Bearer eyJ.old.key");
+    await expect(supabase(() => Response.json([{ id: 1 }])).db.findVisitor("x")).rejects.toThrow();
+  });
+
+  it("AC-14: 停用或过期的邀请码不能用，已进来的访客也停用", async () => {
+    const row = (disabled: boolean, expires: string | null) => ({ disabled, expires_at: expires });
+    const past = "2026-12-01T00:00:00Z";
+    expect(await supabase(() => Response.json([row(false, null)])).db.inviteOpen("c")).toBe(true);
+    expect(await supabase(() => Response.json([row(true, null)])).db.inviteOpen("c")).toBe(false);
+    expect(await supabase(() => Response.json([row(false, past)])).db.inviteOpen("c")).toBe(false);
+    expect(await supabase(() => Response.json([])).db.inviteOpen("c")).toBe(false);
+    const visitor = (invite: object) => Response.json([{ id: ID, messages_used: 0, invites: { messages_per_visitor: 5, ...invite } }]);
+    expect(await supabase(() => visitor(row(true, null))).db.findVisitor("x")).toBeNull();
+    expect(await supabase(() => visitor(row(false, past))).db.findVisitor("x")).toBeNull();
+  });
+
+  it("AC-18: 打开就算来过，不只是说话才算", async () => {
+    const { calls, db } = supabase(() => new Response(null, { status: 204 }));
+    await db.touchVisitor(ID);
+    expect(calls[0]?.init.method).toBe("PATCH");
+    expect(calls[0]?.url).toContain(`visitors?id=eq.${ID}`);
+    expect(calls[0]?.init.body).toBe(JSON.stringify({ last_seen_at: NOW.toISOString() }));
+
+    const memory = memoryDb();
+    const touchVisitor = vi.fn(async () => {});
+    await withCloud(async ({ visitor }) => {
+      const client = visitor();
+      await client.join();
+      await client.get("/");
+      await client.get("/watches");
+    }, { db: { ...memory, touchVisitor } });
+    expect(touchVisitor).toHaveBeenCalledTimes(1);
+  });
+
+  it("AC-15: 数据库报错时错误里没有密钥和返回正文", async () => {
+    const { db } = supabase(() => new Response(`bad ${SECRET}`, { status: 401 }));
+    const error = await db.loadFiles(ID).catch((reason: unknown) => reason);
+    expect(error).toBeInstanceOf(CloudDbError);
+    expect(String(error)).toBe("CloudDbError: 数据库操作失败：读数据（401）");
+  });
+
+  it("AC-16: 用量到上限后不再调用模型和搜索，第二天恢复；重启后接着算", async () => {
+    let now = NOW;
+    const db = memoryDb();
+    const complete = vi.fn(async () => ({ text: "好", toolCalls: [], usage: { inputTokens: 60, outputTokens: 50 } }));
+    const request = { system: "", messages: [], tools: [], signal: new AbortController().signal };
+    const budget = createBudget({ db, dailyTokens: 100, now: () => now });
+    const model = budget.wrapModel({ complete });
+    expect(await budget.open()).toBe(true);
+    await model.complete(request);
+    await expect(model.complete(request)).rejects.toThrow(BudgetError);
+    expect(complete).toHaveBeenCalledTimes(1);
+    await vi.waitFor(async () => expect(await createBudget({ db, dailyTokens: 100, now: () => now }).open()).toBe(false));
+    now = new Date(NOW.getTime() + 86_400_000);
+    expect(await budget.open()).toBe(true);
+
+    const search = budget.wrapSearch({ search: async () => [] });
+    const opts = { maxResults: 1, signal: request.signal };
+    await search.search("a", opts);
+    expect(SEARCH_TOKENS).toBeGreaterThan(100);
+    await expect(search.search("b", opts)).rejects.toThrow(BudgetError);
+  });
+
+  it("AC-17: 早报全站每天只生成一次，同时要也只生成一次，并放进每位访客的看板", async () => {
+    const db = memoryDb();
+    const demo = createDemoModel({ start: "2026-12-22" });
+    const complete = vi.fn(demo.complete.bind(demo));
+    const today = (): string => "2026-12-22";
+    const reports = createSharedReports({
+      db,
+      model: { complete },
+      search: createDemoSearch(today),
+      secrets: [],
+      deps: {
+        env: MODEL_ENV,
+        stdout: () => {},
+        stderr: () => {},
+        writeTrace: () => {},
+        fetchImpl: createDemoFetch(today, today()),
+        resolveHost: resolveDemoHost,
+        signal: new AbortController().signal,
+        now: () => NOW,
+      },
+    });
+    expect(await reports.latest()).toBeNull();
+    const [left, right] = await Promise.all([reports.today(), reports.today()]);
+    expect(left?.day).toBe("2026-12-22");
+    expect(right).toBe(left);
+    const used = complete.mock.calls.length;
+    await reports.today();
+    expect(complete.mock.calls.length).toBe(used);
+    expect((await db.latestReport())?.content).toBe(left?.content);
+
+    await withCloud(async ({ visitor }) => {
+      const clients: CloudClient[] = [visitor(), visitor()];
+      for (const client of clients) {
+        await client.join();
+        expect((await client.get("/")).body).toContain("Northwind 发布 Agent Studio 2.0");
+        expect((await client.get("/news")).body.match(/href="\/news\/b_2026-12-22_/g)).toHaveLength(1);
+      }
+    }, { db, reports });
+  });
+});

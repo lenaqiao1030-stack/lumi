@@ -56,5 +56,7 @@ export function renderDemoBar(input: { start: string; restarted: boolean }): str
     '<form method="post" action="/demo-restart"><button type="submit">重新开始</button></form>',
     `<details class="lumi-demo-steps"><summary>演示步骤</summary><ol>${steps}</ol></details>`,
     "</div>",
+    // 有脚本时，说明条换成自动演示面板；没有脚本时说明条照旧
+    `<script src="/demo-guide.js" data-start="${escapeHtml(input.start)}" data-restarted="${input.restarted ? "1" : "0"}" defer></script>`,
   ].join("");
 }

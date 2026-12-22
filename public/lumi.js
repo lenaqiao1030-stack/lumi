@@ -194,7 +194,9 @@
         if (node.matches(".news")) right.append(node);
         else if (node.matches("h1, .board-status, .reminders, .goals, .todos, section, article") && !node.matches('[role="dialog"], .drawer, .backdrop')) left.append(node);
       }
-      main.prepend(cols);
+      const ask = main.querySelector(":scope > .ask");
+      if (ask) ask.after(cols);
+      else main.prepend(cols);
       cols.append(left, right);
       main.classList.add("has-cols");
     }

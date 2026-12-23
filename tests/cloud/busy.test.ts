@@ -1,16 +1,17 @@
 import { describe, expect, it } from "vitest";
 import { markIfRejected } from "../../src/billing/call-boundary.js";
-import { ModelHttpError } from "../../src/model/openai-compatible.js";
+import { ModelHttpError, ModelResponseError } from "../../src/model/openai-compatible.js";
 import { NOW, memoryDb, withCloud } from "../helpers/cloud-harness.js";
 import type { CloudDb, UsageStatus } from "../../src/cloud/db.js";
 
 const BUSY = "现在人有点多，我没排上。过一会儿再说一遍就好。";
 const STUCK = "这句我没想明白，卡住了。";
+const DOWN = "我这边暂时连不上，这句没接住。过一会儿再说一遍就好。";
 const TRIAL = "这次试用聊到这里了。看板上的待办和资料照常能看、能改。";
 const TODAY = "今天先聊到这里，明天可以接着说。看板上的待办和资料照常能看、能改。";
 
 describe("P-59 模型那边太忙", () => {
-  it.each([[429, BUSY, 5], [503, BUSY, 5], [500, STUCK, 4]])("AC-10: %i 用完重试后说「%s」，之后还能说 %i 句", async (status, text, left) => {
+  it.each([[429, BUSY, 5], [503, BUSY, 5], [400, STUCK, 4]])("AC-10: %i 用完重试后说「%s」，之后还能说 %i 句", async (status, text, left) => {
     await withCloud(async ({ visitor }) => {
       const client = visitor();
       await client.join();
@@ -19,6 +20,35 @@ describe("P-59 模型那边太忙", () => {
       expect(page).not.toContain(text === BUSY ? STUCK : BUSY);
       await client.waitChat(new RegExp(`还能说 ${String(left)} 句`));
     }, { model: { complete: async () => { throw markIfRejected(new ModelHttpError("对方的原话", status)); } } });
+  });
+});
+
+describe("P-60 模型那边用不了", () => {
+  const http = (status: number, type?: string) => (): Error => markIfRejected(new ModelHttpError("对方的原话", status, type));
+  it.each<[string, () => Error, string, number]>([
+    ["欠费", http(429, "exceeded_current_quota_error"), DOWN, 5], ["401", http(401), DOWN, 5], ["403", http(403), DOWN, 5], ["404", http(404), DOWN, 5],
+    ["500", http(500), DOWN, 5], ["502", http(502), DOWN, 5], ["断网", http(0), DOWN, 5], ["超时", () => new DOMException("x", "TimeoutError"), DOWN, 5],
+    ["太忙照旧", http(429, "engine_overloaded_error"), BUSY, 5], ["回答读不懂照旧", () => new ModelResponseError("x"), STUCK, 4],
+    ["文字像断网但类型不是", () => new Error("模型接口网络错误 500 timeout"), STUCK, 4],
+  ])("AC-8: %s：说「%s」", async (_name, make, text, left) => {
+    await withCloud(async ({ visitor }) => {
+      const client = visitor();
+      await client.join();
+      await client.say("帮我盯着大会报名");
+      const page = await client.waitChat(new RegExp(text));
+      for (const other of [BUSY, DOWN, STUCK]) if (other !== text) expect(page).not.toContain(other);
+      await client.waitChat(new RegExp(`还能说 ${String(left)} 句`));
+    }, { model: { complete: async () => { throw make(); } } });
+  });
+
+  it("AC-8: 答了但格式不对，照旧说没想明白，算一句", async () => {
+    await withCloud(async ({ visitor }) => {
+      const client = visitor();
+      await client.join();
+      await client.say("帮我盯着大会报名");
+      await client.waitChat(new RegExp(STUCK));
+      await client.waitChat(/还能说 4 句/);
+    }, { model: { complete: async () => ({ text: "不是 JSON", toolCalls: [], usage: { inputTokens: 1, outputTokens: 1 } }) } });
   });
 });
 

@@ -28,6 +28,8 @@ export interface ChatPageInput {
   undoActive?: (undoId: string) => boolean;
   newsTitle?: (newsId: string) => string | null;
   panel?: boolean;
+  /** 真实版：等回答时每秒看一次 */
+  hosted?: boolean;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -465,7 +467,7 @@ export function renderChatPage(input: ChatPageInput): string {
     dialog: input.dialog,
     toast: input.toast,
     top: input.top,
-    refresh: input.running !== null || stepsLive ? 2 : undefined,
+    refresh: input.running !== null && input.hosted === true ? 1 : input.running !== null || stepsLive ? 2 : undefined,
     panel: input.panel,
   });
 }

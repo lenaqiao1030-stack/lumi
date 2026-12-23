@@ -1,4 +1,5 @@
 import type { ModelClient, ModelResponse } from "../agent/types.js";
+import { latencyOf } from "./latency.js";
 import { ModelConfigError, ModelHttpError } from "./openai-compatible.js";
 
 export const MODEL_TASKS = [
@@ -33,6 +34,8 @@ export interface ModelAttemptAudit {
   provider: string;
   status: "success" | "error";
   usage?: ModelResponse["usage"];
+  /** 从发出到收完；没有发出去时没有 */
+  latencyMs?: number;
   errorKind?: "transient" | "auth" | "permission" | "quota" | "invalid_response" | "other";
 }
 
@@ -48,7 +51,7 @@ export interface TaskModelRouterConfig {
   onAttempt?: (attempt: ModelAttemptAudit) => void;
 }
 
-function errorKind(error: unknown): NonNullable<ModelAttemptAudit["errorKind"]> {
+export function attemptErrorKind(error: unknown): NonNullable<ModelAttemptAudit["errorKind"]> {
   if (!(error instanceof ModelHttpError)) return error instanceof SyntaxError ? "invalid_response" : "other";
   if (error.status === 401) return "auth";
   if (error.status === 403) return "permission";
@@ -97,11 +100,11 @@ export function createTaskModelRouter(config: TaskModelRouterConfig): TaskModelR
         const primary = selected(task);
         try {
           const result = await primary.client.complete(request);
-          config.onAttempt?.({ task, provider: primary.id, status: "success", usage: result.usage });
+          config.onAttempt?.({ task, provider: primary.id, status: "success", usage: result.usage, latencyMs: latencyOf(result) });
           return result;
         } catch (error) {
-          const kind = errorKind(error);
-          config.onAttempt?.({ task, provider: primary.id, status: "error", errorKind: kind });
+          const kind = attemptErrorKind(error);
+          config.onAttempt?.({ task, provider: primary.id, status: "error", errorKind: kind, latencyMs: latencyOf(error) });
           const route = config.routes?.[task];
           const fallback = route?.fallback === undefined ? undefined : byId.get(route.fallback);
           const canFallback =
@@ -112,14 +115,15 @@ export function createTaskModelRouter(config: TaskModelRouterConfig): TaskModelR
           if (!canFallback) throw error;
           try {
             const result = await fallback.client.complete(request);
-            config.onAttempt?.({ task, provider: fallback.id, status: "success", usage: result.usage });
+            config.onAttempt?.({ task, provider: fallback.id, status: "success", usage: result.usage, latencyMs: latencyOf(result) });
             return result;
           } catch (fallbackError) {
             config.onAttempt?.({
               task,
               provider: fallback.id,
               status: "error",
-              errorKind: errorKind(fallbackError),
+              errorKind: attemptErrorKind(fallbackError),
+              latencyMs: latencyOf(fallbackError),
             });
             throw fallbackError;
           }

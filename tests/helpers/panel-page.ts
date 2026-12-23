@@ -127,9 +127,9 @@ export class El {
     if (tag !== undefined && tag !== this.tag) return false;
     for (const [, id] of part.matchAll(/#([\w-]+)/g)) if (this.attrs.get("id") !== id) return false;
     for (const [, name] of part.matchAll(/\.([\w-]+)/g)) if (!(this.attrs.get("class") ?? "").split(" ").includes(name ?? "")) return false;
-    for (const [, name, , value] of part.matchAll(/\[([\w-]+)(="?([^"\]]*)"?)?\]/g)) {
+    for (const [, name, test, value] of part.matchAll(/\[([\w-]+)(\^?="?([^"\]]*)"?)?\]/g)) {
       const own = this.attrs.get(name ?? "");
-      if (own === undefined || (value !== undefined && own !== value)) return false;
+      if (own === undefined || (value !== undefined && (test?.startsWith("^") === true ? !own.startsWith(value) : own !== value))) return false;
     }
     return true;
   }

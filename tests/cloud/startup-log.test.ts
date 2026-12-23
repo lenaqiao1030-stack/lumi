@@ -60,6 +60,7 @@ describe("P-43 启动日志", () => {
       event: "cloud_config",
       model: { provider: "kimi", model_id: "kimi-main", host: "model.example.com", reasoning: "low" },
       candidate: null,
+      chat_model: null,
       search_host: "search.example.com",
       pricing_policy: "price-table-1",
       briefing: false,

@@ -40,6 +40,35 @@ describe("P-59 小窗里定下的事", () => {
     expect(page.told).toEqual(["changed"]);
   });
 
+  it("P-60 AC-9: 回答里有自动加的追踪，看板也看一次；普通回答不叫，之后再刷新也不重复叫", async () => {
+    let auto = false;
+    const made = bootChat({ start: NOW, random: Math.random, runChat: async () => ({ ok: true, output: { ...validWatchOutput(null), intent: "answer", card: null, autoWatch: auto ? { query: "AI 开发者大会的报名时间", reason: "你要报名", todoId: null, goalId: null, category: "work" as const } : null }, tokens: 1 }) });
+    const page = await openPanel(async (req) => {
+      const res = made.handler(req);
+      if (req.method === "POST") for (let count = 0; count < 4; count += 1) {
+        await new Promise((resolve) => setImmediate(resolve));
+        await made.worker.runOnce();
+      }
+      return res;
+    }, made.port);
+    const say = async (text: string): Promise<void> => {
+      page.box().value = text;
+      await page.send();
+      await page.settle();
+      await made.worker.runOnce();
+      await page.tick();
+    };
+    await say("你好");
+    expect(page.told).toEqual([]);
+    auto = true;
+    await say("下周有个大会");
+    expect(page.all('form[action^="/watches/"]')).toHaveLength(1);
+    expect(page.told).toEqual(["changed"]);
+    auto = false;
+    await say("谢谢");
+    expect(page.told).toEqual(["changed"]);
+  });
+
   it("AC-6: 按 Esc 请外面关掉小窗；正在选字、有打开的菜单时不关", async () => {
     const page = await panel();
     const esc = (more: Record<string, unknown> = {}): number => {

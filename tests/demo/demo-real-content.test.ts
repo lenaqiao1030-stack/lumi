@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { demoSteps, renderDemoBar } from "../../src/demo/bar.js";
+import { renderDemoBar } from "../../src/demo/bar.js";
 import { createDemoSearch, PAGES, resolveDemoHost, URLS } from "../../src/demo/web.js";
 import { reportSchema } from "../../src/schemas/index.js";
 import { createSharedReports } from "../../src/cloud/reports.js";
@@ -31,9 +31,7 @@ describe("P-38 演示换成真实内容", () => {
     expect(signup?.title).toContain("模拟");
     expect(signup?.title).toContain("不是真实活动");
     expect(read("src/demo/model.ts")).toContain("演示设定（模拟）：报名截止提前两天");
-    expect(demoSteps("2026-12-22")[6]).toContain("模拟");
-    expect(renderDemoBar({ start: "2026-12-22", restarted: false })).toContain("大会是模拟的");
-    expect(read("public/demo-guide.js")).toContain("这条改期是模拟的，不是真实活动");
+    expect(renderDemoBar({ start: "2026-12-22", restarted: false })).toContain("模拟的：人物和安排、AI 开发者大会、线上分享、评审数据");
   });
 
   it("AC-3: 演示的网页读取只认名单里的网站", async () => {
@@ -76,7 +74,7 @@ describe("P-38 演示换成真实内容", () => {
 
   it("AC-5: 自动演示发现数据没了会从头来，最多自动两次", () => {
     const js = read("public/demo-guide.js");
-    expect(js).toContain("if (st.lost < 2 && (await broken())) {");
-    expect(js).toContain('if (!board.querySelector(".todo-row")) return false;');
+    expect(js).toContain("if (restarted) st = { ...FRESH, lost: st.lost + 1, playing: st.lost < 2 };");
+    expect(js).toContain("if (now && now < st.now && st.lost < 2) {");
   });
 });

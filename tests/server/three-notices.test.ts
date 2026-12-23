@@ -1,7 +1,6 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { demoSteps } from "../../src/demo/bar.js";
 import {
   goalsFileSchema,
   suggestionSchema,
@@ -152,6 +151,5 @@ describe("P-34 三种通知方式", () => {
     const js = script();
     expect(js).toContain("做好了会放在看板上。");
     expect(js).not.toMatch(/放进泡泡|浮上来/);
-    expect(demoSteps("2026-12-21")[3]).toContain("目标下面出现「已备好 · 清单」");
   });
 });

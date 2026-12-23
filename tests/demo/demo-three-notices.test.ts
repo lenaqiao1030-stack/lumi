@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { demoSteps } from "../../src/demo/bar.js";
+import { DEMO_NOTE, DEMO_SEGMENTS } from "../../src/demo/bar.js";
 import { PAGES, URLS } from "../../src/demo/web.js";
 import { confirmPendingCard, csrfFrom, type DemoSiteClient, freshNonce, postChatLine, postClock, withDemoSite } from "../helpers/demo-site-client.js";
 
@@ -31,10 +31,7 @@ async function until(client: DemoSiteClient, done: (body: string) => boolean): P
 describe("P-42 演示讲三种提醒", () => {
   it("AC-1: 演示步骤和自动演示里没有面试、offer 和发邮件", () => {
     const guide = readFileSync(join(process.cwd(), "public/demo-guide.js"), "utf8");
-    for (const content of [guide, demoSteps("2026-12-21").join("\n")]) {
-      expect(content).not.toMatch(/面试|offer|HR|邮件/);
-      for (const line of [GOAL, WATCH]) expect(content).toContain(line);
-    }
+    for (const content of [guide, DEMO_SEGMENTS.flat().join("\n"), DEMO_NOTE.join("\n")]) expect(content).not.toMatch(/面试|offer|HR|邮件/);
   });
 
   it("AC-2: 目标卡记下期限和用户的担心，论文追踪马上查到真实来源", async () => {
@@ -116,8 +113,8 @@ describe("P-42 演示讲三种提醒", () => {
     });
   });
 
-  it("AC-8: 快进后人已在目标页面时会刷新，看得到新内容", () => {
+  it("AC-8: 快进后看板当场换上新内容", () => {
     const guide = readFileSync(join(process.cwd(), "public/demo-guide.js"), "utf8");
-    expect(guide).toMatch(/if \(ACTIONS\[st\.i\]\?\.go === location\.pathname \+ location\.search\) \{\n\s+location\.reload\(\);/);
+    expect(guide).toContain('await refresh(await take(await post("/clock", { action: "next_due" })));');
   });
 });

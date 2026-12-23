@@ -131,10 +131,13 @@ export interface CloudDb {
   releaseMessage(visitorId: string, requestKey: string): Promise<void>;
   /** 记下这位访客来过；30 天没来过的会被清理 */
   touchVisitor(visitorId: string): Promise<void>;
+  /** 这个时间以后来过、邀请还能用的访客，最近来的在前 */
+  recentVisitors(sinceIso: string): Promise<string[]>;
   /** 旧接口保留给已发布代码和测试；新会话使用带版本接口。 */
   loadFiles(visitorId: string): Promise<Map<string, string>>;
   saveFiles(visitorId: string, files: ReadonlyMap<string, string>): Promise<void>;
-  loadVersionedFiles(visitorId: string): Promise<LoadedFiles>;
+  /** 传 paths 就只读这几个文件 */
+  loadVersionedFiles(visitorId: string, paths?: readonly string[]): Promise<LoadedFiles>;
   saveVersionedFiles(visitorId: string, files: ReadonlyMap<string, VersionedFileChange>): Promise<Map<string, number>>;
   deleteVisitor(visitorId: string): Promise<void>;
   purgeVisitors(days: number): Promise<number>;
@@ -189,6 +192,10 @@ const visitorRow = z.object({
     disabled: z.boolean(),
     expires_at: z.string().nullable(),
   }),
+});
+const recentVisitorRow = z.object({
+  id: z.uuid(),
+  invites: z.object({ disabled: z.boolean(), expires_at: z.string().nullable() }),
 });
 const inviteRow = z.object({ disabled: z.boolean(), expires_at: z.string().nullable(), revoked_at: z.string().nullable().optional() });
 const fileRow = z.object({ path: z.string(), content: z.string(), version: z.number().int().optional() });
@@ -325,6 +332,15 @@ export function createSupabaseDb(options: {
     async touchVisitor(visitorId) {
       await call("记来访", NOTHING, "PATCH", `visitors?id=${eq(visitorId)}`, { last_seen_at: options.now().toISOString() }, "return=minimal");
     },
+    async recentVisitors(sinceIso) {
+      const rows = await call(
+        "查最近来过的访客",
+        z.array(recentVisitorRow),
+        "GET",
+        `visitors?select=id,invites(disabled,expires_at)&last_seen_at=gte.${encodeURIComponent(sinceIso)}&order=last_seen_at.desc&limit=1000`,
+      );
+      return rows.filter((row) => live(row.invites, options.now())).map((row) => row.id);
+    },
     async loadFiles(visitorId) {
       return (await db.loadVersionedFiles(visitorId)).files;
     },
@@ -333,8 +349,9 @@ export function createSupabaseDb(options: {
       const changes = new Map([...files].map(([path, content]) => [path, { content, expectedVersion: current.versions.get(path) ?? 0 }]));
       await db.saveVersionedFiles(visitorId, changes);
     },
-    async loadVersionedFiles(visitorId) {
-      const rows = await call("读数据", z.array(fileRow), "GET", `visitor_files?select=path,content,version&visitor_id=${eq(visitorId)}`);
+    async loadVersionedFiles(visitorId, paths) {
+      const only = paths === undefined ? "" : `&path=in.(${paths.map((path) => encodeURIComponent(`"${path}"`)).join(",")})`;
+      const rows = await call("读数据", z.array(fileRow), "GET", `visitor_files?select=path,content,version&visitor_id=${eq(visitorId)}${only}`);
       return {
         files: new Map(rows.map((row) => [row.path, row.content])),
         versions: new Map(rows.map((row) => [row.path, row.version ?? 0])),
@@ -459,6 +476,7 @@ export interface MemoryInvite {
 
 interface MemoryVisitor {
   id: string;
+  lastSeen: string;
   code: string;
   used: number;
   tokenHash: string;
@@ -474,7 +492,7 @@ interface MemoryReservation {
   errorCode: string | null;
 }
 
-export function createMemoryDb(invites: readonly MemoryInvite[]): CloudDb {
+export function createMemoryDb(invites: readonly MemoryInvite[], now: () => Date = () => new Date()): CloudDb {
   const visitors = new Map<string, MemoryVisitor>();
   const files = new Map<string, Map<string, { content: string; version: number }>>();
   const legacyUsage = new Map<string, number>();
@@ -550,7 +568,7 @@ export function createMemoryDb(invites: readonly MemoryInvite[]): CloudDb {
       const invite = inviteOf(input.code);
       if (invite === undefined || [...visitors.values()].filter((item) => item.code === input.code).length >= invite.maxVisitors) return null;
       const id = crypto.randomUUID();
-      visitors.set(input.tokenHash, { id, code: input.code, used: 0, tokenHash: input.tokenHash, recoveryHash: input.recoveryHash, claimHash: input.claimHash });
+      visitors.set(input.tokenHash, { id, lastSeen: now().toISOString(), code: input.code, used: 0, tokenHash: input.tokenHash, recoveryHash: input.recoveryHash, claimHash: input.claimHash });
       return id;
     },
     async recoverVisitor(recoveryHash, tokenHash) {
@@ -604,7 +622,13 @@ export function createMemoryDb(invites: readonly MemoryInvite[]): CloudDb {
       const key = `${visitorId}:${requestKey}`;
       if (messageReservations.get(key) === "reserved") messageReservations.set(key, "released");
     },
-    async touchVisitor() {},
+    async touchVisitor(visitorId) {
+      const found = byId(visitorId);
+      if (found !== undefined) found.lastSeen = now().toISOString();
+    },
+    async recentVisitors(sinceIso) {
+      return [...visitors.values()].filter((item) => item.lastSeen >= sinceIso && inviteOf(item.code) !== undefined).map((item) => item.id);
+    },
     async loadFiles(visitorId) {
       return (await db.loadVersionedFiles(visitorId)).files;
     },
@@ -613,8 +637,8 @@ export function createMemoryDb(invites: readonly MemoryInvite[]): CloudDb {
       const versioned = new Map([...changed].map(([path, content]) => [path, { content, expectedVersion: current.versions.get(path) ?? 0 }]));
       await db.saveVersionedFiles(visitorId, versioned);
     },
-    async loadVersionedFiles(visitorId) {
-      const own = files.get(visitorId) ?? new Map();
+    async loadVersionedFiles(visitorId, paths) {
+      const own = new Map([...(files.get(visitorId) ?? [])].filter(([path]) => paths === undefined || paths.includes(path)));
       return {
         files: new Map([...own].map(([path, item]) => [path, item.content])),
         versions: new Map([...own].map(([path, item]) => [path, item.version])),

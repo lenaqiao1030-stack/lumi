@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { firstCheckSteps } from "../../src/pa/check-steps.js";
 import { latestLine } from "../../src/pa/watch-view.js";
-import { COPY } from "../../src/server/copy.js";
+import { COPY, clock } from "../../src/server/copy.js";
 import { makeActiveWatch, makeFailedRun, makeRunningCheckJob } from "../helpers/watch-check-harness.js";
 
 const NOW = new Date(2026, 11, 13, 12, 0, 0);
@@ -119,7 +119,7 @@ describe("first check steps", () => {
     });
     const quietView = firstCheckSteps(watch, [job], [quiet], NOW, WAIT);
     expect(quietView?.live).toBe(false);
-    expect(quietView?.steps.at(-1)?.text).toBe("今天：翻了一圈，暂时没有新消息。");
+    expect(quietView?.steps.at(-1)?.text).toBe(`今天 ${clock(NOW)} 查过：翻了一圈，暂时没有新消息。`);
     expect(quietView?.steps.at(-1)?.state).toBe("done");
 
     const body = "面试改到 12月18日 [s1]";
@@ -133,9 +133,9 @@ describe("first check steps", () => {
     });
     const relevantView = firstCheckSteps(watch, [job], [relevant], NOW, WAIT);
     const line = latestLine([relevant], NOW);
-    expect(line).toBe(COPY.watchDayLine(COPY.watchToday, "面试改到 12月18日 "));
+    expect(line).toBe(COPY.watchSeenLine(COPY.watchToday, clock(NOW), "面试改到 12月18日 "));
     expect(relevantView?.live).toBe(false);
-    expect(relevantView?.steps.at(-1)?.text).toBe("今天：面试改到 12月18日");
+    expect(relevantView?.steps.at(-1)?.text).toBe(`今天 ${clock(NOW)} 查过：面试改到 12月18日`);
     expect(relevantView?.steps.at(-1)?.text).not.toContain("[s1]");
     expect(relevantView?.steps.at(-1)?.text.endsWith(" ")).toBe(false);
   });
@@ -156,7 +156,7 @@ describe("first check steps", () => {
       startedAt: NOW.toISOString(),
       endedAt: NOW.toISOString(),
     });
-    const missed = "今天：这次没查成，晚点我再去翻翻。";
+    const missed = `今天 ${clock(NOW)} 没查成，晚点我再去翻翻。`;
     const failedView = firstCheckSteps(watch, [failed], [], NOW, WAIT);
     const doneView = firstCheckSteps(watch, [done], [], NOW, WAIT);
     expect(failedView?.live).toBe(false);

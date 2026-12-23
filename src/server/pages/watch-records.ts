@@ -18,3 +18,10 @@ export function recordHtml(row: WatchRecordView): string {
   const detail = row.detail === null ? "" : `<p>${escapeHtml(row.detail)}</p>`;
   return `<li><p>${escapeHtml(COPY.watchLogWhen(row.when, row.query))}${tag}</p>${detail}${sourceHtml(row.sources)}</li>`;
 }
+
+/** 看板上「什么时候看的、结果是什么」；要自己点开看的那句做成链接 */
+export function lookedHtml(line: string, url: string | null): string {
+  if (url === null) return escapeHtml(line);
+  const at = line.indexOf("：") + 1;
+  return `${escapeHtml(line.slice(0, at))}<a href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(line.slice(at))}</a>`;
+}

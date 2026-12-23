@@ -5,6 +5,7 @@ import type { RecheckOptions } from "../../src/assistant/recheck/index.js";
 import type { EvidenceStore } from "../../src/assistant/harness/evidence.js";
 import type { ToolContextCompactionPolicy } from "../../src/assistant/harness/tool-context.js";
 import { createMemoryDb, type CloudDb } from "../../src/cloud/db.js";
+import { createDailyRound, type DailyRound } from "../../src/cloud/round.js";
 import { createCloudHandler, type CloudHandler } from "../../src/cloud/http.js";
 import type { SharedReports } from "../../src/cloud/reports.js";
 import { openCloudSession } from "../../src/cloud/session.js";
@@ -19,8 +20,8 @@ export const NOW = new Date(2026, 11, 22, 10, 0, 0);
 
 export const NO_REPORTS: SharedReports = { latest: async () => null, today: async () => null, todayState: async () => null };
 
-export function memoryDb(maxVisitors = 5, messagesPerVisitor = 5): CloudDb {
-  return createMemoryDb([{ code: CODE, maxVisitors, messagesPerVisitor }]);
+export function memoryDb(maxVisitors = 5, messagesPerVisitor = 5, now?: () => Date): CloudDb {
+  return createMemoryDb([{ code: CODE, maxVisitors, messagesPerVisitor }], now);
 }
 
 export const MODEL_ENV = {
@@ -34,6 +35,7 @@ export const MODEL_ENV = {
 export interface CloudFixture {
   port: number;
   handler: CloudHandler;
+  round: DailyRound;
   visitor(): CloudClient;
 }
 
@@ -134,7 +136,7 @@ export async function withCloud(
   const db = options.db ?? memoryDb();
   const now = options.now ?? ((): Date => NOW);
   const today = (): string => localDate(now());
-  const budget = createBudget({ db, dailyTokens: options.dailyTokens ?? 1_000_000, now });
+  const budget = createBudget({ db, dailyTokens: options.dailyTokens ?? 1_000_000, now, onSpend: (spend) => round.spent(spend) });
   const handler = createCloudHandler({
     db,
     budget,
@@ -145,10 +147,11 @@ export async function withCloud(
     demo: async (_req: IncomingMessage, res: ServerResponse) => {
       res.end("DEMO");
     },
-    openSession: (visitorId: string) => {
+    openSession: (visitorId, how) => {
       const model = budget.wrapModel(visitorId, "interactive", options.model ?? createDemoModel({ today }));
       return openCloudSession({
         visitorId,
+        quiet: how?.quiet,
         db,
         csrfToken: `csrf-${visitorId}`,
         env: { ...MODEL_ENV, ...options.env },
@@ -177,12 +180,14 @@ export async function withCloud(
       });
     },
   });
+  const round = createDailyRound({ db, lookAfter: (id, work) => handler.lookAfter(id, work), now, log: options.log ?? (() => {}), pollMs: 5 });
   const server = createServer((req, res) => void handler(req, res));
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const port = (server.address() as AddressInfo).port;
   try {
-    await run({ port, handler, visitor: () => new CloudClient(port) });
+    await run({ port, handler, round, visitor: () => new CloudClient(port) });
   } finally {
+    round.stop();
     await handler.close();
     server.closeAllConnections();
     await new Promise<void>((resolve) => server.close(() => resolve()));

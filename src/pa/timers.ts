@@ -59,6 +59,11 @@ function atLocal(date: string, time: string): number | null {
   return new Date(Number(day[1]), Number(day[2]) - 1, Number(day[3]), Number(clock[1]), Number(clock[2]), 0, 0).getTime();
 }
 
+/** 今天的这个钟点；钟点不合法时为 null */
+export function slotToday(now: Date, time: string): number | null {
+  return atLocal(localDate(now), time);
+}
+
 function remindInstant(todo: Todo): number | null {
   if (todo.status !== "open" || todo.kind !== "once" || todo.date === null || todo.remind === "none") return null;
   if (todo.remind === "same_day_0800") return atLocal(todo.date, "08:00");

@@ -28,11 +28,11 @@ describe("watch view", () => {
     expect(latestLine([], now)).toBe("还没查过");
 
     const failed = run({ status: "failed", outcome: null, body: "不该出现", createdAt: today });
-    expect(latestLine([failed], now)).toBe("今天：这次没查成，晚点我再去翻翻。");
+    expect(latestLine([failed], now)).toBe("今天 09:00 没查成，晚点我再去翻翻。");
     expect(latestLine([failed], now)).not.toContain("不该出现");
 
     const quiet = run({ outcome: "no_change", body: "不写正文", createdAt: today });
-    expect(latestLine([quiet], now)).toBe("今天：翻了一圈，暂时没有新消息。");
+    expect(latestLine([quiet], now)).toBe("今天 09:00 查过：翻了一圈，暂时没有新消息。");
 
     const older = run({
       id: "r_olderolder01",
@@ -51,11 +51,11 @@ describe("watch view", () => {
     const head = Array.from(stripped).slice(0, 40).join("");
     const text = latestLine([older, newer], now);
     expect(Array.from(stripped).length).toBeGreaterThan(40);
-    expect(text).toBe("今天：" + head + "…");
+    expect(text).toBe("今天 09:00 查过：" + head + "…");
     expect(text).not.toContain("[s1]");
     expect(text).not.toContain("[s2]");
     expect(text).not.toContain("旧的");
-    expect(Array.from(text.slice("今天：".length)).length).toBe(41);
+    expect(Array.from(text.slice("今天 09:00 查过：".length)).length).toBe(41);
   });
 
   it("AC-2: 最近一次结果的日期按注入的 now 写成今天、昨天或 12月10日", () => {
@@ -65,9 +65,9 @@ describe("watch view", () => {
         [run({ outcome: "no_change", body: null, createdAt: new Date(2026, 11, day, 9, 0, 0).toISOString() })],
         now,
       );
-    expect(line(12)).toBe("今天：翻了一圈，暂时没有新消息。");
-    expect(line(11)).toBe("昨天：翻了一圈，暂时没有新消息。");
-    expect(line(10)).toBe("12月10日：翻了一圈，暂时没有新消息。");
+    expect(line(12)).toBe("今天 09:00 查过：翻了一圈，暂时没有新消息。");
+    expect(line(11)).toBe("昨天 09:00 查过：翻了一圈，暂时没有新消息。");
+    expect(line(10)).toBe("12月10日 09:00 查过：翻了一圈，暂时没有新消息。");
   });
 
   it("AC-3: endReasonText 对六种结束原因输出对应文案", () => {

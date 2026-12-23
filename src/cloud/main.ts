@@ -22,6 +22,7 @@ import { parseCloudContextCompaction } from "./context-compaction.js";
 import { createSupabaseDb } from "./db.js";
 import { createCloudHandler, type CloudHandler } from "./http.js";
 import { createSharedReports } from "./reports.js";
+import { createDailyRound, type DailyRound } from "./round.js";
 import { openCloudSession } from "./session.js";
 
 /** 线上服务：没有邀请的人看演示，有邀请的人用真实版。密钥没配齐时只开演示。 */
@@ -77,6 +78,8 @@ const envSchema = z.object({
   LUMI_RECHECK_ENABLED: z.enum(["true", "false"]).default("true"),
   LUMI_RECHECK_SEARCH_DAYS: z.coerce.number().int().min(1).max(30).default(3),
   LUMI_RECHECK_MAX_OUTPUT_TOKENS: z.coerce.number().int().min(200).max(8_192).default(2_000),
+  /** 每天 09:00 后替没打开页面的访客看一遍；出问题时填 false，只在打开页面时补 */
+  LUMI_DAILY_ROUND_ENABLED: z.enum(["true", "false"]).default("true"),
   LUMI_SEARCH_MAX_COST_MICROS: z.coerce.number().int().positive().optional(),
 }).superRefine((value, ctx) => {
   if (value.LUMI_SIMPLE_TASK_ROUTING_ENABLED === "true" && value.LUMI_CANDIDATE_ENABLED !== "true") {
@@ -153,6 +156,7 @@ function buildCloud(): CloudHandler | null {
   } else {
     log("金额价格表未完整配置；普通既有邀请仍可用，带金额上限的本人邀请会在外呼前拒绝");
   }
+  let round: DailyRound | null = null;
   let budget: ReturnType<typeof createBudget>;
   try {
     budget = createBudget({
@@ -168,6 +172,7 @@ function buildCloud(): CloudHandler | null {
       modelMaxOutputTokens: env.LUMI_MODEL_MAX_OUTPUT_TOKENS ?? 8_192,
       searchTokens: env.LUMI_SEARCH_TOKENS,
       ...(moneyCostPolicy === undefined ? {} : { moneyCostPolicy }),
+      onSpend: (spend) => round?.spent(spend),
       now,
     });
   } catch {
@@ -321,10 +326,11 @@ function buildCloud(): CloudHandler | null {
     maxQueue: env.LUMI_MAX_QUEUE ?? 100,
     queueWaitMs: env.LUMI_QUEUE_WAIT_MS ?? 10_000,
     log,
-    openSession: (visitorId) => {
+    openSession: (visitorId, how) => {
       const models = modelsFor(visitorId, "interactive");
       return openCloudSession({
         visitorId,
+        quiet: how?.quiet,
         db,
         csrfToken: createHmac("sha256", env.SUPABASE_SECRET_KEY).update(`lumi-csrf:${visitorId}`).digest("hex").slice(0, 32),
         env: modelEnv,
@@ -354,6 +360,12 @@ function buildCloud(): CloudHandler | null {
   purge();
   setInterval(purge, 12 * HOUR).unref();
   setInterval(() => void handler.sweep(), 60_000).unref();
+  if (env.LUMI_DAILY_ROUND_ENABLED === "true") {
+    const daily = createDailyRound({ db, lookAfter: (id, work) => handler.lookAfter(id, work), now, log });
+    round = daily;
+    void daily.tick();
+    setInterval(() => void daily.tick(), 60_000).unref();
+  }
   log("真实版已开启");
   // 上线后靠这一行核对模型和价格表。只写域名，不写密钥和完整地址
   log(JSON.stringify({
@@ -374,7 +386,13 @@ function buildCloud(): CloudHandler | null {
     pricing_policy: moneyCostPolicy?.id ?? null,
     briefing: env.LUMI_BRIEFING_UTC_HOUR !== undefined,
   }));
-  return handler;
+  const close = handler.close;
+  return Object.assign(handler, {
+    close() {
+      round?.stop();
+      return close();
+    },
+  });
 }
 
 const cloud = buildCloud();

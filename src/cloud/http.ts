@@ -37,7 +37,8 @@ type Handler = (req: IncomingMessage, res: ServerResponse) => Promise<void>;
 export interface CloudOptions {
   db: CloudDb;
   budget: Pick<Budget, "open" | "status">;
-  openSession: (visitorId: string) => Promise<CloudSession>;
+  /** quiet：不是访客自己来的，不更新「最近来过」 */
+  openSession: (visitorId: string, how?: { quiet: boolean }) => Promise<CloudSession>;
   demo: Handler;
   readAsset: (name: string) => Uint8Array | null;
   now: () => Date;
@@ -51,6 +52,8 @@ export interface CloudOptions {
 export type CloudHandler = Handler & {
   /** 收起空闲的访客；定时调用 */
   sweep(): Promise<void>;
+  /** 替访客打开一会儿，做完就收起；访客正开着就用同一份，不占访客的位置 */
+  lookAfter<T>(visitorId: string, work: (session: CloudSession) => Promise<T>): Promise<T>;
   /** 存好全部数据再退出 */
   close(): Promise<void>;
 };
@@ -59,6 +62,8 @@ interface Entry {
   session: Promise<CloudSession>;
   lastSeen: number;
   active: number;
+  /** 每天那一轮替访客打开的，本人还没来 */
+  quiet: boolean;
 }
 
 function first(value: string | string[] | undefined): string | undefined {
@@ -122,6 +127,8 @@ function withBar(html: string, bar: string): string {
 
 export function createCloudHandler(options: CloudOptions): CloudHandler {
   const sessions = new Map<string, Entry>();
+  /** 正在收起的：等它存完再重新打开，免得读到旧数据 */
+  const closing = new Map<string, Promise<void>>();
   const maxSessions = options.maxSessions ?? DEFAULT_MAX_SESSIONS;
   const maxQueue = options.maxQueue ?? DEFAULT_MAX_QUEUE;
   const queueWaitMs = options.queueWaitMs ?? DEFAULT_QUEUE_WAIT_MS;
@@ -160,8 +167,16 @@ export function createCloudHandler(options: CloudOptions): CloudHandler {
     else activeRequests = Math.max(0, activeRequests - 1);
   }
 
-  async function drop(id: string, entry: Entry): Promise<void> {
+  function drop(id: string, entry: Entry): Promise<void> {
     if (sessions.get(id) === entry) sessions.delete(id);
+    const done = shut(entry).finally(() => {
+      if (closing.get(id) === done) closing.delete(id);
+    });
+    closing.set(id, done);
+    return done;
+  }
+
+  async function shut(entry: Entry): Promise<void> {
     let session: CloudSession;
     try {
       session = await entry.session;
@@ -187,8 +202,9 @@ export function createCloudHandler(options: CloudOptions): CloudHandler {
   }
 
   async function makeRoom(): Promise<boolean> {
-    if (sessions.size < maxSessions) return true;
-    for (const [id, entry] of [...sessions].sort((left, right) => left[1].lastSeen - right[1].lastSeen)) {
+    const visitors = [...sessions].filter(([, entry]) => !entry.quiet);
+    if (visitors.length < maxSessions) return true;
+    for (const [id, entry] of visitors.sort((left, right) => left[1].lastSeen - right[1].lastSeen)) {
       if (await idle(entry)) {
         await drop(id, entry);
         return true;
@@ -197,10 +213,17 @@ export function createCloudHandler(options: CloudOptions): CloudHandler {
     return false;
   }
 
-  function entryOf(id: string): Entry {
+  function entryOf(id: string, quiet = false): Entry {
     const found = sessions.get(id);
-    if (found !== undefined) return found;
-    const entry: Entry = { session: options.openSession(id), lastSeen: nowMs(), active: 0 };
+    if (found !== undefined) {
+      if (found.quiet && !quiet) {
+        found.quiet = false;
+        found.session.then(() => options.db.touchVisitor(id)).catch(() => {}); // 没记上来访，下次打开会再记
+      }
+      return found;
+    }
+    const session = (closing.get(id) ?? Promise.resolve()).then(() => options.openSession(id, { quiet }));
+    const entry: Entry = { session, lastSeen: nowMs(), active: 0, quiet };
     entry.session.catch(() => {
       if (sessions.get(id) === entry) sessions.delete(id);
     });
@@ -285,7 +308,7 @@ export function createCloudHandler(options: CloudOptions): CloudHandler {
         await drop(visitor.id, entry);
         entry = null;
       }
-      if (!sessions.has(visitor.id) && !(await makeRoom())) return null;
+      if (sessions.get(visitor.id)?.quiet !== false && !(await makeRoom())) return null;
       const next = entryOf(visitor.id);
       next.active += 1;
       next.lastSeen = nowMs();
@@ -406,8 +429,19 @@ export function createCloudHandler(options: CloudOptions): CloudHandler {
         if (entry.lastSeen < cutoff && (await idle(entry))) await drop(id, entry);
       }
     },
+    async lookAfter<T>(visitorId: string, work: (session: CloudSession) => Promise<T>): Promise<T> {
+      const entry = entryOf(visitorId, true);
+      entry.active += 1;
+      try {
+        return await work(await entry.session);
+      } finally {
+        entry.active -= 1;
+        if (sessions.get(visitorId) === entry && entry.quiet && entry.active === 0) await drop(visitorId, entry);
+      }
+    },
     async close() {
       await Promise.all([...sessions].map(([id, entry]) => drop(id, entry)));
+      await Promise.all(closing.values());
     },
   });
 }

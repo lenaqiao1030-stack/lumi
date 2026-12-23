@@ -69,6 +69,8 @@ export interface BudgetOptions {
   modelMaxOutputTokens?: number;
   searchTokens?: number;
   moneyCostPolicy?: MoneyCostPolicy;
+  /** 每花一笔说一声；没有价格表时金额是 0 */
+  onSpend?: (spend: { visitorId: string | null; kind: "model" | "search"; costMicros: number }) => void;
   now: () => Date;
 }
 
@@ -324,7 +326,8 @@ export function createBudget(options: BudgetOptions): Budget {
     return found.reservationId;
   }
 
-  async function settle(id: string, audit: UsageAudit): Promise<void> {
+  async function settle(id: string, audit: UsageAudit, visitorId: string | null): Promise<void> {
+    options.onSpend?.({ visitorId, kind: audit.searchRequests > 0 ? "search" : "model", costMicros: audit.actualCostMicros ?? 0 });
     if (id === "legacy") {
       legacySpent = await (options.db as LegacyBudgetDb).addUsage(legacyDay, audit.actualTokens);
       return;
@@ -424,7 +427,7 @@ export function createBudget(options: BudgetOptions): Budget {
               settledCostMicros,
               settledCostMicros === null ? null : actualCostMicros === null ? "reserved_upper_bound"
                 : hasCacheConflict(response.usage) ? "provider_usage_worst_input" : "provider_usage_categories",
-            ));
+            ), visitorId);
             return response;
           } catch (error) {
             if (isCallNotSent(error)) {
@@ -439,7 +442,7 @@ export function createBudget(options: BudgetOptions): Budget {
             await commitMessage(visitorId, request.auditTaskId);
             // 请求已经越过预算门后，供应商失败是否计费不可知；保守按预留量计费，
             // 让回退成为下一笔独立预留，避免失败重试把其他访客的保障静默吃掉。
-            await settle(reservation, failureAudit({ amount, requestBytes, provider, error, search: false, reservedCostMicros, modelId: metadata?.modelId, cacheTtl: metadata?.cacheTtl, pricingPolicy: options.moneyCostPolicy?.id }));
+            await settle(reservation, failureAudit({ amount, requestBytes, provider, error, search: false, reservedCostMicros, modelId: metadata?.modelId, cacheTtl: metadata?.cacheTtl, pricingPolicy: options.moneyCostPolicy?.id }), visitorId);
             throw error;
           }
         },
@@ -454,7 +457,7 @@ export function createBudget(options: BudgetOptions): Budget {
           try {
             const results = await search.search(query, opts);
             await commitMessage(visitorId, opts.auditTaskId);
-            await settle(reservation, searchAudit(results, Buffer.byteLength(query), searchEstimate, reservedCostMicros, options.moneyCostPolicy?.id));
+            await settle(reservation, searchAudit(results, Buffer.byteLength(query), searchEstimate, reservedCostMicros, options.moneyCostPolicy?.id), visitorId);
             return results;
           } catch (error) {
             if (isCallNotSent(error)) {
@@ -471,7 +474,7 @@ export function createBudget(options: BudgetOptions): Budget {
               search: true,
               reservedCostMicros,
               pricingPolicy: options.moneyCostPolicy?.id,
-            }));
+            }), visitorId);
             throw error;
           }
         },

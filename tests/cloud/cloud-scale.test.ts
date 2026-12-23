@@ -120,6 +120,8 @@ describe("P-43 邀请、恢复、版本保存与百人容量", () => {
             busy: () => ownOpen > 0,
             flush: async () => true,
             storageStatus: () => "saved",
+            catchUp: async () => true,
+            tally: () => ({ watches: 0, changed: 0, failed: 0 }),
             close: async () => {},
           };
           sessions.push(session);

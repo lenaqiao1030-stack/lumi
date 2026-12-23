@@ -1,4 +1,5 @@
 import { randomBytes } from "node:crypto";
+import { z } from "zod";
 import type { ModelClient } from "../agent/index.js";
 import type { EvidenceStore } from "../assistant/harness/evidence.js";
 import type { ResearchContextAggregate } from "../assistant/harness/pipeline.js";
@@ -8,6 +9,8 @@ import type { CliDeps } from "../cli/run.js";
 import type { ModelTask } from "../model/index.js";
 import { runServe } from "../cli/serve.js";
 import { newBriefingId } from "../pa/ids.js";
+import { CATCH_UP_FILES, owedToday, readCatchUpData } from "../pa/catch-up.js";
+import { parseRules } from "../pa/rules.js";
 import { createUndoRegistry } from "../pa/undo.js";
 import { briefingsFileSchema } from "../schemas/index.js";
 import type { AppRequest, AppResponse } from "../server/handler.js";
@@ -25,7 +28,29 @@ const SAVE_RETRY_MS = 5_000;
 const NOT_SAVED = /^data\/traces\//;
 
 /** 真实模型比代码默认值慢，按本机实测放宽 */
-const RULES = JSON.stringify({ researcher: { maxTurns: 8, maxToolCalls: 16, maxDurationSec: 300 }, assistant: { timeoutSec: 90 } });
+export const SESSION_RULES = JSON.stringify({ researcher: { maxTurns: 8, maxToolCalls: 16, maxDurationSec: 300 }, assistant: { timeoutSec: 90 } });
+
+/** 谁在替这位访客做今天的事。存在访客自己的数据里，靠版本号保证同一时间只有一个实例在做 */
+export const CLAIM_FILE = "data/round.json";
+const CLAIM_MS = 10 * 60 * 1000;
+const TICK_MS = 60 * 1000;
+const claimSchema = z.object({ holder: z.string(), expiresAt: z.string() });
+
+export function claimedByOther(text: string | undefined, now: Date, holder: string | null): boolean {
+  if (text === undefined) return false;
+  try {
+    const claim = claimSchema.parse(JSON.parse(text));
+    return claim.holder !== holder && claim.expiresAt > now.toISOString();
+  } catch {
+    return false; // 读不懂就当没人占着
+  }
+}
+
+export interface DayTally {
+  watches: number;
+  changed: number;
+  failed: number;
+}
 
 export interface CloudSession {
   handle(req: AppRequest): Promise<AppResponse>;
@@ -41,11 +66,17 @@ export interface CloudSession {
   undoActive?(undoId: string): boolean;
   /** 这一句已经交给模型，还没问完 */
   chatTaken?(requestKey: string): boolean;
+  /** 补上今天 09:00 欠的追踪和备资料；排上就返回，不等查完。false 是别的实例正在做，或手上不是最新的数据 */
+  catchUp(): Promise<boolean>;
+  /** 这个时间以后查了几条、几条有变化、几件没做成 */
+  tally(sinceIso: string): DayTally;
   close(): Promise<void>;
 }
 
 export interface SessionOptions {
   visitorId: string;
+  /** 不是访客自己打开的：不更新「最近来过」 */
+  quiet?: boolean;
   db: Pick<CloudDb, "touchVisitor" | "loadVersionedFiles" | "saveVersionedFiles"> & Partial<Pick<CloudDb, "releaseMessage">>;
   /** 表单口令；同一位访客每次打开都一样，旧页面上的按钮才不会失效 */
   csrfToken?: string;
@@ -74,7 +105,7 @@ function normalize(path: string): string {
 }
 
 export async function openCloudSession(options: SessionOptions): Promise<CloudSession> {
-  await options.db.touchVisitor(options.visitorId);
+  if (options.quiet !== true) await options.db.touchVisitor(options.visitorId);
   const loaded = await options.db.loadVersionedFiles(options.visitorId);
   const files = loaded.files;
   const versions = loaded.versions;
@@ -83,6 +114,14 @@ export async function openCloudSession(options: SessionOptions): Promise<CloudSe
   let saving: Promise<boolean> | null = null;
   let storage: "saved" | "saving" | "conflict" = "saved";
   let closed = false;
+  let closing = false;
+  const holder = randomBytes(8).toString("hex");
+  let claimedUntil = 0;
+  let owe: () => number = () => 0;
+  let markStarted: () => void = () => {};
+  const started = new Promise<void>((resolve) => {
+    markStarted = resolve;
+  });
 
   function schedule(ms: number): void {
     if (timer !== null || closed) return;
@@ -152,6 +191,7 @@ export async function openCloudSession(options: SessionOptions): Promise<CloudSe
     mkdirSync() {},
   };
   const store = createFileStore("data", fs);
+  const rules = parseRules(SESSION_RULES).rules;
 
   function attach(report: SharedReport): string {
     const id = reportIdOf(report);
@@ -221,7 +261,7 @@ export async function openCloudSession(options: SessionOptions): Promise<CloudSe
     evidenceUserId: options.visitorId,
     researchContextCompaction: options.researchContextCompaction,
     onResearchContextStats: options.onResearchContextStats,
-    readFile: (path) => (normalize(path) === "data/rules.json" ? RULES : (files.get(normalize(path)) ?? null)),
+    readFile: (path) => (normalize(path) === "data/rules.json" ? SESSION_RULES : (files.get(normalize(path)) ?? null)),
     writeFile: put,
     listFiles: () => [],
     readAsset: options.readAsset,
@@ -229,6 +269,10 @@ export async function openCloudSession(options: SessionOptions): Promise<CloudSe
     undo,
     hosted: {
       recheck: options.recheck,
+      onStart(run) {
+        owe = run;
+        markStarted();
+      },
       csrfToken: options.csrfToken ?? randomBytes(16).toString("hex"),
       onChat(key, stage) {
         if (stage === "started") {
@@ -255,8 +299,59 @@ export async function openCloudSession(options: SessionOptions): Promise<CloudSe
   ]);
 
   const waiting = (): boolean => /"status": "pending"/.test(files.get("data/events.json") ?? "");
+  await Promise.race([started, running.catch(() => {})]);
   // 打开时补扫的事先做完，第一眼就能看到要你定的
   for (let count = 0; count < 100 && waiting(); count += 1) await new Promise((resolve) => setTimeout(resolve, 5));
+
+  const busy = (): boolean => !closing && (/"status": "running"/.test(files.get("data/jobs.json") ?? "") || waiting());
+  const claimText = (untilMs: number): string => JSON.stringify({ holder, expiresAt: new Date(untilMs).toISOString() });
+
+  /** 占住今天的活。先确认手上是最新的数据，再用版本号抢，两个实例只有一个能成 */
+  async function claim(): Promise<boolean> {
+    const nowMs = options.now().getTime();
+    if (claimedUntil > nowMs) return true;
+    if (!(await flush())) return false;
+    const stored = await options.db.loadVersionedFiles(options.visitorId, [CLAIM_FILE, ...CATCH_UP_FILES.map((name) => `data/${name}.json`)]);
+    if ([...stored.versions].some(([path, version]) => path !== CLAIM_FILE && version > (versions.get(path) ?? 0))) return false;
+    if (claimedByOther(stored.files.get(CLAIM_FILE), options.now(), holder)) return false;
+    const content = claimText(nowMs + CLAIM_MS);
+    const expectedVersion = stored.versions.get(CLAIM_FILE) ?? 0;
+    const saved = await options.db.saveVersionedFiles(options.visitorId, new Map([[CLAIM_FILE, { content, expectedVersion }]]));
+    versions.set(CLAIM_FILE, saved.get(CLAIM_FILE) ?? expectedVersion + 1);
+    files.set(CLAIM_FILE, content);
+    claimedUntil = nowMs + CLAIM_MS;
+    return true;
+  }
+
+  async function catchUpOnce(): Promise<boolean> {
+    if (closing || busy() || owedToday(readCatchUpData(store, "me"), options.now(), rules).length === 0) return true;
+    try {
+      if (!(await claim())) return false;
+    } catch {
+      return false; // 被别人抢先，或数据库暂时不通：下一分钟再看
+    }
+    if (!closing) owe();
+    return true;
+  }
+
+  let catching: Promise<boolean> | null = null;
+  const catchUp = (): Promise<boolean> => {
+    catching ??= catchUpOnce().catch(() => false).finally(() => {
+      catching = null;
+    });
+    return catching;
+  };
+  // 不等它：访客先看到看板，查完的结果随后出现
+  void catchUp();
+  const tick = setInterval(() => {
+    const nowMs = options.now().getTime();
+    if (!busy()) void catchUp();
+    else if (claimedUntil > nowMs && claimedUntil - nowMs < CLAIM_MS / 2) {
+      claimedUntil = nowMs + CLAIM_MS;
+      put(CLAIM_FILE, claimText(claimedUntil));
+    }
+  }, TICK_MS);
+  tick.unref();
 
   return {
     async handle(req) {
@@ -268,8 +363,17 @@ export async function openCloudSession(options: SessionOptions): Promise<CloudSe
       newsWriting = state?.status === "generating";
       return handler(req);
     },
-    busy() {
-      return /"status": "running"/.test(files.get("data/jobs.json") ?? "") || waiting();
+    busy,
+    catchUp,
+    tally(sinceIso) {
+      const data = readCatchUpData(store, "me");
+      const runs = data.runs.filter((run) => run.createdAt >= sinceIso);
+      const briefs = data.jobs.filter((job) => job.kind === "material" && job.startedAt >= sinceIso && job.status === "failed");
+      return {
+        watches: runs.length,
+        changed: runs.filter((run) => run.status === "ok" && run.outcome !== "no_change").length,
+        failed: runs.filter((run) => run.status === "failed").length + briefs.length,
+      };
     },
     async fresh() {
       const stored = (await options.db.loadVersionedFiles(options.visitorId)).versions;
@@ -282,8 +386,13 @@ export async function openCloudSession(options: SessionOptions): Promise<CloudSe
       return storage;
     },
     async close() {
+      closing = true;
+      clearInterval(tick);
+      if (catching !== null) await catching;
       controller.abort();
       await running;
+      // 和最后的改动一起存：别的实例看到放手时，也看得到做完了什么
+      if (claimedUntil > options.now().getTime()) put(CLAIM_FILE, claimText(options.now().getTime()));
       if (timer !== null) clearTimeout(timer);
       timer = null;
       await flush();

@@ -1,0 +1,729 @@
+diff --git a/public/demo-guide.js b/public/demo-guide.js
+index 99190d8..52bce97 100644
+--- a/public/demo-guide.js
++++ b/public/demo-guide.js
+@@ -34,40 +34,44 @@
+   };
+   const SEND = 'form[action="/chat"] button';
+   const CONFIRM = 'form[action^="/cards/"][action$="/confirm"] button';
++  const LIST = ".goals .board-card";
+   const DATE = ".lumi-ask a, .suggestion a[href*='dialog=date']";
+   const STEPS = [
+     ["说出目标", "你只说想做成什么。Lumi 整理成一张卡，你确认了才生效。", [
+       { go: "/chat" },
+-      { type: "在找工作，想这个月拿到 AI 产品经理的 offer。偏 Agent 和开发者平台，国内或海外都可以" },
++      { type: "想在下个月底前给我的 AI 助手加上记忆功能，用户最担心它记错了改不掉" },
+       { click: SEND }, { click: CONFIRM, last: true }, { look: "article:last-of-type", ms: 2200 },
+     ]],
+-    ["记下面试，它马上去查", "加入待办后，Lumi 自己去翻官网，每一步都看得见。", [
+-      { go: "/chat" }, { type: `${day(7)}上午 10 点去 OpenAI 面试` },
++    ["交代一件要盯的事", "说一次就行。它马上先查一遍，每一步都看得见，以后每天自己查。", [
++      { go: "/chat" }, { type: "Anthropic 有关于记忆的新论文就告诉我" },
+       { click: SEND }, { click: CONFIRM, last: true }, { look: ".steps, article:last-of-type", ms: 4200 },
+     ]],
+-    ["做不到的事直说", "发邮件不在它的权限里。它不会假装发了，会给一个能做的替代。", [
+-      { go: "/chat" }, { type: "帮我给 HR 发封邮件" }, { click: SEND }, { look: "article:last-of-type", ms: 3200 },
+-    ]],
+-    ["交代一件要盯的事", "查过了，还没公布，它就如实说。之后有变化才告诉你。", [
+-      { go: "/chat" }, { type: "OpenAI 下一届 DevDay 定了日期就告诉我" },
++    ["记一件有截止日期的事", "加入待办后，Lumi 会顺手盯着报名时间。这个大会是模拟的。", [
++      { go: "/chat" }, { type: `${day(9)}前要报名 AI 开发者大会` },
+       { click: SEND }, { click: CONFIRM, last: true }, { look: "article:last-of-type", ms: 2600 },
+     ]],
+-    ["四天后，早报里有一条和你有关", "用的是 12月18日到 20日的真实新闻。直接问「对我有用吗」，有用的写进面试速览。", [
+-      { forward: "days" }, { go: "/" }, { click: ".news a[href*='news=']", text: "OpenAI" }, { look: ".drawer", ms: 3600 },
+-      { ask: true }, { type: "这条对我的面试有用吗" }, { click: SEND }, { click: CONFIRM, last: true }, { look: "article:last-of-type", ms: 2400 },
++    ["做好了，就安静地放在看板上", "论文清单挂在目标下面，不弹窗。你有空再点开，每一条都能看原文。", [
++      { forward: "list" }, { go: "/" }, { look: LIST, ms: 3200 },
++      { click: `${LIST} button`, text: "查看" }, { look: "main section", ms: 4600 },
++    ]],
++    ["没有新消息，就不提醒", "又过了三天，它每天都查了，没有新论文，所以一声没出。想看时，记录都在这里。", [
++      { forward: "days" }, { go: "/watches" }, { click: "li details > summary", text: "追踪记录", row: "Anthropic", stay: true },
++      { look: "li details[open] ul", ms: 5200 },
+     ]],
+-    ["只有要你定的事才打扰你", "改期会冒泡泡，速览只安静地挂在待办下面。这里的改期是模拟的，不是 OpenAI 的消息。", [
+-      { forward: "change" }, { go: "/" }, { look: ".lumi-bl, .suggestion", ms: 5200 },
++    ["早报里有用的，直接变成要做的事", "用的是 12月18日到 20日的真实新闻。问它能不能用到你的产品，能用就记一件待办。", [
++      { go: "/" }, { click: ".news a[href*='news=']", text: "OpenAI" }, { look: ".drawer", ms: 3600 },
++      { ask: true }, { type: "这条能用到我的产品里吗？能的话记一件待办" }, { click: SEND }, { click: CONFIRM, last: true }, { look: "article:last-of-type", ms: 2600 },
+     ]],
+-    ["改日期要你点头，资料已经备好", "Lumi 只预填新时间，改不改由你定。速览里每一条都带来源。", [
++    ["会影响你的安排，才马上提醒", "报名截止提前了两天，所以冒出泡泡。改不改由你点头。这条改期是模拟的，不是真实活动。", [
++      { forward: "change" }, { go: "/" }, { look: ".lumi-bl, .suggestion", ms: 4600 },
+       // 手机上泡泡旁没有按钮，要先点开泡泡
+       { click: ".lumi-bl", unless: DATE, stay: true }, { click: DATE }, { click: '[role="dialog"] form[action$="/date"] button' },
+-      { click: '.todo-row a[href^="/todos/"]', text: "OpenAI" }, { look: "main section", ms: 5200 },
++      { look: ".todo-row", text: "报名", ms: 2600 },
+     ]],
+-    ["面试结束，接上下一步", "打勾后它只问一句。你说二面时间，它记进目标，也排好下一件待办。", [
++    ["做完了，接上下一步", "打勾后它只问一句。你说结果，它记进目标，也排好下一件待办。", [
+       { forward: "reminder" }, { go: "/" }, { look: ".reminder", ms: 2600 },
+-      { click: '.todo-row form[action$="/done"] button', row: "OpenAI" },
+-      { type: `一面过了，二面${day(14)}上午 10 点` }, { click: SEND }, { click: CONFIRM, last: true },
++      { click: '.todo-row form[action$="/done"] button', row: "报名" },
++      { type: `报名成功，大会${day(30)}上午 9 点开始` }, { click: SEND }, { click: CONFIRM, last: true },
+       { look: "article:last-of-type", ms: 2600 }, { go: "/" }, { look: ".goals", ms: 2600 },
+     ]],
+   ];
+@@ -145,7 +149,7 @@ main>form:has(textarea){bottom:calc(var(--lg-h,170px) + 22px)!important}
+     if (st.mode === "") {
+       box.append(
+         el("h3", "Lumi 演示版"),
+-        el("p", "8 步看完 Lumi 怎么陪你准备一场面试。新闻和岗位是真的，回答是预设的，面试和改期是模拟的。"),
++        el("p", "8 步看完 Lumi 怎么陪你做成一件事：什么时候提醒，什么时候安静。新闻和论文是真的，回答是预设的，大会是模拟的。"),
+       );
+       row.append(button("自动播放", () => begin("auto"), true), button("我来点，帮我填好字", () => begin("manual")), small);
+       box.append(row);
+@@ -267,7 +271,7 @@ main>form:has(textarea){bottom:calc(var(--lg-h,170px) + 22px)!important}
+   async function forward(kind, my) {
+     const veil = el("div", "", "lg-f");
+     const date = el("b", "");
+-    veil.append(el("span", kind === "days" ? "四天过去，Lumi 每天照常去查" : "时间快进，Lumi 照常在盯"), date);
++    veil.append(el("span", kind === "days" ? "三天过去，Lumi 每天照常去查" : "时间快进，Lumi 照常在盯"), date);
+     doc.body.append(veil);
+     try {
+       for (let n = 0; n < 80 && my === run; n++) {
+@@ -275,9 +279,10 @@ main>form:has(textarea){bottom:calc(var(--lg-h,170px) + 22px)!important}
+         date.textContent = /\d{1,2}月\d{1,2}日/.exec(demo.querySelector("main")?.textContent || "")?.[0] || "";
+         const board = await page("/");
+         if (!board.querySelector(".todo-row")) return false;
++        if (kind === "list" && board.querySelector(LIST)) return true;
+         if (kind === "change" && board.querySelector("[data-moved]")) return true;
+         if (kind === "reminder" && board.querySelector(".reminder")) return true;
+-        if (kind === "days" && n >= 4) {
++        if (kind === "days" && n >= 3) {
+           const news = Array.from(board.querySelectorAll(".news a[href*='news=']"));
+           if (news.some((a) => (a.textContent || "").includes("OpenAI"))) return true;
+           const make = demo.querySelector('form[action="/briefings/generate"]');
+@@ -341,6 +346,11 @@ main>form:has(textarea){bottom:calc(var(--lg-h,170px) + 22px)!important}
+         if (my !== run) return;
+         if (!ok) return stuck(my);
+         next(my);
++        // 快进后已经在要去的页面上：刷新一次，才看得到新内容
++        if (ACTIONS[st.i]?.go === location.pathname + location.search) {
++          location.reload();
++          return;
++        }
+         continue;
+       }
+       if (a.ask) {
+diff --git a/src/demo/bar.ts b/src/demo/bar.ts
+index f92bfb1..dd1066d 100644
+--- a/src/demo/bar.ts
++++ b/src/demo/bar.ts
+@@ -7,19 +7,19 @@ function monthDay(date: string): string {
+   return `${String(month ?? 1)}月${String(day ?? 1)}日`;
+ }
+ 
+-/** 演示步骤里的日期按这位访客开始演示的那天算：面试在 7 天后，二面再过 7 天 */
++/** 演示步骤里的日期按这位访客开始演示的那天算：报名截止在 9 天后，大会在 30 天后 */
+ export function demoSteps(start: string): string[] {
+-  const interview = monthDay(addDays(start, 7));
+-  const second = monthDay(addDays(start, 14));
++  const signup = monthDay(addDays(start, 9));
++  const event = monthDay(addDays(start, 30));
+   return [
+-    "点右下角的 Lumi，说「在找工作，想这个月拿到 AI 产品经理的 offer。偏 Agent 和开发者平台，国内或海外都可以」，点「确认」",
+-    `说「${interview}上午 10 点去 OpenAI 面试」，点「加入待办」，看 Lumi 马上去查的第一次追踪`,
+-    "说「帮我给 HR 发封邮件」，看 Lumi 直说做不到",
+-    "说「OpenAI 下一届 DevDay 定了日期就告诉我」，点「开始追踪」",
+-    "打开「演示时钟」，点 4 次「快进 1 天」（看板还没有今天的早报时，再点「现在生成早报」）；回看板，点早报里 OpenAI 那条新闻，再点右下角的 Lumi 问「这条对我的面试有用吗」，点「写进速览」",
+-    "在演示时钟点「跳到下一个到点」，直到看板上 Lumi 说「有 1 件要你定」，看它冒出的泡泡（改期是模拟的）；速览写好了会安静地挂在面试待办下面",
+-    "点泡泡下面的「改日期」→「确定」（手机上先点开泡泡），再点进面试待办，看速览和追踪记录",
+-    `继续「跳到下一个到点」到面试当天，给面试打勾，在「怎么样了」里说「一面过了，二面${second}上午 10 点」，点「记下」`,
++    "点右下角的 Lumi，说「想在下个月底前给我的 AI 助手加上记忆功能，用户最担心它记错了改不掉」，点「确认」",
++    "说「Anthropic 有关于记忆的新论文就告诉我」，点「开始追踪」，看 Lumi 马上去查的第一次追踪",
++    `说「${signup}前要报名 AI 开发者大会」，点「加入待办」（大会是模拟的）`,
++    "打开「演示时钟」，点「跳到下一个到点」，直到看板的目标下面出现「已备好 · 清单」，点「查看」看论文清单",
++    "在演示时钟点 3 次「快进 1 天」，再打开「追踪」，展开追踪记录：没有新论文的日子只留记录，不提醒",
++    "回看板（没有今天的早报时，先在演示时钟点「现在生成早报」），点早报里 OpenAI 那条新闻，再点右下角的 Lumi 说「这条能用到我的产品里吗？能的话记一件待办」，点「加入待办」",
++    "在演示时钟点「跳到下一个到点」，直到 Lumi 冒出泡泡：报名截止提前了两天（模拟）。点「改日期」→「确定」（手机上先点开泡泡）",
++    `继续「跳到下一个到点」到截止当天，给报名打勾，在「怎么样了」里说「报名成功，大会${event}上午 9 点开始」，点「记下」`,
+   ];
+ }
+ 
+@@ -50,7 +50,7 @@ export function renderDemoBar(input: { start: string; restarted: boolean }): str
+     `<style>${STYLE}</style>`,
+     '<div class="lumi-demo-bar" role="note">',
+     "<strong>Lumi 演示版</strong>",
+-    "<span>真实新闻和岗位 · 预设回答 · 改期是模拟的</span>",
++    "<span>真实新闻和论文 · 预设回答 · 大会是模拟的</span>",
+     note,
+     '<a href="/demo">演示时钟</a>',
+     '<form method="post" action="/demo-restart"><button type="submit">重新开始</button></form>',
+diff --git a/src/demo/model.ts b/src/demo/model.ts
+index b03e630..18af073 100644
+--- a/src/demo/model.ts
++++ b/src/demo/model.ts
+@@ -33,6 +33,12 @@ function endOfMonth(date: string, plusMonths = 0): string {
+   return last.toISOString().slice(0, 10);
+ }
+ 
++function deadlineOf(sentence: string, today: string): string | null {
++  if (/下个月/.test(sentence)) return endOfMonth(today, 1);
++  if (/这个月|本月|月底/.test(sentence)) return endOfMonth(today);
++  return /年底|今年/.test(sentence) ? `${today.slice(0, 4)}-12-31` : null;
++}
++
+ /** 从一句话里认出日期;认不出返回 null */
+ export function parseDate(sentence: string, today: string): string | null {
+   const md = /(\d{1,2})月(\d{1,2})[日号]?/.exec(sentence);
+@@ -138,6 +144,12 @@ function todoTitle(said: string): string {
+   return clip(cleaned.length > 0 ? cleaned : said, 60);
+ }
+ 
++/** 「报名 AI 开发者大会」里的「AI 开发者大会」 */
++function eventOf(sentence: string): string | null {
++  const name = /报名(?:参加)?\s*([^，。,.!！?？]+)/.exec(sentence)?.[1]?.trim() ?? "";
++  return name.length === 0 || /^(成功|好了|完成|了)/.test(name) ? null : clip(name, 40);
++}
++
+ function chatReply(view: ChatView): unknown {
+   const said = view.said;
+   const goalId = view.goals[0]?.id ?? null;
+@@ -184,21 +196,53 @@ function chatReply(view: ChatView): unknown {
+       },
+     };
+   }
++  if (/报名(成功|好了|完成|了)|报上名/.test(said) && goalId !== null) {
++    const names = [...view.content.matchAll(/报名 ([^「」\n，。]+?大会)/g)].map((match) => match[1] ?? "");
++    const event = names[names.length - 1] ?? "这次活动";
++    const date = parseDate(said, view.today);
++    const title = clip(`参加 ${event}`, 60);
++    return {
++      reply: "好。确认后我把这条进展记到目标里" + (date === null ? "。" : `，并加上「${title}」。`),
++      intent: "progress",
++      card: {
++        kind: "progress",
++        goalId,
++        contextAdd: { label: "进展", text: clip(`已报名 ${event}`, 60) },
++        youDo: date === null ? [] : [{ title, date, time: parseTime(said), remind: "same_day_0800" }],
++      },
++    };
++  }
++  if (view.hasEntry && /待办|记一件|记下来/.test(said)) {
++    return {
++      reply: "能。新闻里的问题是代理替人做了决定，人却看不见。放到记忆功能上，就是让用户看得见、改得掉每条记忆。确认后我记成待办。",
++      intent: "todo",
++      card: {
++        kind: "todo",
++        title: "让用户看得见、改得掉每条记忆",
++        date: null,
++        time: null,
++        remind: "none",
++        goalId,
++        watchQuery: null,
++      },
++    };
++  }
+   if (view.hasEntry && view.todos.length > 0) {
+-    const todo = view.todos.find((item) => /面/.test(item.title)) ?? view.todos[0];
++    const todo = view.todos.find((item) => item.date !== null) ?? view.todos[0];
+     return {
+-      reply: `有用。确认后我把它写进「${todo?.title ?? ""}」的速览，面试前一起看。`,
++      reply: `有用。确认后我把它写进「${todo?.title ?? ""}」的速览，到时一起看。`,
+       intent: "note",
+       card: {
+         kind: "note",
+         todoId: todo?.id ?? "",
+-        text: "聊代理产品时可以举这个例子：代理替人做的决定，要能看见、能确认、能追溯",
++        text: "代理替人做的决定，要能看见、能确认、能追溯",
+       },
+     };
+   }
+   if (/告诉我|通知我|盯着|帮我盯|帮我看着|有消息|有变化/.test(said)) {
+     const query = clip(
+       said
++        .replace(/^(.+?)\s*有(关于.+?论文)就?(告诉|通知)我.*$/, "$1 $2")
+         .replace(/(定了|有了|出了)?(日期|消息)?就?(告诉|通知)我.*$/, "日期")
+         .replace(/^(帮我)?(盯着|看着)/, "")
+         .replace(/[，。,.\s]+$/g, ""),
+@@ -210,15 +254,26 @@ function chatReply(view: ChatView): unknown {
+       card: { kind: "watch", query: query.length > 0 ? query : clip(said, 80), until: null },
+     };
+   }
++  const feature = /给(.+?)加上(.+?)(?:[，,。；;]|$)/.exec(said);
++  if (feature !== null) {
++    const product = (feature[1] ?? "").replace(/^我的\s*/, "").trim();
++    const name = (feature[2] ?? "").trim();
++    const worry = /担心(.+?)[。；;]?$/.exec(said)?.[1];
++    return {
++      reply: `确认后我就把这个目标记下，之后帮你留意${name}的论文和做法。`,
++      intent: "goal",
++      card: {
++        kind: "goal",
++        title: clip(`给${/^[A-Za-z]/.test(product) ? " " : ""}${product}加上${name}`, 40),
++        deadline: deadlineOf(said, view.today),
++        context: worry === undefined ? [] : [{ label: "用户担心", text: clip(worry, 60) }],
++        withGoalWatch: clip(`${name}的论文和做法`, 80),
++      },
++    };
++  }
+   if (/(想|要|希望|打算).{0,12}(拿到|找到|考上|完成|offer|跳槽)|在找工作/i.test(said)) {
+     const role = /拿到\s*(.+?)\s*的?\s*offer/i.exec(said)?.[1] ?? /找(.+?)的?工作/.exec(said)?.[1] ?? "新工作";
+-    const deadline = /这个月|本月|月底/.test(said)
+-      ? endOfMonth(view.today)
+-      : /下个月/.test(said)
+-        ? endOfMonth(view.today, 1)
+-        : /年底|今年/.test(said)
+-          ? `${view.today.slice(0, 4)}-12-31`
+-          : null;
++    const deadline = deadlineOf(said, view.today);
+     const context: { label: string; text: string }[] = [];
+     const direction = /偏(?:向|好)?\s*(.+?)[，,。；;]/.exec(said)?.[1];
+     if (direction !== undefined) context.push({ label: "方向", text: clip(direction, 60) });
+@@ -239,7 +294,24 @@ function chatReply(view: ChatView): unknown {
+   }
+   const date = parseDate(said, view.today);
+   const time = parseTime(said);
+-  if (date !== null || time !== null || /面试|开会|拜访|考试|交/.test(said)) {
++  if (date !== null || time !== null || /面试|开会|拜访|考试|报名|交/.test(said)) {
++    const event = eventOf(said);
++    if (event !== null) {
++      const title = clip(`报名 ${event}`, 60);
++      return {
++        reply: `确认后我就记下「${title}」，当天 08:00 提醒你，也会盯着报名时间有没有变。`,
++        intent: "todo",
++        card: {
++          kind: "todo",
++          title,
++          date,
++          time,
++          remind: date === null ? "none" : "same_day_0800",
++          goalId,
++          watchQuery: clip(`${event} 报名时间`, 80),
++        },
++      };
++    }
+     const title = todoTitle(said);
+     const company = companyOf(said);
+     const external = company !== null && /面试|拜访|开会|考试|交/.test(said);
+@@ -292,6 +364,7 @@ export interface DemoModelOptions {
+ export function createDemoModel(options: DemoModelOptions): ModelClient & { inflight(): number } {
+   let busy = 0;
+   const checks = new Map<string, number>();
++  const moved = new Set<string>();
+ 
+   function researcher(system: string, messages: Message[]): ModelResponse {
+     const daily = system.includes("日报研究员");
+@@ -316,7 +389,6 @@ export function createDemoModel(options: DemoModelOptions): ModelClient & { infl
+     const pages = materials(content);
+     const task = /要盯的是:(.+?)。(?:关联的(待办|目标):(.+?),时间 (.+))?$/m.exec(content);
+     const query = task?.[1] ?? "";
+-    const targetTitle = task?.[3] ?? "";
+     const when = task?.[4] ?? "未定";
+     const count = (checks.get(query) ?? 0) + 1;
+     checks.set(query, count);
+@@ -324,14 +396,15 @@ export function createDemoModel(options: DemoModelOptions): ModelClient & { infl
+     const time = /(\d{2}:\d{2})/.exec(when)?.[1] ?? null;
+     const none = { outcome: "no_change", timeChange: null, body: null };
+ 
+-    if (/面试|一面/.test(query + targetTitle) && date !== null && time !== null && time < "12:00") {
++    if (/报名/.test(query) && date !== null && !moved.has(query)) {
+       const days = (Date.parse(date) - Date.parse(options.today())) / 86_400_000;
+-      const id = cite(pages, URLS.moved);
+-      if (days >= 0 && days <= 2 && id !== null) {
++      const id = cite(pages, URLS.signup);
++      if (days >= 3 && days <= 4 && id !== null) {
++        moved.add(query);
+         return {
+           outcome: "relevant",
+-          timeChange: { date, time: "14:00" },
+-          body: `演示设定（模拟）：一面改到当天 14:00[${id}]`,
++          timeChange: { date: addDays(date, -2), time },
++          body: `演示设定（模拟）：报名截止提前两天[${id}]`,
+         };
+       }
+     }
+@@ -340,6 +413,14 @@ export function createDemoModel(options: DemoModelOptions): ModelClient & { infl
+       const id = cite(pages, url);
+       return id === null ? none : { outcome: "weak", timeChange: null, body: `${body}[${id}]` };
+     };
++    if (/报名/.test(query)) return weak(URLS.signup, "演示设定（模拟）：报名页开着，截止日期和你记的一样");
++    if (/论文/.test(query) && /Anthropic/i.test(query)) {
++      const id = cite(pages, URLS.agentMemory);
++      return id === null
++        ? none
++        : { outcome: "relevant", timeChange: null, body: `11月6日 有一篇《智能体记忆的组成》，讲记忆怎么写、怎么整理[${id}]` };
++    }
++    if (/记忆/.test(query)) return weak(URLS.longMemEval, "LongMemEval 用 500 道题考助手的长期记忆，其中一项是信息变了会不会更新");
+     if (/竞品|竞争|对手/.test(query)) return weak(URLS.opus, "Anthropic 宣布下一版 Opus 不协助大模型预训练研究，业内对动机有争议");
+     if (/DevDay|发布会|大会/i.test(query)) return weak(URLS.devday, "DevDay 2026 的回顾里没有提到下一届日期，还没有公布");
+     if (/面试/.test(query)) return weak(URLS.guide, "官方面试指南说，初次沟通聊经历、动机和目标，并建议先读和目标团队有关的近期博客");
+@@ -349,8 +430,9 @@ export function createDemoModel(options: DemoModelOptions): ModelClient & { infl
+ 
+   function brief(content: string): unknown {
+     const pages = materials(content);
++    const signup = cite(pages, URLS.signup) !== null;
+     const rows: { url: string; text: string; needsDecision: boolean }[] = [
+-      { url: URLS.moved, text: "演示设定（模拟）：一面改到当天 14:00", needsDecision: false },
++      { url: URLS.signup, text: "演示设定（模拟）：报名截止提前两天", needsDecision: false },
+       { url: URLS.oversight, text: "OpenAI 发现研究员常常说不清 Codex 替自己做了哪些决定", needsDecision: false },
+       { url: URLS.guide, text: "官方指南：初次沟通聊经历、动机和目标，先读近期博客", needsDecision: false },
+     ];
+@@ -365,7 +447,11 @@ export function createDemoModel(options: DemoModelOptions): ModelClient & { infl
+     }
+     return {
+       recent,
+-      questions: [
++      questions: signup ? [
++        { text: "一句话介绍你在做的产品" },
++        { text: "这次最想弄清楚的一个问题" },
++        { text: "想认识哪类人" },
++      ] : [
+         { text: "介绍你的经历，以及为什么想来 OpenAI" },
+         { text: "代理替人做了决定，产品上怎么让人看得见、改得了" },
+         { text: "什么事代理可以自己做，什么事必须先问人" },
+@@ -378,6 +464,9 @@ export function createDemoModel(options: DemoModelOptions): ModelClient & { infl
+   function list(content: string): unknown {
+     const pages = materials(content);
+     const rows = [
++      { url: URLS.agentMemory, title: "智能体记忆的组成", meta: "Anthropic · 记什么、什么时候整理" },
++      { url: URLS.longMemEval, title: "LongMemEval", meta: "怎么测记忆，含「旧信息要更新」" },
++      { url: URLS.memGpt, title: "MemGPT", meta: "记忆分快慢两层，需要时再调用" },
+       { url: URLS.apiAgents, title: "OpenAI · 产品经理，API Agents", meta: "旧金山 · 提供搬迁支持" },
+       { url: URLS.apiInfra, title: "OpenAI · 产品经理，API Infrastructure", meta: "旧金山 · 每周到岗 3 天" },
+       { url: URLS.claudeScience, title: "Anthropic · 产品经理，Claude Science", meta: "地点以官网为准" },
+@@ -416,7 +505,7 @@ export function createDemoModel(options: DemoModelOptions): ModelClient & { infl
+           "为什么现在值得知道：代理能做的事越来越多，难点正在变成让人看得见、能确认、能追溯。",
+         ].join("\n"),
+         attribution: "confirmed",
+-        forYou: "和你要面的公司、你找的 Agent 方向都直接相关，适合准备成一个产品案例。",
++        forYou: "你在做的产品也会替用户做决定，比如记住什么。要让用户看得见、改得了。",
+         suggestedTasks: [{ kind: "track", label: "盯 OpenAI 代理监督的后续" }],
+       });
+     }
+diff --git a/src/demo/web.ts b/src/demo/web.ts
+index a721731..203d50c 100644
+--- a/src/demo/web.ts
++++ b/src/demo/web.ts
+@@ -2,7 +2,7 @@ import type { SearchHit, SearchProvider } from "../tools/index.js";
+ 
+ /**
+  * 演示版用的网页。公司、新闻、岗位和网址都是真实的，正文是按原文写的中文摘要，不是原文；
+- * 核对日期 2026-12-22。唯一编的是「改期通知」，标题和正文都写明是演示设定，网址用保留域名 .example。
++ * 核对日期 2026-12-22。唯一编的是「大会报名页」，标题和正文都写明是演示设定，网址用保留域名 .example。
+  */
+ export interface DemoPage {
+   url: string;
+@@ -14,7 +14,7 @@ export interface DemoPage {
+   topics: readonly Topic[];
+ }
+ 
+-export type Topic = "openai" | "interview" | "competitor" | "devday" | "jobs" | "daily";
++export type Topic = "openai" | "interview" | "competitor" | "devday" | "jobs" | "daily" | "memory" | "signup";
+ 
+ export const DEMO_IP = "93.184.215.14";
+ 
+@@ -29,7 +29,10 @@ export const URLS = {
+   opus: "https://techcrunch.com/2026/12/19/is-anthropic-restricting-ai-research-for-safety-or-to-kneecap-its-competitors",
+   pew: "https://www.pewresearch.org/short-reads/2026/12/18/what-we-learned-about-ai-in-2026",
+   devday: "https://www.infoq.com/news/2026/10/openai-devday-2026",
+-  moved: "https://demo.example/interview-moved",
++  agentMemory: "https://www.anthropic.com/research/components-of-agent-memory",
++  longMemEval: "https://arxiv.org/abs/2410.10813",
++  memGpt: "https://arxiv.org/abs/2310.08560",
++  signup: "https://demo.example/conference-signup",
+ } as const;
+ 
+ export const PAGES: readonly DemoPage[] = [
+@@ -130,12 +133,43 @@ export const PAGES: readonly DemoPage[] = [
+     topics: ["devday"],
+   },
+   {
+-    url: URLS.moved,
+-    title: "演示设定：模拟的改期通知（不是 OpenAI 的消息）",
+-    snippet: "为了演示「时间变了」这一步编的通知：一面改到当天 14:00。",
+-    body: ["这是演示用的模拟通知，不是真实消息，也和 OpenAI 无关：原定上午的一面改到同一天 14:00。"],
++    url: URLS.agentMemory,
++    title: "Anthropic：智能体记忆的组成",
++    snippet: "记忆什么时候写、写什么、怎么整理；更强的模型用更少的文件记得更好。",
++    body: [
++      "Anthropic 11 月 6 日发布。文中让 Claude 在任务之外回看自己的记录，改正错误、整理笔记，并决定哪些内容预先放进下一次对话。",
++      "在 CL-Bench 的数据库任务上，加上记忆后 Opus 5 的平均得分从 0.564 升到 0.828。",
++      "规则写得太死会拖累更强的模型：要求只记失败时，Opus 5 从记忆得到的提升少了 0.234。",
++    ],
++    publishedAt: "2026-11-06",
++    topics: ["memory"],
++  },
++  {
++    url: URLS.longMemEval,
++    title: "LongMemEval：给聊天助手的长期记忆出考题",
++    snippet: "500 道题，考五种能力，包括信息变了会不会更新、不知道时会不会直说。",
++    body: [
++      "论文用 500 道题考五种长期记忆能力：找信息、跨多次对话推理、按时间推理、更新旧信息、不知道时拒答。",
++      "商用聊天助手和长上下文模型在持续对话里记信息时，准确率下降约 30%。",
++    ],
++    publishedAt: "2025-03-04",
++    topics: ["memory"],
++  },
++  {
++    url: URLS.memGpt,
++    title: "MemGPT：像操作系统一样管理模型的记忆",
++    snippet: "把记忆分成快慢两层，需要时再调进上下文。",
++    body: ["论文借用操作系统分层存储的做法，把记忆分成快慢两层，在两层之间搬动内容，让模型处理超出上下文窗口的长文档和多次对话。"],
++    publishedAt: "2024-02-12",
++    topics: ["memory"],
++  },
++  {
++    url: URLS.signup,
++    title: "演示设定：模拟的大会报名页（不是真实活动）",
++    snippet: "为了演示「时间变了」这一步编的通知：报名截止提前两天。",
++    body: ["这是演示用的模拟通知，不是真实活动：AI 开发者大会的报名截止提前两天。"],
+     publishedAt: "2026-12-22",
+-    topics: ["interview"],
++    topics: ["signup"],
+   },
+ ];
+ 
+@@ -146,6 +180,8 @@ export function addDays(date: string, days: number): string {
+ }
+ 
+ export function topicsOf(query: string): Topic[] {
++  if (/报名/.test(query)) return ["signup"];
++  if (/记忆/.test(query)) return ["memory"];
+   const found: Topic[] = [];
+   if (/日报|今日|今天.*AI|AI 领域/.test(query)) found.push("daily");
+   if (/竞品|竞争|对手/.test(query)) found.push("competitor");
+diff --git a/tests/demo/demo-real-content.test.ts b/tests/demo/demo-real-content.test.ts
+index 25cfb80..c5545e0 100644
+--- a/tests/demo/demo-real-content.test.ts
++++ b/tests/demo/demo-real-content.test.ts
+@@ -16,23 +16,23 @@ function read(path: string): string {
+ }
+ 
+ describe("P-38 演示换成真实内容", () => {
+-  it("AC-1: 演示里没有虚构公司，网页都是真实网址，只有改期通知是模拟的", () => {
++  it("AC-1: 演示里没有虚构公司，网页都是真实网址，只有大会报名页是模拟的", () => {
+     for (const path of ["src/demo/web.ts", "src/demo/model.ts", "src/demo/bar.ts", "public/demo-guide.js"]) {
+       expect(read(path), path).not.toMatch(FAKE);
+     }
+     const fake = PAGES.filter((page) => new URL(page.url).hostname.endsWith(".example"));
+-    expect(fake.map((page) => page.url)).toEqual([URLS.moved]);
++    expect(fake.map((page) => page.url)).toEqual([URLS.signup]);
+     for (const page of PAGES) expect(new URL(page.url).protocol).toBe("https:");
+   });
+ 
+-  it("AC-2: 模拟的改期在来源、步骤和说明条里都写明", () => {
+-    const moved = PAGES.find((page) => page.url === URLS.moved);
+-    expect(moved?.title).toContain("模拟");
+-    expect(moved?.title).toContain("不是 OpenAI 的消息");
+-    expect(read("src/demo/model.ts")).toContain("演示设定（模拟）：一面改到当天 14:00");
+-    expect(demoSteps("2026-12-22")[5]).toContain("改期是模拟的");
+-    expect(renderDemoBar({ start: "2026-12-22", restarted: false })).toContain("改期是模拟的");
+-    expect(read("public/demo-guide.js")).toContain("这里的改期是模拟的，不是 OpenAI 的消息");
++  it("AC-2: 模拟的大会在来源、步骤和说明条里都写明", () => {
++    const signup = PAGES.find((page) => page.url === URLS.signup);
++    expect(signup?.title).toContain("模拟");
++    expect(signup?.title).toContain("不是真实活动");
++    expect(read("src/demo/model.ts")).toContain("演示设定（模拟）：报名截止提前两天");
++    expect(demoSteps("2026-12-22")[6]).toContain("模拟");
++    expect(renderDemoBar({ start: "2026-12-22", restarted: false })).toContain("大会是模拟的");
++    expect(read("public/demo-guide.js")).toContain("这条改期是模拟的，不是真实活动");
+   });
+ 
+   it("AC-3: 演示的网页读取只认名单里的网站", async () => {
+diff --git a/tests/demo/demo-site.test.ts b/tests/demo/demo-site.test.ts
+index 3363a2c..c80997d 100644
+--- a/tests/demo/demo-site.test.ts
++++ b/tests/demo/demo-site.test.ts
+@@ -16,11 +16,11 @@ import {
+ } from "../helpers/demo-site-client.js";
+ 
+ const FILE_SHA256: Record<string, string> = {
+-  "src/demo/web.ts": "5781f823c2fbdad57d260bc6e8d2ceadc4f836f38df0790c1c7814f9d0cbee52",
+-  "src/demo/model.ts": "b39737496405fedd5f9fd9164ccc936f218aa8ffafd9b001ca2d1527133111d7",
++  "src/demo/web.ts": "2d79a48d4ec26f44505980e98ca8be2abfffdd83e6b68fbab39593d04641917c",
++  "src/demo/model.ts": "18dc0b278f1ebfa779973990643b59b9cf01ca29b017a77266987b7a49777cbe",
+   "src/demo/session.ts": "d4b35dca402d5bb7edc722a26f3cad12ae384b027ba716534e5ec0870982f25e",
+   "src/demo/http.ts": "3fba266558a51be9366c508823b712e0a42b31e6049f05773b73b79513e4ebbe",
+-  "src/demo/bar.ts": "6923feb6197e5c521f303871f4134a62762b23b24ffd0d96a875874eb3539bf8",
++  "src/demo/bar.ts": "1b268e3825990e88399d5bf4f4cf0c4cee0ff44ec4e07a017e4c249d27b8527d",
+   "src/demo/local.ts": "28bf6fe6195c28591a31b1479440eb3d327605db394e81b39793d108ec0a0a3c",
+   "api/index.js": "f0646ea1f4ac077433d931e39bdb91e638e5a9e2cff053e1f014751243dfddf3",
+   "vercel.json": "a7cf6ad9b4afe3eaa6045191edad3803c6d22eab02c5814c4c77d3ab08e4c30a",
+@@ -223,7 +223,7 @@ describe("P-33 演示站", () => {
+   });
+ 
+   it(
+-    "AC-14: 演示时钟、早报与建议区",
++    "AC-14: 演示时钟与早报",
+     async () => {
+       await withDemoSite(async ({ client }) => {
+         await postChatLine(client, GOAL_DEMO_LINE);
+@@ -239,21 +239,8 @@ describe("P-33 演示站", () => {
+         const home = await client.get("/");
+         const csrf = csrfFrom(home.body);
+         await client.postForm("/briefings/generate", { csrf, nonce: freshNonce() });
+-        let board = await client.get("/");
++        const board = await client.get("/");
+         expect(board.body).toContain("OpenAI：研究员常说不清 Codex 做了什么决定");
+-
+-        let found = false;
+-        for (let step = 0; step < 6; step += 1) {
+-          board = await postClock(client, "next_due");
+-          if (board.body.includes("要你定")) {
+-            found = true;
+-            break;
+-          }
+-        }
+-        expect(found).toBe(true);
+-        expect(board.body).toContain("待确认");
+-        expect(board.body).toContain("已备好");
+-        expect(board.body).toMatch(/href="[^"]*t=14:00[^"]*"[^>]*>改日期</);
+       });
+     },
+     180_000,
+@@ -262,7 +249,7 @@ describe("P-33 演示站", () => {
+   it("AC-15: demoSteps 按开始日生成 8 条演示步骤", () => {
+     const steps = demoSteps("2026-12-21");
+     expect(steps).toHaveLength(8);
+-    expect(steps[1]).toContain("12月28日上午 10 点去 OpenAI 面试");
+-    expect(steps[7]).toContain("二面1月4日上午 10 点");
++    expect(steps[2]).toContain("12月30日前要报名 AI 开发者大会");
++    expect(steps[7]).toContain("大会1月20日上午 9 点开始");
+   });
+-});
+\ No newline at end of file
++});
+diff --git a/tests/demo/demo-three-notices.test.ts b/tests/demo/demo-three-notices.test.ts
+new file mode 100644
+index 0000000..e886f1a
+--- /dev/null
++++ b/tests/demo/demo-three-notices.test.ts
+@@ -0,0 +1,123 @@
++import { readFileSync } from "node:fs";
++import { join } from "node:path";
++import { describe, expect, it } from "vitest";
++import { demoSteps } from "../../src/demo/bar.js";
++import { PAGES, URLS } from "../../src/demo/web.js";
++import { confirmPendingCard, csrfFrom, type DemoSiteClient, freshNonce, postChatLine, postClock, withDemoSite } from "../helpers/demo-site-client.js";
++
++// 演示从 2026-12-21 开始，报名截止在 9 天后
++const GOAL = "想在下个月底前给我的 AI 助手加上记忆功能，用户最担心它记错了改不掉";
++const WATCH = "Anthropic 有关于记忆的新论文就告诉我";
++const SIGNUP = "12月30日前要报名 AI 开发者大会";
++
++/** 说明条里也写着步骤原文，断言只看产品自己的内容 */
++function main(html: string): string {
++  return html.slice(html.indexOf("<main"), html.indexOf("</main>"));
++}
++
++async function say(client: DemoSiteClient, line: string): Promise<string> {
++  await postChatLine(client, line);
++  return (await confirmPendingCard(client)).body;
++}
++
++async function until(client: DemoSiteClient, done: (body: string) => boolean): Promise<string> {
++  for (let step = 0; step < 24; step += 1) {
++    const board = await postClock(client, "next_due");
++    if (done(main(board.body))) return main(board.body);
++  }
++  throw new Error("快进后没有等到");
++}
++
++describe("P-42 演示讲三种提醒", () => {
++  it("AC-1: 演示步骤和自动演示里没有面试、offer 和发邮件", () => {
++    const guide = readFileSync(join(process.cwd(), "public/demo-guide.js"), "utf8");
++    for (const content of [guide, demoSteps("2026-12-21").join("\n")]) {
++      expect(content).not.toMatch(/面试|offer|HR|邮件/);
++      for (const line of [GOAL, WATCH]) expect(content).toContain(line);
++    }
++  });
++
++  it("AC-2: 目标卡记下期限和用户的担心，论文追踪马上查到真实来源", async () => {
++    await withDemoSite(async ({ client }) => {
++      const goal = await postChatLine(client, GOAL);
++      expect(goal.body).toContain("给 AI 助手加上记忆功能");
++      expect(goal.body).toContain("2027-01-31");
++      expect(goal.body).toContain("它记错了改不掉");
++      await confirmPendingCard(client);
++      const watch = await say(client, WATCH);
++      expect(watch).toContain("Anthropic 关于记忆的新论文");
++      expect(watch).toContain("智能体记忆的组成");
++    });
++  });
++
++  it("AC-3: 论文清单安静地挂在目标下，三条都有原文链接", async () => {
++    await withDemoSite(async ({ client }) => {
++      await say(client, GOAL);
++      const board = await until(client, (body) => body.includes("已备好 · 清单"));
++      expect(board).not.toContain("待确认");
++      const goalPath = /href="(\/goals\/g_[a-z0-9]+)"/.exec(board)?.[1] ?? "";
++      const goal = await client.get(goalPath);
++      for (const url of [URLS.agentMemory, URLS.longMemEval, URLS.memGpt]) expect(goal.body).toContain(url);
++    });
++  }, 60_000);
++
++  it("AC-4: 没有新论文的日子只留追踪记录，看板不出卡片", async () => {
++    await withDemoSite(async ({ client }) => {
++      await say(client, WATCH);
++      let board = "";
++      for (let day = 0; day < 3; day += 1) board = main((await postClock(client, "plus_day")).body);
++      expect(board).not.toContain("待确认");
++      expect(board).not.toContain("已备好");
++      expect((await client.get("/watches")).body.match(/无更新/g)?.length).toBeGreaterThanOrEqual(2);
++    });
++  }, 60_000);
++
++  it("AC-5: 早报的一条新闻经用户开口、确认后变成待办", async () => {
++    await withDemoSite(async ({ client }) => {
++      await say(client, GOAL);
++      const chatPage = await client.get("/chat");
++      await client.postForm("/briefings/generate", { csrf: csrfFrom(chatPage.body), nonce: freshNonce() });
++      const board = main((await client.get("/")).body);
++      const news = /href="([^"]*news=[^"]+)"/.exec(board)?.[1]?.replace(/&amp;/g, "&") ?? "";
++      const drawer = (await client.get(news.startsWith("?") ? `/${news}` : news)).body;
++      const ctx = /\/chat\?ctx=(news[^"&]+)/.exec(drawer)?.[1] ?? "";
++      expect(ctx).not.toBe("");
++      const chat = await client.get(`/chat?ctx=${ctx}`);
++      await client.postForm("/chat", {
++        text: "这条能用到我的产品里吗？能的话记一件待办",
++        ctx: decodeURIComponent(ctx),
++        csrf: csrfFrom(chat.body),
++        nonce: freshNonce(),
++      });
++      expect(main((await client.get("/")).body)).not.toContain("让用户看得见、改得掉每条记忆");
++      await confirmPendingCard(client);
++      expect(main((await client.get("/")).body)).toContain("让用户看得见、改得掉每条记忆");
++    });
++  }, 60_000);
++
++  it("AC-6: 报名截止提前两天时出待确认，写明是模拟", async () => {
++    await withDemoSite(async ({ client }) => {
++      await say(client, GOAL);
++      await say(client, SIGNUP);
++      const board = await until(client, (body) => body.includes("待确认"));
++      expect(board).toContain("演示设定（模拟）：报名截止提前两天");
++      expect(board).toMatch(/d=2026-12-28/);
++      expect(PAGES.find((page) => page.url === URLS.signup)?.title).toContain("不是真实活动");
++    });
++  }, 60_000);
++
++  it("AC-7: 报名成功后记进目标，并排好参加大会", async () => {
++    await withDemoSite(async ({ client }) => {
++      await say(client, GOAL);
++      await say(client, SIGNUP);
++      const done = await say(client, "报名成功，大会1月20日上午 9 点开始");
++      expect(done).toContain("已报名 AI 开发者大会");
++      expect(main((await client.get("/")).body)).toContain("参加 AI 开发者大会");
++    });
++  });
++
++  it("AC-8: 快进后人已在目标页面时会刷新，看得到新内容", () => {
++    const guide = readFileSync(join(process.cwd(), "public/demo-guide.js"), "utf8");
++    expect(guide).toMatch(/if \(ACTIONS\[st\.i\]\?\.go === location\.pathname \+ location\.search\) \{\n\s+location\.reload\(\);/);
++  });
++});
+diff --git a/tests/server/three-notices.test.ts b/tests/server/three-notices.test.ts
+index f7fd151..4d7b01c 100644
+--- a/tests/server/three-notices.test.ts
++++ b/tests/server/three-notices.test.ts
+@@ -152,6 +152,6 @@ describe("P-34 三种通知方式", () => {
+     const js = script();
+     expect(js).toContain("做好了会放在看板上。");
+     expect(js).not.toMatch(/放进泡泡|浮上来/);
+-    expect(demoSteps("2026-12-21")[5]).toContain("挂在面试待办下面");
++    expect(demoSteps("2026-12-21")[3]).toContain("目标下面出现「已备好 · 清单」");
+   });
+ });

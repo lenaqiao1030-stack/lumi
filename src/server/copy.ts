@@ -49,6 +49,10 @@ export const COPY = {
     (ready > 0 ? `我做好了 ${ready} 件，放在看板上。` : "做好的你都看过了。") +
     (decide > 0 ? `有 ${decide} 件要你定。` : "没有要你定的事。") +
     `我在盯 ${watching} 件。`,
+  boardStart: "还没有开始。告诉我一件你想做成的事就行。",
+  boardStartTitle: "从一句话开始",
+  boardStartText: "比如「我在给 AI 助手加记忆功能，帮我盯着相关的新论文」，或者「周四报名 AI 开发者大会，帮我看看报名时间有没有变」。说完我先给你看，你点了确认才算数。",
+  boardStartTalk: "跟 Lumi 说",
   newsTitle: "AI 早报",
   newsEmpty: "今天的早报还没生成。",
   newsFailed: "新闻生成失败",

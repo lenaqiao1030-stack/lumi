@@ -25,6 +25,10 @@ import { userIdSchema } from "../schemas/index.js";
 import type { AppRequest, AppResponse } from "../server/handler.js";
 import type { UndoRegistry } from "../pa/undo.js";
 import type { Store } from "../store/index.js";
+import type { EvidenceStore } from "../assistant/harness/evidence.js";
+import type { ResearchContextAggregate } from "../assistant/harness/pipeline.js";
+import type { ToolContextCompactionPolicy } from "../assistant/harness/tool-context.js";
+import type { ModelTask } from "../model/index.js";
 import { runDaily } from "./daily.js";
 import { runEval } from "./eval.js";
 import { runProbe } from "./probe.js";
@@ -206,7 +210,16 @@ export interface CliDeps {
   signal: AbortSignal;
   now: () => Date;
   model?: ModelClient;
+  /** 真实版按任务选择已经完成预算包装的模型；未传时继续使用 model。 */
+  modelForTask?: (task: ModelTask) => ModelClient;
   searchProvider?: SearchProvider;
+  /** 真实版进程内共用、按真实访客 ID 隔离的短期证据缓存。 */
+  evidenceStore?: EvidenceStore;
+  evidenceUserId?: string;
+  /** 真实研究入口的显式 opt-in 工具历史裁剪；未传即保持原路径。 */
+  researchContextCompaction?: ToolContextCompactionPolicy;
+  /** 仅接收数字聚合，不含 query、网页正文、用户或来源标识。 */
+  onResearchContextStats?: (stats: ResearchContextAggregate) => void;
   // 已有测试直接构造 CliDeps。这三项在日报模式使用,提问模式不读取。
   writeFile?: (path: string, content: string) => void;
   readFile?: (path: string) => string | null;
@@ -216,6 +229,12 @@ export interface CliDeps {
   store?: Store;
   /** 撤销快照放哪里;不传时只放内存,不落盘 */
   undo?: UndoRegistry;
+  /** 只有真实版传入:会话会被收起再打开。口令固定,旧页面上的按钮不会失效;早报由服务统一生成;重新打开时补扫到期没做 */
+  hosted?: {
+    csrfToken: string;
+    /** 一句话开始问模型、问完(不管成没成) */
+    onChat: (auditTaskId: string, stage: "started" | "finished") => void;
+  };
   /** 真实版传入全站共用的早报;不传时自己检索和写作 */
   runBriefing?: () => Promise<{ reportId: string | null; error?: string }>;
   listen?: (opts: {

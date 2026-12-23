@@ -81,6 +81,8 @@ export interface HandlerContext {
   userId: string;
   port: number;
   csrfToken: string;
+  /** 真实版传 true:什么都还没有时,看板先说怎么开始 */
+  guideStart?: boolean;
   rules: Rules;
   worker: { kick(): void; waitFor(eventId: string, timeoutMs: number): Promise<void> };
   readReport: (reportId: string) => Report | null;
@@ -444,6 +446,14 @@ export function createHandler(ctx: HandlerContext): (req: AppRequest) => Promise
     });
   }
 
+  /** 一件事都还没交给 Lumi */
+  function nothingYet(): boolean {
+    const none = { version: 1 as const, items: [] };
+    return ctx.store.read("todos", todosFileSchema, none).items.length === 0
+      && ctx.store.read("goals", goalsFileSchema, none).items.length === 0
+      && ctx.store.read("watches", watchesFileSchema, none).items.length === 0;
+  }
+
   function boardGreeting(now: Date): { hour: number; ready: number; decide: number; watching: number } {
     const todos = ctx.store.read("todos", todosFileSchema, { version: 1, items: [] }).items;
     const goals = ctx.store.read("goals", goalsFileSchema, { version: 1, items: [] }).items;
@@ -484,6 +494,7 @@ export function createHandler(ctx: HandlerContext): (req: AppRequest) => Promise
       goals: renderGoalBlock(loadGoals(ctx.store, ctx.userId, now), cards),
       suggestions: renderSuggestionSection(suggestions, boardAsk(query)),
       greeting: boardGreeting(now),
+      start: ctx.guideStart === true && nothingYet(),
       dialog: todoDialog ?? goals ?? frame.dialog,
       toast: frame.toast,
       top: frame.top,

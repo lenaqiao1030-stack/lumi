@@ -188,6 +188,19 @@ describe("P-37 真实版：数据库、额度、早报", () => {
     }, { db, reports });
   });
 
+  it("P-43 AC-11: 领取邀请和打开看板只读已有早报，不触发高费生成", async () => {
+    const today = vi.fn(async () => null);
+    await withCloud(async ({ visitor }) => {
+      const client = visitor();
+      await client.join();
+      expect((await client.get("/")).status).toBe(200);
+      expect((await client.get("/news")).status).toBe(200);
+    }, {
+      reports: { latest: async () => null, today, todayState: async () => null },
+    });
+    expect(today).not.toHaveBeenCalled();
+  });
+
   it("P-40: 早报没生成成功时写明原因，当天不再试，重启也一样；看板仍显示前一天的早报", async () => {
     const db = memoryDb();
     const demo = createDemoModel({ today: () => "2026-12-22" });

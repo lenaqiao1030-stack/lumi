@@ -30,7 +30,7 @@ describe("P-37 真实版：邀请与多用户", () => {
         expect(page.status).toBe(200);
         expect(page.body).toContain("开始使用");
         expect(page.body).toContain("30 天没有打开就自动删除");
-        expect(page.headers.getSetCookie()).toEqual([]);
+        expect(page.headers.getSetCookie()[0]).toMatch(/^lumi_claim=[a-f0-9]{64};/);
         // no-referrer 会让浏览器提交时发 Origin: null，「开始使用」就点不动
         expect(page.body).toContain('<meta name="referrer" content="same-origin">');
       }
@@ -41,6 +41,10 @@ describe("P-37 真实版：邀请与多用户", () => {
       expect(board.body).toContain("看板");
       expect(board.body).toContain("还能说 5 句");
       expect((await first.get(`/i/${CODE}`)).headers.get("location")).toBe("/");
+      const recovery = await first.get("/recovery-code");
+      expect(recovery.status).toBe(200);
+      expect(recovery.body).toContain("它只显示这一次");
+      expect((await first.get("/recovery-code")).status).toBe(404);
     }, { db: memoryDb(1) });
   });
 
@@ -70,12 +74,25 @@ describe("P-37 真实版：邀请与多用户", () => {
     });
   });
 
+  it("P-47 AC-18: 邀请真实入口把对话、追踪研究和成稿送入各自任务路由", async () => {
+    const tasks: string[] = [];
+    await withCloud(async ({ visitor }) => {
+      const client = visitor();
+      await client.join();
+      await addInterview(client);
+    }, { onModelTask: (task) => tasks.push(task) });
+    expect(tasks).toContain("complex_reasoning");
+    expect(tasks).toContain("research");
+    expect(tasks).toContain("final_writing");
+  });
+
   it("AC-5: 服务重启后数据还在", async () => {
     const db = memoryDb();
     let cookie: CloudClient | undefined;
     let token = "";
     await withCloud(async ({ visitor }) => {
       cookie = visitor();
+      await cookie.get(`/i/${CODE}`);
       const joined = await cookie.post(`/i/${CODE}`);
       token = /^lumi_visitor=([a-f0-9]{64})/.exec(joined.headers.getSetCookie()[0] ?? "")?.[1] ?? "";
       await addInterview(cookie);
@@ -121,7 +138,7 @@ describe("P-37 真实版：邀请与多用户", () => {
       await db.addUsage("2026-12-22", 1_000_000);
       const blocked = await client.say("再说一句");
       expect(blocked.status).toBe(429);
-      expect(blocked.body).toContain("今天的体验额度用完了");
+      expect(blocked.body).toContain("这句没有算进句数");
       expect(await db.useMessage(visitorId)).toBe(3);
     }, { db });
   });
@@ -180,17 +197,18 @@ describe("P-37 真实版：邀请与多用户", () => {
     let failures = 0;
     const db: CloudDb = {
       ...real,
-      saveFiles: async (id: string, files: ReadonlyMap<string, string>) => {
+      saveVersionedFiles: async (id, files) => {
         if (failures < 1) {
           failures += 1;
           throw new Error("down");
         }
-        await real.saveFiles(id, files);
+        return real.saveVersionedFiles(id, files);
       },
     };
     let token = "";
     await withCloud(async ({ visitor }) => {
       const client = visitor();
+      await client.get(`/i/${CODE}`);
       token = /^lumi_visitor=([a-f0-9]{64})/.exec((await client.post(`/i/${CODE}`)).headers.getSetCookie()[0] ?? "")?.[1] ?? "";
       await addInterview(client);
     }, { db });

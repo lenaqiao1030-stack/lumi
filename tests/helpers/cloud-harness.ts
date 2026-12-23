@@ -1,6 +1,8 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { createBudget } from "../../src/cloud/budget.js";
+import type { EvidenceStore } from "../../src/assistant/harness/evidence.js";
+import type { ToolContextCompactionPolicy } from "../../src/assistant/harness/tool-context.js";
 import { createMemoryDb, type CloudDb } from "../../src/cloud/db.js";
 import { createCloudHandler, type CloudHandler } from "../../src/cloud/http.js";
 import type { SharedReports } from "../../src/cloud/reports.js";
@@ -8,6 +10,8 @@ import { openCloudSession } from "../../src/cloud/session.js";
 import { createDemoModel } from "../../src/demo/model.js";
 import { createDemoFetch, createDemoSearch, resolveDemoHost } from "../../src/demo/web.js";
 import { localDate } from "../../src/pa/clock.js";
+import type { ModelClient } from "../../src/agent/index.js";
+import type { ModelTask } from "../../src/model/index.js";
 
 export const CODE = "invite-code-for-tests";
 export const NOW = new Date(2026, 11, 22, 10, 0, 0);
@@ -33,12 +37,19 @@ export interface CloudFixture {
 }
 
 export class CloudClient {
-  private cookie: string | null = null;
+  private readonly cookies = new Map<string, string>();
 
   constructor(private readonly port: number) {}
 
   get origin(): string {
     return `http://127.0.0.1:${String(this.port)}`;
+  }
+
+  /** 同一位访客换到另一个端口：服务重启，或者开了两个服务 */
+  at(port: number): CloudClient {
+    const next = new CloudClient(port);
+    for (const [name, value] of this.cookies) next.cookies.set(name, value);
+    return next;
   }
 
   async get(path: string): Promise<{ status: number; headers: Headers; body: string }> {
@@ -50,6 +61,7 @@ export class CloudClient {
   }
 
   async join(code = CODE): Promise<number> {
+    await this.get(`/i/${code}`);
     return (await this.post(`/i/${code}`)).status;
   }
 
@@ -70,13 +82,16 @@ export class CloudClient {
 
   private async send(method: string, path: string, body?: string, origin?: string): Promise<{ status: number; headers: Headers; body: string }> {
     const headers: Record<string, string> = {};
-    if (this.cookie !== null) headers.cookie = this.cookie;
+    if (this.cookies.size > 0) headers.cookie = [...this.cookies].map(([name, value]) => `${name}=${value}`).join("; ");
     if (origin !== undefined) headers.origin = origin;
     if (body !== undefined) headers["content-type"] = "application/x-www-form-urlencoded";
     const response = await fetch(this.origin + path, { method, headers, body, redirect: "manual" });
     for (const line of response.headers.getSetCookie()) {
-      const match = /^lumi_visitor=([a-f0-9]*)/.exec(line);
-      if (match !== null) this.cookie = match[1] === "" ? null : `lumi_visitor=${match[1] ?? ""}`;
+      const match = /^([a-z_]+)=([a-f0-9]*)/.exec(line);
+      if (match?.[1] !== undefined) {
+        if ((match[2] ?? "") === "") this.cookies.delete(match[1]);
+        else this.cookies.set(match[1], match[2] ?? "");
+      }
     }
     return { status: response.status, headers: response.headers, body: await response.text() };
   }
@@ -97,33 +112,65 @@ export function pendingCard(html: string): string {
 
 export async function withCloud(
   run: (fixture: CloudFixture) => Promise<void>,
-  options: { db?: CloudDb; dailyTokens?: number; reports?: SharedReports } = {},
+  options: {
+    db?: CloudDb;
+    dailyTokens?: number;
+    reports?: SharedReports;
+    evidenceStore?: EvidenceStore;
+    onModelTask?: (task: ModelTask) => void;
+    env?: Record<string, string | undefined>;
+    researchContextCompaction?: ToolContextCompactionPolicy;
+    now?: () => Date;
+    maxSessions?: number;
+    /** 换掉假模型，用来模拟没发出去或问得很慢 */
+    model?: ModelClient;
+    log?: (text: string) => void;
+  } = {},
 ): Promise<void> {
   const db = options.db ?? memoryDb();
-  const now = (): Date => NOW;
-  const today = (): string => localDate(NOW);
+  const now = options.now ?? ((): Date => NOW);
+  const today = (): string => localDate(now());
   const budget = createBudget({ db, dailyTokens: options.dailyTokens ?? 1_000_000, now });
   const handler = createCloudHandler({
     db,
     budget,
     now,
+    maxSessions: options.maxSessions,
+    log: options.log,
     readAsset: () => new Uint8Array([1]),
     demo: async (_req: IncomingMessage, res: ServerResponse) => {
       res.end("DEMO");
     },
-    openSession: (visitorId: string) =>
-      openCloudSession({
+    openSession: (visitorId: string) => {
+      const model = budget.wrapModel(visitorId, "interactive", options.model ?? createDemoModel({ today }));
+      return openCloudSession({
         visitorId,
         db,
-        env: MODEL_ENV,
-        model: budget.wrapModel(createDemoModel({ today })),
-        search: budget.wrapSearch(createDemoSearch()),
+        csrfToken: `csrf-${visitorId}`,
+        env: { ...MODEL_ENV, ...options.env },
+        model,
+        ...(options.onModelTask === undefined
+          ? {}
+          : {
+              modelForTask: (task: ModelTask) => {
+                return {
+                  async complete(request) {
+                    options.onModelTask?.(task);
+                    return model.complete(request);
+                  },
+                };
+              },
+            }),
+        search: budget.wrapSearch(visitorId, "interactive", createDemoSearch()),
+        evidenceStore: options.evidenceStore,
+        researchContextCompaction: options.researchContextCompaction,
         reports: options.reports ?? NO_REPORTS,
         fetchImpl: createDemoFetch(),
         resolveHost: resolveDemoHost,
         readAsset: () => null,
         now,
-      }),
+      });
+    },
   });
   const server = createServer((req, res) => void handler(req, res));
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));

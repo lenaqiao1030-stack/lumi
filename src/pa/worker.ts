@@ -209,6 +209,12 @@ const CHECK_UNCONFIGURED = "未配置追踪";
 const MATERIAL_UNCONFIGURED = "未配置资料";
 const READY_HEADLINE = "速览写好了";
 const LIST_HEADLINE = "清单整理好了";
+const TIME_SENSITIVE_QUERY = /(最新|今天|今日|现在|当前|仍然|仍在|截止|价格|票价|库存|名额|开放|招聘|状态|更新|latest|today|current|deadline|price|available|open|hiring|status|update)/iu;
+
+/** 时间敏感问题即使刚查过也重新检索，避免把短期缓存伪装成实时结果。 */
+export function canReuseEvidenceForMaterial(query: string): boolean {
+  return !TIME_SENSITIVE_QUERY.test(query.normalize("NFKC"));
+}
 
 interface PendingWork {
   kind: "check" | "material";
@@ -232,6 +238,8 @@ export interface WorkerContext {
   store: Store;
   clock: { now(): Date };
   userId: string;
+  /** 云端使用真实访客 ID；本地单人模式不传，因而不会启用跨任务证据复用。 */
+  evidenceUserId?: string;
   random: () => number;
   redactSecrets?: readonly string[];
   stderr?: (text: string) => void;
@@ -1048,6 +1056,16 @@ export function createWorker(ctx: WorkerContext): Worker {
     const input: CheckJobInput = {
       ...buildCheckInput(watch, readTodos().items, readGoals().items, localDate(now)),
       jobId,
+      ...(ctx.evidenceUserId === undefined
+        ? {}
+        : {
+            reuse: {
+              scope: { userId: ctx.evidenceUserId, targetId: watch.id, workflowId: jobId },
+              mode: "refresh" as const,
+              maxAgeMs: 15 * 60_000,
+              minimumSources: 2,
+            },
+          }),
     };
     launchCheck(jobId, retryOf, input);
   }
@@ -1138,6 +1156,30 @@ export function createWorker(ctx: WorkerContext): Worker {
       rules: chatRules(),
     });
     if (assembled === null) return false;
+    const watch = readWatchesFile().items.find(
+      (item) =>
+        item.userId === ctx.userId &&
+        item.todoId === todo.id &&
+        item.status === "active" &&
+        item.query === assembled.query,
+    );
+    const sourceRun = watch === undefined ? undefined : latestRun(watch.id);
+    const input: BriefJobInput =
+      ctx.evidenceUserId === undefined ||
+      watch === undefined ||
+      sourceRun?.status !== "ok" ||
+      sourceRun.jobId === null ||
+      !canReuseEvidenceForMaterial(assembled.query)
+        ? assembled
+        : {
+            ...assembled,
+            reuse: {
+              scope: { userId: ctx.evidenceUserId, targetId: watch.id, workflowId: sourceRun.jobId },
+              mode: "reuse_if_fresh",
+              maxAgeMs: 15 * 60_000,
+              minimumSources: 2,
+            },
+          };
     const job: Job = {
       id: jobId,
       userId: ctx.userId,
@@ -1152,7 +1194,7 @@ export function createWorker(ctx: WorkerContext): Worker {
       tokens: 0,
     };
     ctx.store.write("jobs", jobsFileSchema, { version: 1, items: [...jobs.items, job] });
-    launchBrief(jobId, assembled);
+    launchBrief(jobId, input);
     return true;
   }
 
@@ -1980,7 +2022,7 @@ export function createWorker(ctx: WorkerContext): Worker {
     ctx.store.write("messages", messagesFileSchema, { version: 1, items: [...messages.items, message] });
     ctx.store.write("jobs", jobsFileSchema, { version: 1, items: [...jobs.items, newChatJob(jobId, ctx.userId, messageId, iso)] });
     succeed(event.id);
-    const input = buildChatInput(chatBuild([...messages.items, message]), message, jobId, chatRules(), now);
+    const input = { ...buildChatInput(chatBuild([...messages.items, message]), message, jobId, chatRules(), now), auditTaskId: event.dedupeKey?.replace(/^form:/, "chat:") ?? `chat:${jobId}` };
     let pending: Promise<ChatRun>;
     try {
       const run = ctx.runChat;

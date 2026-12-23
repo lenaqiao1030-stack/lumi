@@ -2,6 +2,7 @@ import { escapeHtml } from "../../page/render.js";
 import { shiftDate } from "../../pa/attention.js";
 import { localDate } from "../../pa/clock.js";
 import { goalStats, parseContextLines, type GoalEditFields } from "../../pa/goals.js";
+import { liveLine, NO_LIVE, type LiveWork } from "../../pa/watch-view.js";
 import {
   goalsFileSchema,
   materialsFileSchema,
@@ -24,6 +25,7 @@ export interface ShownGoal {
   keptTodos: number;
   watches: number;
   activeWatchCount: number;
+  activeWatchIds: readonly string[];
   stats: { days: number; doneTodos: number; materials: number };
 }
 
@@ -91,6 +93,9 @@ export function loadGoals(store: Store, userId: string, now: Date): ShownGoal[] 
     activeWatchCount: watches.filter(
       (watch) => watch.userId === userId && watch.goalId === goal.id && watch.status === "active",
     ).length,
+    activeWatchIds: watches.filter(
+      (watch) => watch.userId === userId && watch.goalId === goal.id && watch.status === "active",
+    ).map((watch) => watch.id),
     stats: goalStats(goal, todos, materials, today),
   }));
 }
@@ -150,7 +155,8 @@ function renderListItem(
   return `<p>${escapeHtml(item.title)}${meta}${link}</p>`;
 }
 
-export function renderGoalMaterials(material?: Material | null, now?: Date): string {
+export function renderGoalMaterials(material?: Material | null, now?: Date, doing: string | null = null): string {
+  if (material == null && doing !== null) return `<section><h2>${escapeHtml(COPY.materialsTitle)}</h2><p>${escapeHtml(doing)}</p></section>`;
   if (material == null || material.type !== "list" || material.content.type !== "list") return "";
   const at = now ?? new Date();
   const items = material.content.items;
@@ -168,9 +174,10 @@ export function renderGoalMaterials(material?: Material | null, now?: Date): str
   ].join("");
 }
 
-export function renderGoalWatches(count: number): string {
+export function renderGoalWatches(count: number, doing: string | null = null): string {
   if (!Number.isInteger(count) || count < 1) return "";
-  return `<p>${escapeHtml(COPY.watchGoalCount(count))} <a href="/watches">${escapeHtml(COPY.watchManage)}</a></p>`;
+  const more = doing === null ? "" : " · " + doing;
+  return `<p>${escapeHtml(COPY.watchGoalCount(count) + more)} <a href="/watches">${escapeHtml(COPY.watchManage)}</a></p>`;
 }
 
 function goalMenu(shown: ShownGoal, csrf: string, ret: string): string {
@@ -227,20 +234,25 @@ export function renderGoalDetailPage(input: {
   todoHtml: string;
   csrf: string;
   listMaterial?: Material | null;
+  live?: LiveWork;
   now?: Date;
   dialog?: string;
   toast?: string;
   top?: string;
 }): string {
   const shown = input.shown;
+  const live = input.live ?? NO_LIVE;
+  const now = input.now ?? new Date();
+  const doing = shown.activeWatchIds.map((id) => liveLine(live, id, now)).filter((line) => line !== null);
+  const watching = doing.find((line) => line === COPY.watchChecking) ?? doing[0] ?? null;
   const body = [
     `<p><a href="/">${escapeHtml(COPY.backBoard)}</a></p>`,
     `<header class="todo-head"><h1>${escapeHtml(shown.goal.title)}</h1>${goalMenu(shown, input.csrf, `/goals/${shown.goal.id}`)}</header>`,
     statusLine(shown),
     contextBlock(shown),
     input.todoHtml,
-    renderGoalMaterials(input.listMaterial, input.now),
-    renderGoalWatches(shown.activeWatchCount),
+    renderGoalMaterials(input.listMaterial, input.now, liveLine(live, shown.goal.id, now)),
+    renderGoalWatches(shown.activeWatchCount, watching),
   ].join("");
   return renderPage({
     title: COPY.goalDetailTitle(shown.goal.title),
@@ -250,6 +262,7 @@ export function renderGoalDetailPage(input: {
     dialog: input.dialog,
     toast: input.toast,
     top: input.top,
+    live: live.checking.has(shown.goal.id) || shown.activeWatchIds.some((id) => live.checking.has(id)),
   });
 }
 

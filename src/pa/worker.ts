@@ -20,6 +20,7 @@ import {
   reportSchema,
   sourceSchema,
   suggestionSchema,
+  stopsFileSchema,
   suggestionsFileSchema,
   timerDedupeKey,
   todoSchema,
@@ -48,6 +49,7 @@ import {
   type Watch,
 } from "../schemas/index.js";
 import type { CheckJobInput, CheckRun } from "../assistant/check.js";
+import type { QuotaStop } from "../assistant/quota.js";
 import {
   briefOutputSchema,
   listOutputSchema,
@@ -274,6 +276,8 @@ export interface Worker {
   runOnce(): Promise<boolean>;
   kick(): void;
   waitFor(eventId: string, timeoutMs: number): Promise<void>;
+  /** 排着队还没开始的检查、备资料：是哪几条追踪、待办或目标 */
+  queued(): string[];
   start(): void;
   stop(): void;
   briefingJobState(): BriefingJobState;
@@ -955,6 +959,23 @@ export function createWorker(ctx: WorkerContext): Worker {
     return clipped.length === 0 ? "检查失败" : clipped;
   }
 
+  function blockedOf(result: CheckRun | BriefRun | ListRun): { blocked?: QuotaStop } {
+    return result.ok || result.blocked === undefined ? {} : { blocked: result.blocked };
+  }
+
+  /** 额度不够停下的记一条，页面照它说明；没被拦下就把旧的去掉 */
+  function noteStop(targetId: string, raw: Record<string, unknown>, at: string): boolean {
+    const reason = raw.blocked === "trial" || raw.blocked === "today" ? raw.blocked : null;
+    const file = ctx.store.read("stops", stopsFileSchema, { version: 1, items: [] });
+    const others = file.items.filter((item) => item.userId !== ctx.userId || item.targetId !== targetId);
+    if (reason !== null) {
+      ctx.store.write("stops", stopsFileSchema, { version: 1, items: [...others, { userId: ctx.userId, targetId, reason, at }] });
+    } else if (others.length !== file.items.length) {
+      ctx.store.write("stops", stopsFileSchema, { version: 1, items: others });
+    }
+    return reason !== null;
+  }
+
   function commitCheckDone(jobId: string, retryOf: string | null, result: CheckRun): void {
     const error = result.ok ? null : checkErrorText(result.error);
     const payload = {
@@ -966,6 +987,7 @@ export function createWorker(ctx: WorkerContext): Worker {
         sources: result.ok ? result.sources : [],
         tokens: result.tokens,
         retryOf,
+        ...blockedOf(result),
       },
       error,
     };
@@ -1262,6 +1284,7 @@ export function createWorker(ctx: WorkerContext): Worker {
           output: result.ok ? result.output : null,
           sources: result.ok ? result.sources : [],
           tokens: result.tokens,
+          ...blockedOf(result),
         },
         error,
       },
@@ -1374,6 +1397,7 @@ export function createWorker(ctx: WorkerContext): Worker {
           output: result.ok ? result.output : null,
           sources: result.ok ? result.sources : [],
           tokens: result.tokens,
+          ...blockedOf(result),
         },
         error,
       },
@@ -1563,6 +1587,13 @@ export function createWorker(ctx: WorkerContext): Worker {
         pumpQueue();
         return;
       }
+      if (noteStop(job.targetId, raw, iso)) {
+        // 额度拦下的不是没查成：不留失败记录，也不重试
+        replaceJob(finishJob(job, true, tokens, iso));
+        succeed(event.id);
+        pumpQueue();
+        return;
+      }
       const retryOf = readRetryOf(raw.retryOf);
       const runs = readRuns();
       const run = materializeCheckRun({
@@ -1671,6 +1702,14 @@ export function createWorker(ctx: WorkerContext): Worker {
     const payload = event.payload;
     const job = readJobs().items.find((item) => item.id === payload.jobId && item.userId === ctx.userId);
     if (job !== undefined && job.kind === "material" && job.status === "running" && job.targetId !== null) {
+      const at = ctx.clock.now().toISOString();
+      const facts = isRecord(payload.result) ? payload.result : {};
+      if (noteStop(job.targetId, facts, at)) {
+        replaceJob(finishJob(job, true, tokenCount(facts.tokens), at));
+        succeed(event.id);
+        pumpQueue();
+        return;
+      }
       if (job.targetId.startsWith("g_")) {
         finishListJob(job, payload);
         succeed(event.id);
@@ -2655,6 +2694,7 @@ export function createWorker(ctx: WorkerContext): Worker {
     runOnce,
     kick,
     waitFor,
+    queued: () => workQueue.map((item) => item.targetId),
     start,
     stop,
     briefingJobState: () => ({ ...jobState }),

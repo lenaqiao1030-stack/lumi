@@ -176,7 +176,7 @@ export interface Sent { method: string; path: string; body: string }
 type Handler = (req: AppRequest) => Promise<AppResponse>;
 
 /** 在面板里打开 /chat,跑真正的 public/lumi.js;请求交给真正的服务端处理 */
-export async function openPanel(handler: Handler, port: number, saved = new Map<string, string>()) {
+export async function openPanel(handler: Handler, port: number, saved = new Map<string, string>(), keyboard = false) {
   const sent: Sent[] = [];
   const native: Sent[] = [];
   const went: string[] = [];
@@ -184,6 +184,7 @@ export async function openPanel(handler: Handler, port: number, saved = new Map<
   let ids = 0;
   let busy = 0;
   let broken: (req: Sent) => "before" | "after" | null = () => null;
+  const heard = new Map<string, (event: Record<string, unknown>) => void>();
   let hit: ((event: { target: El; submitter: El | null; preventDefault(): void }) => void) | null = null;
 
   const ask = (req: Sent, dest: string): Promise<AppResponse> => handler({
@@ -243,7 +244,10 @@ export async function openPanel(handler: Handler, port: number, saved = new Map<
       wire(made);
       return made;
     },
-    addEventListener: (kind: string, run: typeof hit) => { if (kind === "submit") hit = run; },
+    addEventListener: (kind: string, run: never) => {
+      if (kind === "submit") hit = run;
+      else heard.set(kind, run);
+    },
   };
   const window = { top: {}, scrollTo: () => {} };
   vm.runInNewContext(readFileSync(join(process.cwd(), "public/lumi.js"), "utf8"), {
@@ -252,7 +256,7 @@ export async function openPanel(handler: Handler, port: number, saved = new Map<
     Element: El, HTMLFormElement: El,
     FormData: class { constructor(form: El) { return fields(form); } },
     DOMParser: class { parseFromString(html: string) { return parseHtml(html); } },
-    matchMedia: () => ({ matches: false }),
+    matchMedia: (query: string) => ({ matches: keyboard && query.includes("pointer: fine") }),
     location: { pathname: "/chat", search: "", reload: () => went.push("reload"), replace: (to: string) => went.push(to) },
     history: { replaceState: () => {} },
     sessionStorage: { getItem: (key: string) => saved.get(key) ?? null, setItem: (key: string, value: string) => saved.set(key, value), removeItem: (key: string) => saved.delete(key) },
@@ -279,6 +283,13 @@ export async function openPanel(handler: Handler, port: number, saved = new Map<
       if (box === null) throw new Error("没有输入框");
       return box;
     },
+    /** 在输入框里按一个键；返回浏览器自己会不会照常处理（换行） */
+    key: (event: Record<string, unknown>): boolean => {
+      let kept = true;
+      heard.get("keydown")?.({ key: "Enter", keyCode: 13, timeStamp: 5000, target: find("textarea"), ...event, preventDefault: () => { kept = false; } });
+      return kept;
+    },
+    picked: (timeStamp: number) => heard.get("compositionend")?.({ timeStamp }),
     send: () => press(find('form[action="/chat"]')),
     active: () => document.activeElement,
     delays: () => [...timers.values()].map((timer) => timer.ms),

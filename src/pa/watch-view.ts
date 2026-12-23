@@ -1,5 +1,5 @@
 import { bodyWithoutSourceMarkers } from "../schemas/citations.js";
-import type { Goal, Run, Todo, Watch } from "../schemas/index.js";
+import type { Goal, Run, Stop, Todo, Watch } from "../schemas/index.js";
 import { COPY, clock, dateLabel } from "../server/copy.js";
 import { PAGE_ADDED, PAGE_CHANGED } from "../assistant/recheck/index.js";
 import { localDate } from "./clock.js";
@@ -12,6 +12,28 @@ export interface WatchGroups {
   added: Watch[];
   auto: Watch[];
   ended: Watch[];
+}
+
+/** 正在做的、因为额度停下的；按追踪、待办或目标的编号找 */
+export interface LiveWork {
+  /** 正在查或排着队 */
+  checking: ReadonlySet<string>;
+  stops: readonly Stop[];
+}
+
+export const NO_LIVE: LiveWork = { checking: new Set(), stops: [] };
+
+/** 额度不够停下的那句话；没停就是 null */
+export function stopLine(stops: readonly Stop[], targetId: string, now: Date): string | null {
+  const stop = stops.find((item) => item.targetId === targetId);
+  if (stop === undefined) return null;
+  if (stop.reason === "trial") return COPY.quotaTrial;
+  return localDate(new Date(stop.at)) === localDate(now) ? COPY.quotaToday : COPY.quotaAgain;
+}
+
+/** 正在查、额度停下时先说这个；都不是就返回 null，照常写上一次的结果 */
+export function liveLine(live: LiveWork, targetId: string, now: Date): string | null {
+  return live.checking.has(targetId) ? COPY.watchChecking : stopLine(live.stops, targetId, now);
 }
 
 export interface WatchRelation {

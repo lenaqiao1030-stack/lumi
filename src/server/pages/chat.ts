@@ -3,8 +3,8 @@ import { defaultUntil } from "../../pa/chat.js";
 import { firstCheckSteps, type CheckStepsView } from "../../pa/check-steps.js";
 import { timeLabel } from "../../pa/todos.js";
 import { escapeHtml } from "../../page/render.js";
-import type { Goal, Job, Message, Run, Todo, Watch } from "../../schemas/index.js";
-import { clock, COPY } from "../copy.js";
+import type { Goal, Job, Message, Run, Stop, Todo, Watch } from "../../schemas/index.js";
+import { clock, COPY, dayLabel } from "../copy.js";
 import { postForm } from "./parts.js";
 import { renderPage, type PageInput } from "./layout.js";
 
@@ -18,6 +18,7 @@ export interface ChatPageInput {
   watches: readonly Watch[];
   jobs: readonly Job[];
   runs: readonly Run[];
+  stops?: readonly Stop[];
   context: { title: string; value: string } | null;
   defaultDays: number;
   running: { startedAt: string } | null;
@@ -199,14 +200,15 @@ function objectTitle(data: Record<string, unknown>, goals: readonly Goal[], todo
   return id;
 }
 
-function editRows(data: Record<string, unknown>, goals: readonly Goal[]): string[] {
+function editRows(data: Record<string, unknown>, goals: readonly Goal[], now: Date): string[] {
   const changes = isRecord(data.changes) ? data.changes : {};
   const from = isRecord(data.from) ? data.from : {};
   const rows: string[] = [];
   for (const key of Object.keys(changes)) {
-    const before = shown(nullableText(from, key), goals);
+    const show = (value: string | null): string => (key === "until" && value !== null ? dayLabel(value, now) : shown(value, goals));
+    const before = show(nullableText(from, key));
     const afterValue = changes[key];
-    const after = shown(afterValue === null || typeof afterValue === "string" ? afterValue : null, goals);
+    const after = show(afterValue === null || typeof afterValue === "string" ? afterValue : null);
     rows.push(`<p>${escapeHtml(COPY.chatChanged(fieldLabel(key), before, after))}</p>`);
   }
   return rows;
@@ -217,7 +219,7 @@ function watchCard(message: Message, data: Record<string, unknown>, now: Date, d
   if (card === null || card.kind !== "watch") return "";
   const query = textOf(data, "query") ?? "";
   const until = nullableText(data, "until") ?? defaultUntil(now, defaultDays);
-  const parts = [line(COPY.chatTrack, query), line(COPY.chatUntil, until)];
+  const parts = [line(COPY.chatTrack, query), line(COPY.chatUntil, dayLabel(until, now))];
   if (card.status === "pending") parts.push(cardActions(message.id, csrf, COPY.chatStartWatch, COPY.chatSkip));
   if (card.status === "confirmed") parts.push(`<p>${escapeHtml(COPY.chatWatchStarted)} ${viewLink("/watches")}</p>`);
   if (card.status === "declined") parts.push(`<p>${escapeHtml(COPY.chatWatchSkipped)}</p>`);
@@ -230,6 +232,7 @@ function editCard(
   goals: readonly Goal[],
   todos: readonly Todo[],
   watches: readonly Watch[],
+  now: Date,
   csrf: string,
 ): string {
   const card = message.card;
@@ -237,7 +240,7 @@ function editCard(
   const target = textOf(data, "target");
   const id = textOf(data, "id") ?? "";
   const href = target === "goal" ? `/goals/${id}` : target === "todo" ? `/todos/${id}` : "/watches";
-  const parts = [line(COPY.chatEdit, objectTitle(data, goals, todos, watches)), ...editRows(data, goals)];
+  const parts = [line(COPY.chatEdit, objectTitle(data, goals, todos, watches)), ...editRows(data, goals, now)];
   if (card.status === "pending") parts.push(cardActions(message.id, csrf, COPY.chatConfirm, COPY.chatKeep));
   if (card.status === "confirmed") parts.push(`<p>${escapeHtml(COPY.chatEdited)} ${viewLink(href)}</p>`);
   if (card.status === "declined") parts.push(`<p>${escapeHtml(COPY.chatKeep)}</p>`);
@@ -335,6 +338,7 @@ interface StepSource {
   watches: readonly Watch[];
   jobs: readonly Job[];
   runs: readonly Run[];
+  stops: readonly Stop[];
   now: Date;
   noteLive(): void;
 }
@@ -358,7 +362,7 @@ function checkStepsHtml(message: Message, source: StepSource): string {
     if (!id.startsWith("w_")) continue;
     const watch = source.watches.find((item) => item.id === id);
     if (watch === undefined) continue;
-    const view = firstCheckSteps(watch, source.jobs, source.runs, source.now, 10);
+    const view = firstCheckSteps(watch, source.jobs, source.runs, source.now, 10, source.stops);
     if (view === null) continue;
     if (view.live) source.noteLive();
     blocks.push(stepsList(view));
@@ -386,7 +390,7 @@ function renderCard(
   else if (card.kind === "goal") body = goalCard(message, card.data, csrf);
   else if (card.kind === "todo") body = todoCard(message, card.data, goals, now, csrf);
   else if (card.kind === "watch") body = watchCard(message, card.data, now, defaultDays, csrf);
-  else if (card.kind === "edit") body = editCard(message, card.data, goals, todos, watches, csrf);
+  else if (card.kind === "edit") body = editCard(message, card.data, goals, todos, watches, now, csrf);
   else if (card.kind === "progress") body = progressCard(message, card.data, now, csrf);
   else if (card.kind === "note") body = noteCard(message, card.data, todos, newsTitle, csrf);
   else if (card.kind === "auto_watch") body = autoWatchCard(message, card.data, watches, csrf);
@@ -420,6 +424,7 @@ export function renderChatPage(input: ChatPageInput): string {
     watches: input.watches,
     jobs: input.jobs,
     runs: input.runs,
+    stops: input.stops ?? [],
     now: input.now,
     noteLive() {
       stepsLive = true;

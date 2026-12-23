@@ -157,11 +157,11 @@ function startSection(): string {
   return `<section class="start"><h2>${escapeHtml(COPY.boardStartTitle)}</h2><p>${escapeHtml(COPY.boardStartText)}</p><p><a class="btn-primary" data-talk href="/chat">${escapeHtml(COPY.boardStartTalk)}</a></p></section>`;
 }
 
-export function renderBoardPage(input: Frame & { newsBody: string | null; newsPast?: boolean; drawer?: string; todos?: string; reminders?: string; goals?: string; suggestions?: string; bubble?: Bubble; greeting?: { hour: number; ready: number; decide: number; watching: number; everReady: boolean }; start?: boolean }): string {
+export function renderBoardPage(input: Frame & { newsBody: string | null; newsPast?: boolean; drawer?: string; todos?: string; reminders?: string; goals?: string; suggestions?: string; bubble?: Bubble; greeting?: { hour: number; ready: number; decide: number; watching: number; everReady: boolean }; start?: boolean; /** 有正在查的 */ checking?: boolean }): string {
   const g = input.greeting;
   const head = g === undefined
     ? `<h1>${escapeHtml(COPY.boardTitle)}</h1>`
-    : `<h1 class="board-hello">${escapeHtml(COPY.boardGreeting(g.hour))}，<em>${escapeHtml(COPY.boardGreetingTail)}</em></h1><p class="board-status">${escapeHtml(input.start === true ? COPY.boardStart : COPY.boardStatus(g.ready, g.decide, g.watching, g.everReady))}</p>`;
+    : `<h1 class="board-hello">${escapeHtml(COPY.boardGreeting(g.hour))}，<em>${escapeHtml(COPY.boardGreetingTail)}</em></h1><p class="board-status">${escapeHtml(input.start === true ? COPY.boardStart : COPY.boardStatus(g.ready, g.decide, g.watching, g.everReady) + (input.checking === true ? COPY.watchChecking : ""))}</p>`;
   const body = [
     head,
     input.start === true ? startSection() : "",
@@ -173,6 +173,7 @@ export function renderBoardPage(input: Frame & { newsBody: string | null; newsPa
     input.drawer ?? "",
   ].join("");
   return renderPage({
+    live: input.checking,
     title: COPY.boardTitle,
     nav: "board",
     page: "board",

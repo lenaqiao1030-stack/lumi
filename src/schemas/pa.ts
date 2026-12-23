@@ -333,6 +333,15 @@ export const jobSchema = z.strictObject({
   tokens: z.number().int().min(0),
 });
 
+/** 额度不够，这一次没有做：追踪、事前资料、目标清单各留一条，做成后去掉 */
+export const stopSchema = z.strictObject({
+  userId: userIdSchema,
+  /** 追踪、待办或目标的编号 */
+  targetId: textOf(1, 80),
+  reason: z.enum(["trial", "today"]),
+  at: isoSchema,
+});
+
 export const memoryFactSchema = z.strictObject({
   id: memoryFactIdSchema,
   userId: userIdSchema,
@@ -639,6 +648,7 @@ export const suggestionsFileSchema = collectionOf(suggestionSchema);
 export const noticesFileSchema = collectionOf(noticeSchema);
 export const messagesFileSchema = collectionOf(messageSchema);
 export const jobsFileSchema = collectionOf(jobSchema);
+export const stopsFileSchema = collectionOf(stopSchema);
 export const briefingsFileSchema = collectionOf(briefingSchema);
 export const eventsFileSchema = collectionOf(eventSchema);
 /** 撤销快照:改动前的样子,过了有效期就清掉 */
@@ -667,6 +677,7 @@ export type Suggestion = z.infer<typeof suggestionSchema>;
 export type Notice = z.infer<typeof noticeSchema>;
 export type Message = z.infer<typeof messageSchema>;
 export type Job = z.infer<typeof jobSchema>;
+export type Stop = z.infer<typeof stopSchema>;
 export type MemoryFact = z.infer<typeof memoryFactSchema>;
 export type MemoryFile = z.infer<typeof memoryFileSchema>;
 export type SettingsFile = z.infer<typeof settingsFileSchema>;

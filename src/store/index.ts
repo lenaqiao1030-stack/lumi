@@ -13,6 +13,7 @@ export type StoreName =
   | "notices"
   | "messages"
   | "jobs"
+  | "stops"
   | "events"
   | "briefings"
   | "memory"

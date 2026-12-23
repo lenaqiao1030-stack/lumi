@@ -5,6 +5,7 @@ import type { EvidenceStore } from "../assistant/harness/evidence.js";
 import type { ResearchContextAggregate } from "../assistant/harness/pipeline.js";
 import type { ResearchLimits } from "../assistant/harness/researcher.js";
 import type { ToolContextCompactionPolicy } from "../assistant/harness/tool-context.js";
+import type { QuotaGate } from "../assistant/quota.js";
 import type { RecheckOptions } from "../assistant/recheck/index.js";
 import type { CliDeps } from "../cli/run.js";
 import type { ModelTask } from "../model/index.js";
@@ -92,6 +93,8 @@ export interface SessionOptions {
   onResearchContextStats?: (stats: ResearchContextAggregate) => void;
   /** 传入才先比对再问模型 */
   recheck?: RecheckOptions;
+  /** 传入才先看额度再开始检查、备资料和目标研究 */
+  quota?: QuotaGate;
   reports: SharedReports;
   /** 没配早报钟点 */
   newsOff?: boolean;
@@ -275,6 +278,7 @@ export async function openCloudSession(options: SessionOptions): Promise<CloudSe
     undo,
     hosted: {
       recheck: options.recheck,
+      quota: options.quota,
       onStart(run) {
         owe = run;
         markStarted();

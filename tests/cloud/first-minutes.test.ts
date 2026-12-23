@@ -56,7 +56,7 @@ describe("P-56 第一次用的头几分钟", () => {
       const client = visitor();
       await client.join();
       await client.say("是 AI 开发者大会");
-      const page = await watchesWhen(client, (body) => body.includes(QUERY) && !body.includes("还没查过"));
+      const page = await watchesWhen(client, (body) => body.includes(QUERY) && !body.includes("正在查…") && !body.includes("还没查过"));
       expect(page).toContain("今天 10:00 查过");
     }, { model });
   });

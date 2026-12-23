@@ -27,6 +27,36 @@
     return d.getFullYear() + "-" + (d.getMonth() + 1) + "-" + d.getDate();
   };
 
+  /* ---------- 对话框：有实体键盘时回车发送，Shift+回车换行 ---------- */
+  {
+    const keys = matchMedia("(hover: hover) and (pointer: fine)");
+    let picked = -1000; // 上一次选完字的时刻
+    let going = false; // 整页提交已经出发
+    doc.addEventListener("compositionend", (event) => {
+      picked = event.timeStamp;
+    });
+    doc.addEventListener("keydown", (event) => {
+      const box = event.target;
+      if (event.key !== "Enter" || !(box instanceof Element) || !box.matches('form[action="/chat"] textarea')) return;
+      if (!keys.matches || event.shiftKey || event.ctrlKey || event.metaKey || event.altKey) return;
+      // 输入法用回车选字不算发送；Safari 选完字才发这个 keydown
+      if (event.isComposing || event.keyCode === 229 || event.timeStamp - picked < 100) return;
+      event.preventDefault();
+      if (event.repeat || going || box.value.trim() === "") return;
+      const form = box.closest("form");
+      form.requestSubmit(form.querySelector('button[type="submit"]'));
+    });
+    // 小窗里的对话不换页，由它自己挡住重复发送
+    if (window.top === window) {
+      addEventListener("pageshow", () => {
+        going = false;
+      });
+      doc.addEventListener("submit", (event) => {
+        if (event.target instanceof HTMLFormElement && event.target.getAttribute("action") === "/chat" && !event.defaultPrevented) going = true;
+      });
+    }
+  }
+
   /* ---------- 面板里的对话：旧内容一直留着，新内容到了直接换上 ---------- */
   function chatInPlace(toBottom) {
     const main = doc.querySelector("main");
@@ -568,6 +598,52 @@
   const pageName = doc.body.dataset.page || "";
   const onBoard = pageName === "board" && location.pathname === "/";
   let field = null;
+
+  /* ---------- 有正在查的：隔几秒看一次，查完就停（追踪、目标、待办页） ---------- */
+  const liveSeconds = (from) => {
+    const tag = from.querySelector('meta[name="lumi-refresh"]');
+    return tag ? Number(tag.getAttribute("content")) || 0 : 0;
+  };
+  if (!isChatPage && !onBoard && liveSeconds(doc) > 0) {
+    let seconds = liveSeconds(doc);
+    let timer = 0;
+    const same = (node) => node.outerHTML.replace(/(name="nonce" value=")[^"]*/g, "$1").replace(/ open=""/g, "");
+    const words = (node) => Array.from(node.childNodes, (one) => (one.nodeType === 3 ? one.data : "")).join("|");
+    // 只换变了的那几处；打开着的「追踪记录」还开着
+    const patch = (old, fresh) => {
+      if (same(old) === same(fresh)) return;
+      const a = Array.from(old.children);
+      const b = Array.from(fresh.children);
+      if (a.length > 0 && a.length === b.length && words(old) === words(fresh) && a.every((node, i) => node.tagName === b[i].tagName)) {
+        a.forEach((node, i) => patch(node, b[i]));
+        return;
+      }
+      const made = doc.importNode(fresh, true);
+      if (old.querySelector("details[open]")) for (const one of made.querySelectorAll("details:not(.menu):not(.hint)")) one.open = true;
+      old.replaceWith(made);
+    };
+    // 你正开着菜单或对话框，就等下一次再换
+    const free = () => !doc.hidden && doc.querySelector('main .menu[open], main [role="dialog"]') === null;
+    const look = async () => {
+      clearTimeout(timer);
+      if (doc.hidden || seconds === 0) return;
+      try {
+        const res = free() ? await fetch(location.href) : null;
+        const next = res !== null && res.ok ? new DOMParser().parseFromString(await res.text(), "text/html") : null;
+        if (next !== null && next.body.dataset.page === pageName && next.querySelector("main") && free()) {
+          patch(doc.querySelector("main"), next.querySelector("main"));
+          seconds = liveSeconds(next);
+        }
+      } catch {
+        /* 网断了：下次再看 */
+      }
+      if (seconds > 0) timer = setTimeout(look, seconds * 1000);
+    };
+    timer = setTimeout(look, seconds * 1000);
+    doc.addEventListener("visibilitychange", () => {
+      if (!doc.hidden) look();
+    });
+  }
   function boardBlocks(main) {
     return Array.from(main.children).filter((node) => node.matches("h1, .board-status, section, article") && !node.matches('[role="dialog"], .drawer, .backdrop'));
   }
@@ -1916,6 +1992,7 @@ void main(){
   if (onBoard && doc.querySelector("body > .lumi-cloud-bar")) {
     let until = 0;
     let later = 0;
+    let live = liveSeconds(doc) > 0; // 有正在查的，查完为止
     // 第一次查资料要一两分钟：关上对话后的 3 分钟里，每 10 秒看一次有没有结果
     const look = async () => {
       clearTimeout(later);
@@ -1927,14 +2004,16 @@ void main(){
           if (html !== "" && still()) {
             const bar = new DOMParser().parseFromString(html, "text/html").querySelector("body > .lumi-cloud-bar");
             if (bar) doc.querySelector("body > .lumi-cloud-bar").replaceWith(doc.importNode(bar, true));
+            live = html.includes('<meta name="lumi-refresh"');
             syncBoard(html, "");
           }
         } catch {
           /* 下次再看 */
         }
       }
-      if (performance.now() < until) later = setTimeout(look, 10000);
+      if (!doc.hidden && (live || performance.now() < until)) later = setTimeout(look, 10000);
     };
+    if (live) later = setTimeout(look, 10000);
     doc.addEventListener("lumi:chat-closed", () => {
       until = performance.now() + 180000;
       look();

@@ -5,6 +5,8 @@ import { themeCss } from "../theme.js";
 const CSP = "default-src 'none'; style-src 'unsafe-inline'; script-src 'self'; img-src 'self' data:; media-src 'self'; connect-src 'self'; frame-src 'self'; form-action 'self'";
 const SKY = '<div class="sky" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></div>';
 
+const LIVE_SECONDS = 4;
+
 export type Nav = "board" | "watches" | "about" | "other" | "hidden";
 
 export type Bubble =
@@ -22,6 +24,8 @@ export interface PageInput {
   toast?: string;
   top?: string;
   refresh?: boolean | number;
+  /** 有正在查的：脚本隔几秒看一次，查完就停；没有脚本时不整页重开 */
+  live?: boolean;
   /** 页面开在对话面板里:刷新交给脚本,不整页重开 */
   panel?: boolean;
   page?: string;
@@ -66,7 +70,7 @@ function refreshTag(refresh: boolean | number | undefined, panel = false): strin
 }
 
 export function renderPage(input: PageInput): string {
-  const refresh = refreshTag(input.refresh, input.panel);
+  const refresh = input.live === true ? refreshTag(LIVE_SECONDS, true) : refreshTag(input.refresh, input.panel);
   return [
     "<!DOCTYPE html>",
     '<html lang="zh-CN">',

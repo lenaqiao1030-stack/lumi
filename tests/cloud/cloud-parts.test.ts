@@ -164,7 +164,7 @@ describe("P-37 真实版：数据库、额度、早报", () => {
     const used = complete.mock.calls.length;
     await reports.today();
     expect(complete.mock.calls.length).toBe(used);
-    expect((await db.latestReport())?.content).toBe(left?.content);
+    expect((await db.recentReports())[0]?.content).toBe(left?.content);
 
     await withCloud(async ({ visitor }) => {
       const clients: CloudClient[] = [visitor(), visitor()];
@@ -174,5 +174,66 @@ describe("P-37 真实版：数据库、额度、早报", () => {
         expect((await client.get("/news")).body.match(/href="\/news\/b_2026-12-22_/g)).toHaveLength(1);
       }
     }, { db, reports });
+  });
+
+  it("P-40: 早报没生成成功时写明原因，当天不再试，重启也一样；看板仍显示前一天的早报", async () => {
+    const db = memoryDb();
+    const demo = createDemoModel({ today: () => "2026-12-22" });
+    const deps = {
+      env: MODEL_ENV,
+      stdout: () => {},
+      stderr: () => {},
+      writeTrace: () => {},
+      fetchImpl: createDemoFetch(),
+      resolveHost: resolveDemoHost,
+      signal: new AbortController().signal,
+    };
+    const at = (time: Date, model: { complete: typeof demo.complete }, log: (text: string) => void = () => {}) =>
+      createSharedReports({ db, model, search: createDemoSearch(), secrets: ["key-12345"], log, deps: { ...deps, now: () => time } });
+    const good = await at(NOW, demo).today();
+    expect(good?.day).toBe("2026-12-22");
+
+    const tomorrow = new Date(NOW.getTime() + 24 * 60 * 60 * 1000);
+    const logs: string[] = [];
+    const complete = vi.fn(async (): ReturnType<typeof demo.complete> => {
+      throw new Error("key-12345 模型接口返回 429");
+    });
+    const first = at(tomorrow, { complete }, (text) => logs.push(text));
+    expect(await first.today()).toBeNull();
+    expect(complete).toHaveBeenCalled();
+    expect(logs).toHaveLength(1);
+    expect(logs[0]).toContain("早报没有生成：状态 failed");
+    expect(logs[0]).not.toContain("key-12345");
+
+    const used = complete.mock.calls.length;
+    const restarted = at(new Date(tomorrow.getTime() + 2 * 60 * 60 * 1000), { complete });
+    expect(await restarted.today()).toBeNull();
+    expect(complete.mock.calls.length).toBe(used);
+    expect((await restarted.latest())?.day).toBe("2026-12-22");
+  });
+
+  it("P-40: 数据库不通时不生成早报", async () => {
+    const complete = vi.fn();
+    const down = async (): Promise<never> => {
+      throw new Error("down");
+    };
+    const reports = createSharedReports({
+      db: { recentReports: down, saveReport: down },
+      model: { complete },
+      search: createDemoSearch(),
+      secrets: [],
+      deps: {
+        env: MODEL_ENV,
+        stdout: () => {},
+        stderr: () => {},
+        writeTrace: () => {},
+        fetchImpl: createDemoFetch(),
+        resolveHost: resolveDemoHost,
+        signal: new AbortController().signal,
+        now: () => NOW,
+      },
+    });
+    expect(await reports.today()).toBeNull();
+    expect(complete).not.toHaveBeenCalled();
   });
 });

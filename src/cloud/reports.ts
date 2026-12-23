@@ -9,15 +9,35 @@ import type { CloudDb, SharedReport } from "./db.js";
 /** 全站每天只真实生成一份早报，所有访客共用。 */
 
 const RETRY_MS = 30 * 60 * 1000;
+/** 开始生成前先占住当天这一行。一份早报约二十万 token，再试一次就会用光大家当天的额度，所以一天只试一次 */
+const TRIED = JSON.stringify({ tried: true });
 
 export interface SharedReports {
   latest(): Promise<SharedReport | null>;
-  /** 今天的早报：没有就生成，正在生成就等它。生成失败返回 null，半小时内不再试 */
+  /** 今天的早报：没有就生成，正在生成就等它。没生成成功返回 null，当天不再试 */
   today(): Promise<SharedReport | null>;
 }
 
 export function reportIdOf(report: SharedReport): string {
   return `${report.day}-ai`;
+}
+
+function parseJson(content: string): unknown {
+  try {
+    return JSON.parse(content);
+  } catch {
+    return null;
+  }
+}
+
+/** 给日志看的失败原因：只有状态、数字和写作自己给的说明，不含网页和早报正文 */
+function describe(content: string | undefined): string {
+  const parsed = reportSchema.safeParse(content === undefined ? null : parseJson(content));
+  if (!parsed.success) return "没有写出早报";
+  const { status, cards, meta } = parsed.data;
+  const { searches, fetches, inputTokens, outputTokens, durationMs } = meta.stats;
+  const notes = meta.degradations.join("；").slice(0, 300);
+  return `状态 ${status}，${String(cards.length)} 条，搜索 ${String(searches)} 次，读网页 ${String(fetches)} 个，研究用 token ${String(inputTokens + outputTokens)}，${String(Math.round(durationMs / 1000))} 秒，说明：${notes || "无"}`;
 }
 
 function usable(content: string): boolean {
@@ -30,12 +50,14 @@ function usable(content: string): boolean {
 }
 
 export function createSharedReports(options: {
-  db: Pick<CloudDb, "latestReport" | "saveReport">;
+  db: Pick<CloudDb, "recentReports" | "saveReport">;
   deps: Omit<CliDeps, "model" | "searchProvider" | "readFile" | "writeFile" | "listFiles" | "store" | "listen">;
   model: ModelClient;
   search: SearchProvider;
   secrets: readonly string[];
+  log?: (text: string) => void;
 }): SharedReports {
+  const log = options.log ?? ((): void => {});
   let cached: SharedReport | null = null;
   let running: Promise<SharedReport | null> | null = null;
   let failedAt = Number.NEGATIVE_INFINITY;
@@ -44,15 +66,28 @@ export function createSharedReports(options: {
     const today = localDate(options.deps.now());
     if (cached !== null && cached.day === today) return cached;
     try {
-      const found = await options.db.latestReport();
-      if (found !== null && usable(found.content)) cached = found;
+      const found = (await options.db.recentReports()).find((report) => usable(report.content));
+      if (found !== undefined) cached = found;
     } catch {
       /* 读不到就用手上这份 */
     }
     return cached;
   }
 
+  /** 先记下「今天试过了」再开始，中途重启也算数；记不上就不生成 */
+  async function claim(day: string): Promise<boolean> {
+    try {
+      if ((await options.db.recentReports()).some((report) => report.day === day)) return false;
+      await options.db.saveReport({ day, content: TRIED });
+      return true;
+    } catch {
+      log("早报没有开始：数据库不通");
+      return false;
+    }
+  }
+
   async function generate(day: string): Promise<SharedReport | null> {
+    if (!(await claim(day))) return null;
     const files = new Map<string, string>();
     try {
       await runDaily({
@@ -70,11 +105,14 @@ export function createSharedReports(options: {
         secrets: options.secrets,
         userId: "me",
       });
-    } catch {
+    } catch (error) {
+      log(`早报没有生成：${error instanceof Error ? error.name : "未知错误"}`);
       return null;
     }
     const content = files.get(`reports/${day}-ai.json`);
-    if (content === undefined || !usable(content)) return null;
+    const usableContent = content !== undefined && usable(content);
+    log(`早报${usableContent ? "已生成" : "没有生成"}：${describe(content)}`);
+    if (!usableContent) return null;
     const report = { day, content };
     cached = report;
     try {

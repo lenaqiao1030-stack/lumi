@@ -67,6 +67,7 @@ function buildCloud(): CloudHandler | null {
     model,
     search,
     secrets: [env.LUMI_LLM_API_KEY, env.LUMI_SEARCH_API_KEY, env.SUPABASE_SECRET_KEY],
+    log,
   });
   const handler = createCloudHandler({
     db,

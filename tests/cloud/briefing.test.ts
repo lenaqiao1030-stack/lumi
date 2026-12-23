@@ -28,11 +28,11 @@ const beijing = (text: string): Date => new Date(`${text}+08:00`);
 const good: ModelClient["complete"] = async (request) => answer(draft(materialUrls(String(request.messages[0]?.content)), { cards: 4 }));
 
 function reportsWith(options: {
-  db?: ReturnType<typeof memoryDb>; now: () => Date; complete?: ModelClient["complete"]; hits?: SearchHit[]; log?: (text: string) => void;
+  db?: ReturnType<typeof memoryDb>; now: () => Date; complete?: ModelClient["complete"]; hits?: SearchHit[]; log?: (text: string) => void; price?: typeof PRICE;
 }) {
   return createSharedReports({
     db: options.db ?? memoryDb(), model: { complete: options.complete ?? good }, search: { search: async () => options.hits ?? HITS },
-    secrets: ["secret-key-1"], price: PRICE, log: options.log,
+    secrets: ["secret-key-1"], price: options.price ?? PRICE, log: options.log,
     deps: { env: MODEL_ENV, stdout: () => {}, stderr: () => {}, writeTrace: () => {}, fetchImpl: pages().fetchImpl, resolveHost: async () => ["93.184.216.34"], signal: new AbortController().signal, now: options.now },
   });
 }
@@ -245,5 +245,20 @@ describe("P-50 线上早报", () => {
     await model.complete({ ...request, maxOutputTokens: 9000 });
     await model.complete(request);
     expect(asked).toEqual([6000, 8192, 8192]);
+  });
+});
+
+describe("P-55 早报中途抛错", () => {
+  it("AC-6: 异常退出的日志有错误名和用时，不带错误正文；当天记成失败", async () => {
+    const lines: string[] = [];
+    const db = memoryDb();
+    const actual = (): never => {
+      throw new TypeError("secret-key-1 正文");
+    };
+    const now = () => new Date(2026, 11, 23, 9);
+    expect(await reportsWith({ db, now, log: (text) => void lines.push(text), price: { ...PRICE, actual } }).today()).toBeNull();
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toMatch(/^早报没有生成：TypeError，用时 \d+ 秒$/);
+    expect(await db.reportState("2026-12-23")).toMatchObject({ status: "failed", errorCode: "TypeError" });
   });
 });

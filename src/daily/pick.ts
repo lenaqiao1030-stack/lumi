@@ -94,6 +94,8 @@ function eventWords(title: string): Set<string> {
 
 function sameEvent(left: ReadonlySet<string>, right: ReadonlySet<string>): boolean {
   const smaller = Math.min(left.size, right.size);
+  // 词完全一样就是同一件，再短也算；一个词都没有的不算
+  if (smaller > 0 && left.size === right.size && [...left].every((word) => right.has(word))) return true;
   if (smaller < MIN_EVENT_WORDS) return false;
   // 只差编号的不是同一件事：GLM-5 和 GLM-6
   const numbers = [left, right].map((words) => [...words].filter((word) => /\d/.test(word)));

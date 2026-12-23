@@ -38,7 +38,7 @@ describe("P-42 演示讲三种提醒", () => {
     await withDemoSite(async ({ client }) => {
       const goal = await postChatLine(client, GOAL);
       expect(goal.body).toContain("给 AI 助手加上记忆功能");
-      expect(goal.body).toContain("2027-01-31");
+      expect(goal.body).toContain("2027年1月31日");
       expect(goal.body).toContain("它记错了改不掉");
       await confirmPendingCard(client);
       const watch = await say(client, WATCH);

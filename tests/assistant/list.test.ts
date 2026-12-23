@@ -73,7 +73,7 @@ describe("assistant material list", () => {
     expect(writerText).toContain("2027-06-01");
     expect(writerText).toContain(GOAL_LABEL);
     expect(writerText).toContain(GOAL_TEXT);
-    expect(writerText).toContain(listTask(input.goal));
+    expect(writerText).toContain(JSON.stringify(listTask(input)).slice(1, -1));
   });
 
   it("AC-3: 某条 sourceId 是没读过的网页 → runList 返回失败", async () => {

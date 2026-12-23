@@ -400,6 +400,7 @@ main > .msg-user, main > .msg-lumi { box-shadow: none; }
   border-radius: 1.3rem 1.3rem 0.4rem 1.3rem !important; padding: 0.6rem 1.1rem !important;
 }
 .msg-user p { margin: 0; }
+.msg-user > p, .msg-lumi > p:first-child { white-space: pre-wrap; }
 .msg-lumi { position: relative; max-width: 88%; margin-left: 2.4rem !important; border-radius: 0.4rem 1.3rem 1.3rem 1.3rem !important; }
 .msg-lumi::before {
   content: ""; position: absolute; left: -2.2rem; top: 0.4rem; width: 1.55rem; height: 1.55rem; border-radius: 50%;

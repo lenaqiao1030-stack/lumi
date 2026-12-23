@@ -204,9 +204,19 @@ export interface WorkerRules {
 
 type ChatRun =
   | { ok: true; output: ChatOutput; tokens: number }
-  | { ok: false; error: string; tokens: number };
+  | { ok: false; error: string; tokens: number; busy?: true; blocked?: QuotaStop };
 
 const CHAT_STUCK = "这句我没想明白，卡住了。";
+const CHAT_BUSY = "现在人有点多，我没排上。过一会儿再说一遍就好。";
+const CHAT_QUOTA_TRIAL = "这次试用聊到这里了。看板上的待办和资料照常能看、能改。";
+const CHAT_QUOTA_TODAY = "今天先聊到这里，明天可以接着说。看板上的待办和资料照常能看、能改。";
+
+/** 没答成时说什么：自己的额度不够、对方太忙，都不是没听懂 */
+function chatFailText(result: Record<string, unknown>): string {
+  if (result.blocked === "trial") return CHAT_QUOTA_TRIAL;
+  if (result.blocked === "today") return CHAT_QUOTA_TODAY;
+  return result.busy === true ? CHAT_BUSY : CHAT_STUCK;
+}
 const CHECK_UNCONFIGURED = "未配置追踪";
 const MATERIAL_UNCONFIGURED = "未配置资料";
 const READY_HEADLINE = "速览写好了";
@@ -1451,7 +1461,7 @@ export function createWorker(ctx: WorkerContext): Worker {
     if (watch === undefined || watch.todoId === null) return;
     const todo = readTodos().items.find((item) => item.id === watch.todoId && item.userId === ctx.userId);
     if (todo === undefined) return;
-    const draft = buildTimeChangeDraft(todo, run);
+    const draft = buildTimeChangeDraft(todo, run, now);
     if (draft === null) return;
     const file = readSuggestions();
     if (alreadyAskedTimeChange(file.items, ctx.userId, todo.id, draft.proposedDate, draft.proposedTime)) {
@@ -2009,7 +2019,7 @@ export function createWorker(ctx: WorkerContext): Worker {
     const error = result.ok ? null : clip(result.error, ERROR_CHARS);
     const payload = result.ok
       ? { job: "chat" as const, jobId, ok: true, result: { output: result.output, tokens: result.tokens }, error }
-      : { job: "chat" as const, jobId, ok: false, result: { tokens: result.tokens }, error };
+      : { job: "chat" as const, jobId, ok: false, result: { tokens: result.tokens, ...(result.busy === true ? { busy: true } : {}), ...(result.blocked === undefined ? {} : { blocked: result.blocked }) }, error };
     appendEvent({ userId: ctx.userId, type: "job_done", payload });
   }
 
@@ -2195,7 +2205,7 @@ export function createWorker(ctx: WorkerContext): Worker {
     replaceJob(finishJob(job, output !== null, tokens, iso));
     const messageId = allocate("c", new Set(readMessages().items.map((item) => item.id)));
     if (output === null) {
-      appendMessage(lumiMessage(messageId, CHAT_STUCK, job.id, null, iso));
+      appendMessage(lumiMessage(messageId, chatFailText(raw), job.id, null, iso));
       succeed(event.id);
       return;
     }

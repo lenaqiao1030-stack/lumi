@@ -3,6 +3,12 @@ import { COPY } from "../copy.js";
 import { renderPage, type PageInput } from "./layout.js";
 import { hint, postForm } from "./parts.js";
 
+/** 记忆不多时框也不大；太长就在框里滚动。一行大约放得下 30 个字 */
+function memoryRows(text: string): number {
+  const lines = text.split("\n").reduce((sum, line) => sum + Math.max(1, Math.ceil(Array.from(line).length / 30)), 0);
+  return Math.min(16, Math.max(6, lines));
+}
+
 export function renderAboutPage(
   input: Pick<PageInput, "dialog" | "toast" | "top"> & {
     text: string;
@@ -27,7 +33,7 @@ export function renderAboutPage(
     csrf: input.csrf,
     fields: { action: "set_markdown" },
     buttons: [{ label: COPY.memorySave, role: "primary" }],
-    body: `<textarea name="text" rows="16">${escapeHtml(input.text)}</textarea>`,
+    body: `<textarea name="text" rows="${String(memoryRows(input.text))}">${escapeHtml(input.text)}</textarea>`,
   });
   const body = [
     `<h1>${escapeHtml(COPY.aboutTitle)}</h1>`,

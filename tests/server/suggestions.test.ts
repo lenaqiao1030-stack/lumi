@@ -79,8 +79,8 @@ function timeChange(fields: Partial<Suggestion> = {}): Suggestion {
     goalId: null,
     materialId: null,
     runId: RUN,
-    headline: "截止提前到12月15日",
-    proposedDate: "2026-12-15",
+    headline: "截止提前到12月17日",
+    proposedDate: "2026-12-17",
     proposedTime: "12:00",
     status: "shown",
     queuedFor: null,
@@ -122,8 +122,8 @@ function sourceRun(title: string): Run {
     scheduledFor: NOW.toISOString(),
     status: "ok",
     outcome: "relevant",
-    timeChange: { date: "2026-12-15", time: "12:00" },
-    body: "截止提前到12月15日[s1]",
+    timeChange: { date: "2026-12-17", time: "12:00" },
+    body: "截止提前到12月17日[s1]",
     sources: [{ id: "s1", url: "https://example.com/a", title }],
     retryOf: null,
     jobId: null,
@@ -144,9 +144,9 @@ describe("suggestion board", () => {
     const page = await harness.handler(getRequest("/", {}, harness.port));
     expect(page.body).toContain("Lumi 的建议");
     expect(page.body).toContain("待确认 · Northwind 面试");
-    expect(page.body).toContain("截止提前到12月15日");
+    expect(page.body).toContain("截止提前到12月17日");
     expect(page.body).toContain("来源：招生简章");
-    expect(page.body).toContain(`/?dialog=date:${TODO}&amp;d=2026-12-15&amp;t=12:00`);
+    expect(page.body).toContain(`/?dialog=date:${TODO}&amp;d=2026-12-17&amp;t=12:00`);
     expect(page.body).toContain(`action="/suggestions/${CARD}/keep"`);
     expect(page.body).toContain("保持不变");
     expect(page.body).toContain("改日期");
@@ -209,7 +209,7 @@ describe("suggestion board", () => {
     const afterKeep = harness.store.read("suggestions", suggestionsFileSchema, { version: 1, items: [] }).items;
     expect(afterKeep.find((item) => item.id === CARD)).toMatchObject({ status: "resolved", resolution: "kept" });
     const board = await harness.handler(getRequest("/", {}, harness.port));
-    expect(board.body).not.toContain("截止提前到12月15日");
+    expect(board.body).not.toContain("截止提前到12月17日");
     const ignored = await harness.handler(postForm(`/suggestions/${TRIM_CARD}/keep`, form({ nonce: "abc123def457" }), {}, harness.port));
     expect(ignored.status).toBe(303);
     expect(harness.store.read("suggestions", suggestionsFileSchema, { version: 1, items: [] }).items.find((item) => item.id === TRIM_CARD)).toEqual(trim);
@@ -259,15 +259,15 @@ describe("suggestion board", () => {
     const harness = boot();
     harness.store.write("todos", todosFileSchema, { version: 1, items: [todo()] });
     harness.store.write("suggestions", suggestionsFileSchema, { version: 1, items: [timeChange()] });
-    const dialog = await harness.handler(getRequest(`/?dialog=date:${TODO}&d=2026-12-15&t=12:00`, {}, harness.port));
-    expect(dialog.body).toContain('value="2026-12-15"');
+    const dialog = await harness.handler(getRequest(`/?dialog=date:${TODO}&d=2026-12-17&t=12:00`, {}, harness.port));
+    expect(dialog.body).toContain('value="2026-12-17"');
     expect(dialog.body).toContain('value="12:00"');
     const saved = await harness.handler(
-      postForm(`/todos/${TODO}/date`, form({ date: "2026-12-15", time: "12:00" }), {}, harness.port),
+      postForm(`/todos/${TODO}/date`, form({ date: "2026-12-17", time: "12:00" }), {}, harness.port),
     );
     expect(saved.status).toBe(303);
     const updated = harness.store.read("todos", todosFileSchema, { version: 1, items: [] }).items[0];
-    expect(updated?.date).toBe("2026-12-15");
+    expect(updated?.date).toBe("2026-12-17");
     expect(updated?.time).toBe("12:00");
     expect(harness.store.read("suggestions", suggestionsFileSchema, { version: 1, items: [] }).items[0]).toMatchObject({
       status: "resolved",
@@ -291,7 +291,7 @@ describe("suggestion board", () => {
     );
     expect(forged.status).toBe(403);
     const page = await harness.handler(getRequest("/", {}, harness.port));
-    expect(page.body).toContain("截止提前到12月15日");
+    expect(page.body).toContain("截止提前到12月17日");
     expect(page.body).not.toContain("别人的变化");
     const denied = await harness.handler(
       postForm("/suggestions/s_other0000001/keep", form({ nonce: "abc123def458" }), {}, harness.port),

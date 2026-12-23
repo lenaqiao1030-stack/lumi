@@ -1,5 +1,5 @@
 import type { Run, Suggestion, Todo } from "../schemas/index.js";
-import { clipChars, placeDecision, shiftDate } from "./attention.js";
+import { clipChars, isPastProposal, placeDecision, shiftDate } from "./attention.js";
 import { localDate } from "./clock.js";
 import type { Rules } from "./rules.js";
 
@@ -123,8 +123,8 @@ export function overdueDrafts(input: {
   for (const todo of own) {
     const from = overdueFrom(todo, rules.overdue.askAfterDays) ?? 0;
     const mine = input.suggestions.filter((item) => item.userId === userId && item.todoId === todo.id);
-    // 时间变更还没回答:它带着新日期,比「过期了」更有用
-    if (mine.some((item) => item.kind === "time_change" && (item.status === "shown" || item.status === "queued"))) continue;
+    // 时间变更还没回答:它带着新日期,比「过期了」更有用。新日期也过去了就不算
+    if (mine.some((item) => item.kind === "time_change" && (item.status === "shown" || item.status === "queued") && !isPastProposal({ date: item.proposedDate, time: item.proposedTime }, now))) continue;
     if (mine.some((item) => item.kind === "overdue" && Date.parse(item.createdAt) >= from)) continue;
     const plan = overduePlan(todo, todos, now);
     const placed = placeDecision({ kind: "overdue", proposedDate: plan.date, proposedTime: null }, placedSoFar, todo, now, rules);

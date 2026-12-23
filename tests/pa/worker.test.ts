@@ -188,7 +188,7 @@ describe("pa worker", () => {
       ],
     });
     const page = await harness.handler(getRequest("/", {}, harness.port));
-    expect(page.body).toContain("新闻生成失败");
+    expect(page.body).toContain("今天的早报没写成，明天再来看。");
   });
 
   it("AC-8: 假长任务同步抛错时入队 job_done 且晨会 reportId 为 null;错误遮蔽密钥", async () => {

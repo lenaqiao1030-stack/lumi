@@ -149,7 +149,7 @@ describe("新闻列表与抽屉", () => {
       ],
     });
     const failed = await empty.handler(getRequest(`/news/${BRIEFING}`, {}, empty.port));
-    expect(failed.body).toContain("新闻生成失败");
+    expect(failed.body).toContain("今天的早报没写成，明天再来看。");
     expect(failed.body).not.toContain("往期标题");
     expect(failed.body).not.toContain('class="drawer"');
   });

@@ -5,6 +5,8 @@ import { PAGE_ADDED, PAGE_CHANGED } from "../assistant/recheck/index.js";
 import { localDate } from "./clock.js";
 
 const BODY_LIMIT = 40;
+/** 收在比这还短的地方就说不清事了 */
+const SENTENCE_MIN = 6;
 const QUERY_LIMIT = 20;
 const RECORD_LIMIT = 30;
 
@@ -52,6 +54,20 @@ export interface WatchRecordView {
 
 function takeChars(text: string, max: number): string {
   return Array.from(text).slice(0, max).join("");
+}
+
+/** 超过字数时退到最后一个标点收句，不留半句；没有合适的标点才用「…」 */
+function shorten(text: string, max: number): string {
+  const chars = Array.from(text);
+  if (chars.length <= max) return text;
+  let end = 0;
+  let depth = 0;
+  for (const [index, char] of chars.slice(0, max + 1).entries()) {
+    if ("「『《（(“".includes(char)) depth += 1;
+    else if ("」』》）)”".includes(char)) depth -= 1;
+    else if (depth === 0 && index >= SENTENCE_MIN && "。！？；，;!?".includes(char)) end = index;
+  }
+  return end === 0 ? chars.slice(0, max).join("") + "…" : chars.slice(0, end).join("") + ("！？!?".includes(chars[end] ?? "。") ? (chars[end] ?? "") : "。");
 }
 
 function byCreatedDesc(left: { createdAt: string; id: string }, right: { createdAt: string; id: string }): number {
@@ -104,10 +120,7 @@ export function latestLine(runs: readonly Run[], now: Date): string {
   const time = clock(new Date(latest.createdAt));
   if (latest.status === "failed") return COPY.watchMissedAt(day, time);
   if (latest.outcome === "no_change") return COPY.watchSeenLine(day, time, COPY.watchQuietLine);
-  const plain = bodyWithoutSourceMarkers(latest.body ?? "");
-  const clipped = takeChars(plain, BODY_LIMIT);
-  const body = Array.from(plain).length > BODY_LIMIT ? clipped + "…" : clipped;
-  return COPY.watchSeenLine(day, time, body);
+  return COPY.watchSeenLine(day, time, shorten(bodyWithoutSourceMarkers(latest.body ?? ""), BODY_LIMIT));
 }
 
 /** 没有判断过的变化要自己点开看：给出那一页的网址 */

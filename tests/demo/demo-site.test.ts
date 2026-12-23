@@ -183,7 +183,7 @@ describe("P-33 演示站", () => {
     await withDemoSite(async ({ client }) => {
       const chat = await postChatLine(client, GOAL_DEMO_LINE);
       expect(chat.body).toContain("拿到 AI 产品经理 offer");
-      expect(chat.body).toContain("2026-12-31");
+      expect(chat.body).toContain("12月31日");
       expect(chat.body).toContain("方向：企业代理和模型平台");
       expect(chat.body).toContain("城市：上海、杭州或远程");
       const confirmed = await confirmPendingCard(client);

@@ -37,8 +37,8 @@ const CSP =
 const SKY = '<div class="sky" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></div>';
 
 const ASSET_HASHES: Record<string, string> = {
-  "src/server/theme.ts": "623d70786ac4b7b1710f7d0c8af8bfcfe86f1a751127b39d6476cc02d1fc3921",
-  "public/lumi.js": "8735bc7877d82f0df974c3cbbb47b11e88b731406081a5d95a5c804560580372",
+  "src/server/theme.ts": "f0ca1aac4d090a102e3e7f3f8bc3a4f10e9394c2967aeb1b59a18064c1a7f582",
+  "public/lumi.js": "f61a0325583b9391015bb3cdee517a846f76bf0bf78e5fa2eee7a6ecd4a62602",
   "tests/helpers/page-script.ts": "9c23dca618506be7c405cb7e967af5065ba2fb535a4cec0003ad04effc081b5f",
   "public/sfx/add.mp3": "9d696e6f4d7e3418fe804e70a68e70f59f8ff6e4a56d384a34b3b6cb22d5deb7",
   "public/sfx/ask.mp3": "b4ce4a95af861bac19c4ff3f5f4b67aa987f35ddecb7c822dfc8656dafd1b91b",
@@ -173,7 +173,7 @@ function decideCard(fields: Partial<Suggestion> = {}): Suggestion {
     materialId: null,
     runId: "r_p30run000001",
     headline: "时间有变动",
-    proposedDate: "2026-12-18",
+    proposedDate: "2026-12-22",
     proposedTime: "12:00",
     status: "shown",
     queuedFor: null,

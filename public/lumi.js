@@ -27,20 +27,23 @@
     return d.getFullYear() + "-" + (d.getMonth() + 1) + "-" + d.getDate();
   };
 
+  let picked = -1000; // 上一次选完字的时刻
+  doc.addEventListener("compositionend", (event) => {
+    picked = event.timeStamp;
+  });
+  // Safari 选完字才发那个 keydown
+  const inIme = (event) => event.isComposing || event.keyCode === 229 || event.timeStamp - picked < 100;
+
   /* ---------- 对话框：有实体键盘时回车发送，Shift+回车换行 ---------- */
   {
     const keys = matchMedia("(hover: hover) and (pointer: fine)");
-    let picked = -1000; // 上一次选完字的时刻
     let going = false; // 整页提交已经出发
-    doc.addEventListener("compositionend", (event) => {
-      picked = event.timeStamp;
-    });
     doc.addEventListener("keydown", (event) => {
       const box = event.target;
       if (event.key !== "Enter" || !(box instanceof Element) || !box.matches('form[action="/chat"] textarea')) return;
       if (!keys.matches || event.shiftKey || event.ctrlKey || event.metaKey || event.altKey) return;
-      // 输入法用回车选字不算发送；Safari 选完字才发这个 keydown
-      if (event.isComposing || event.keyCode === 229 || event.timeStamp - picked < 100) return;
+      // 输入法用回车选字不算发送
+      if (inIme(event)) return;
       event.preventDefault();
       if (event.repeat || going || box.value.trim() === "") return;
       const form = box.closest("form");
@@ -58,7 +61,7 @@
   }
 
   /* ---------- 面板里的对话：旧内容一直留着，新内容到了直接换上 ---------- */
-  function chatInPlace(toBottom) {
+  function chatInPlace(toBottom, tell) {
     const main = doc.querySelector("main");
     if (!main) return;
     main.setAttribute("aria-live", "polite"); // 读屏念新加的那几句
@@ -222,6 +225,8 @@
           res = await fetch(landed);
         }
         if (!show(res, await res.text(), sent)) throw new Error("page");
+        // 点了卡片、移除、撤销：外面的看板也该变了
+        if (url !== "/chat") tell("changed");
       } catch {
         if (landed !== "") {
           stash(sent, false);
@@ -261,7 +266,14 @@
     const toBottom = () => window.scrollTo(0, doc.body.scrollHeight);
     if (doc.readyState === "loading") doc.addEventListener("DOMContentLoaded", toBottom);
     else toBottom();
-    if (location.pathname === "/chat") chatInPlace(toBottom);
+    const tell = (what) => window.top.postMessage({ lumi: what }, "*");
+    doc.addEventListener("keydown", (event) => {
+      if (event.key !== "Escape" || event.defaultPrevented || inIme(event)) return;
+      const menu = doc.querySelector("details.menu[open], details.hint[open]");
+      if (menu) menu.open = false;
+      else if (doc.querySelector('[role="dialog"]') === null) tell("close");
+    });
+    if (location.pathname === "/chat") chatInPlace(toBottom, tell);
     return;
   }
 
@@ -598,6 +610,33 @@
   const pageName = doc.body.dataset.page || "";
   const onBoard = pageName === "board" && location.pathname === "/";
   let field = null;
+
+  /* ---------- 整页的对话：停在最新一条 ---------- */
+  if (isChatPage) {
+    const low = () => innerHeight + scrollY > doc.body.scrollHeight - 80;
+    let moved = false; // 你自己发了话、点了按钮，下一页就到最新一条
+    let left = null;
+    try {
+      left = JSON.parse(sessionStorage.getItem("lumi:chat-at") || "null");
+      sessionStorage.removeItem("lumi:chat-at");
+      history.scrollRestoration = "manual";
+    } catch {
+      /* 存不了就都到最新一条 */
+    }
+    window.scrollTo(0, typeof left === "number" ? left : doc.body.scrollHeight);
+    doc.addEventListener("submit", () => {
+      moved = true;
+    });
+    // Lumi 在想的时候页面隔 2 秒重开一次：你在往上翻旧的，就留在原处
+    addEventListener("pagehide", () => {
+      if (moved || low() || doc.querySelector('meta[http-equiv="refresh"]') === null) return;
+      try {
+        sessionStorage.setItem("lumi:chat-at", String(Math.round(scrollY)));
+      } catch {
+        /* 同上 */
+      }
+    });
+  }
 
   /* ---------- 有正在查的：隔几秒看一次，查完就停（追踪、目标、待办页） ---------- */
   const liveSeconds = (from) => {
@@ -1988,15 +2027,26 @@ void main(){
       else openChat();
     }
   });
-  /* ---------- 真实版：说完话回到看板就是新的 ---------- */
-  if (onBoard && doc.querySelector("body > .lumi-cloud-bar")) {
+  // 小窗里按键、点按钮，外面收不到，由它说一声
+  addEventListener("message", (event) => {
+    if (event.source !== frame.contentWindow || !event.data) return;
+    if (event.data.lumi === "changed") emit("chat-changed");
+    if (event.data.lumi !== "close" || !chatOpen) return;
+    closeChat();
+    frame.blur();
+    window.focus();
+  });
+  /* ---------- 小窗里定下的事，看板当场跟着变；说完话回到看板就是新的。演示站有自己的节奏，不在这里换 ---------- */
+  if (onBoard && doc.querySelector(".lumi-demo-bar") === null) {
     let until = 0;
     let later = 0;
     let live = liveSeconds(doc) > 0; // 有正在查的，查完为止
+    let looks = 0;
     // 第一次查资料要一两分钟：关上对话后的 3 分钟里，每 10 秒看一次有没有结果
     const look = async () => {
       clearTimeout(later);
-      const still = () => !doc.hidden && !chatOpen && !acting && sheet.hidden && pick === null && phase === "app";
+      const my = ++looks; // 又看了一次，上一次取回来的就不用了
+      const still = () => my === looks && !doc.hidden && !acting && sheet.hidden && pick === null && phase === "app";
       if (still()) {
         try {
           const res = await fetch("/");
@@ -2011,9 +2061,10 @@ void main(){
           /* 下次再看 */
         }
       }
-      if (!doc.hidden && (live || performance.now() < until)) later = setTimeout(look, 10000);
+      if (my === looks && !doc.hidden && (live || performance.now() < until)) later = setTimeout(look, 10000);
     };
     if (live) later = setTimeout(look, 10000);
+    doc.addEventListener("lumi:chat-changed", look);
     doc.addEventListener("lumi:chat-closed", () => {
       until = performance.now() + 180000;
       look();
@@ -2022,6 +2073,7 @@ void main(){
       if (!doc.hidden) look();
     });
     doc.addEventListener("click", (event) => {
+      if (doc.querySelector("body > .lumi-cloud-bar") === null) return;
       if (!(event.target instanceof Element) || event.target.closest("a[data-talk]") === null) return;
       event.preventDefault();
       openChat();

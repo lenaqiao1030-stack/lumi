@@ -91,6 +91,7 @@ export { createUndoRegistry, type RestoreItem, type UndoEntry, type UndoRegistry
 export { timerDedupeKey, type TimerKind } from "../schemas/pa.js";
 export {
   buildTimeChangeDraft,
+  isPastProposal,
   idleDayCount,
   nextMonday,
   placeDecision,

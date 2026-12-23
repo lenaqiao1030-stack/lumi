@@ -1,3 +1,4 @@
+import type { QuotaGate } from "../assistant/quota.js";
 import type { RecheckOptions } from "../assistant/recheck/index.js";
 import {
   createJsonlSink,
@@ -246,6 +247,8 @@ export interface CliDeps {
     onStart?: (catchUp: () => number) => void;
     /** 复查时先比对上次的网页，变了才问模型 */
     recheck?: RecheckOptions;
+    /** 检查、备资料、目标研究开始前先看额度；不够就不开始 */
+    quota?: QuotaGate;
   };
   /** 真实版传入全站共用的早报;不传时自己检索和写作 */
   runBriefing?: () => Promise<{ reportId: string | null; error?: string }>;

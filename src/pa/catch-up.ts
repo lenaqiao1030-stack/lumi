@@ -3,10 +3,12 @@ import {
   jobsFileSchema,
   materialsFileSchema,
   runsFileSchema,
+  stopsFileSchema,
   todosFileSchema,
   watchesFileSchema,
   type Job,
   type Run,
+  type Stop,
 } from "../schemas/index.js";
 import type { Store } from "../store/index.js";
 import type { Rules } from "./rules.js";
@@ -18,11 +20,13 @@ const MAX_BRIEFS = 2;
 const BRIEF_RETRY_MINUTES = 10;
 
 /** 算「今天还欠什么」要读的数据文件 */
-export const CATCH_UP_FILES = ["watches", "todos", "runs", "jobs", "materials"] as const;
+export const CATCH_UP_FILES = ["watches", "todos", "runs", "jobs", "materials", "stops"] as const;
 
 export interface CatchUpData extends TimerData {
   runs: readonly Run[];
   jobs: readonly Job[];
+  /** 额度不够停下的 */
+  stops?: readonly Stop[];
 }
 
 export function readCatchUpData(store: Store, userId: string): CatchUpData {
@@ -33,6 +37,7 @@ export function readCatchUpData(store: Store, userId: string): CatchUpData {
     runs: own(store.read("runs", runsFileSchema, { version: 1, items: [] }).items),
     jobs: own(store.read("jobs", jobsFileSchema, { version: 1, items: [] }).items),
     materials: own(store.read("materials", materialsFileSchema, { version: 1, items: [] }).items),
+    stops: own(store.read("stops", stopsFileSchema, { version: 1, items: [] }).items),
     goals: [],
     settings: defaultSettings(),
   };
@@ -57,9 +62,13 @@ export function owedToday(data: CatchUpData, now: Date, rules: Rules): DuePoint[
   const startedToday = (kind: Job["kind"], targetId: string): Job[] =>
     data.jobs.filter((job) => job.kind === kind && job.targetId === targetId && job.startedAt >= slot);
 
+  /** 今天因为额度停过：等明天到点再看，不反复试 */
+  const stoppedToday = (targetId: string): boolean =>
+    (data.stops ?? []).some((stop) => stop.targetId === targetId && stop.at >= slot);
+
   const points: DuePoint[] = [];
   for (const watch of data.watches) {
-    if (watch.status !== "active") continue;
+    if (watch.status !== "active" || stoppedToday(watch.id)) continue;
     const jobs = startedToday("check", watch.id);
     if (jobs.length >= MAX_CHECKS) continue;
     const last = newest(data.runs.filter((run) => run.watchId === watch.id));
@@ -69,7 +78,7 @@ export function owedToday(data: CatchUpData, now: Date, rules: Rules): DuePoint[
   }
   const created = new Map(data.todos.map((todo) => [todo.id, todo.createdAt]));
   for (const point of briefSource.due(data, slotMs - 1, slotMs, rules)) {
-    if (point.targetId === null || (created.get(point.targetId) ?? "") > slot) continue;
+    if (point.targetId === null || stoppedToday(point.targetId) || (created.get(point.targetId) ?? "") > slot) continue;
     const jobs = startedToday("material", point.targetId);
     if (jobs.length >= MAX_BRIEFS || jobs.some((job) => job.status === "done")) continue;
     if (jobs.some((job) => job.endedAt !== null && !waited(job.endedAt, BRIEF_RETRY_MINUTES))) continue;

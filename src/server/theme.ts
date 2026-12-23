@@ -124,6 +124,7 @@ h1 { font: 600 var(--font-size-title)/1.15 var(--font-display); margin: 0 0 var(
 h1 em { font-style: normal; background: var(--gradient-text); -webkit-background-clip: text; background-clip: text; color: transparent; }
 h2 { font: 600 var(--font-size-section)/1.4 var(--font-sans); margin: 0 0 var(--space-sm); }
 h3 { font-size: var(--font-size); margin: var(--space-md) 0 var(--space-xs); }
+main > form + h2 { margin-top: var(--space-xl); }
 main > section, main > article, .board-cols > div > section, .card {
   border-radius: var(--radius); padding: var(--space-md) 1.35rem; margin: 0 0 var(--space-md);
 }
@@ -163,6 +164,8 @@ label { display: block; font-size: var(--font-size-small); color: var(--color-mu
   width: 1.2rem; height: 1.2rem; border-radius: 50%; display: inline-grid; place-items: center;
   font-size: var(--font-size-tiny); color: var(--color-muted); border: var(--hairline) solid var(--color-line-strong);
 }
+h1 > .hint { margin-left: 0.6rem; vertical-align: middle; font-size: var(--font-size); letter-spacing: normal; line-height: 1.65; }
+h2 > .hint { margin-left: 0.4rem; }
 .hint p {
   position: absolute; z-index: 3; left: 0; top: 1.6rem; width: 16rem; margin: 0;
   padding: var(--space-sm) 0.85rem; font-size: var(--font-size-small); font-weight: 400; color: var(--color-text);

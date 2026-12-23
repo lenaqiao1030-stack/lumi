@@ -22,6 +22,7 @@ import { parseCloudContextCompaction } from "./context-compaction.js";
 import { createPatientFetch } from "./patient-fetch.js";
 import { createSupabaseDb } from "./db.js";
 import { createCloudHandler, type CloudHandler } from "./http.js";
+import { CHECK_MIN_COST_MICROS, createQuotaGate } from "./quota.js";
 import { createSharedReports } from "./reports.js";
 import { createDailyRound, type DailyRound } from "./round.js";
 import { openCloudSession } from "./session.js";
@@ -81,6 +82,8 @@ const envSchema = z.object({
   LUMI_RECHECK_MAX_OUTPUT_TOKENS: z.coerce.number().int().min(200).max(8_192).default(2_000),
   /** 每天 09:00 后替没打开页面的访客看一遍；出问题时填 false，只在打开页面时补 */
   LUMI_DAILY_ROUND_ENABLED: z.enum(["true", "false"]).default("true"),
+  /** 剩下的钱少于这么多，就不开始检查、备资料和目标研究 */
+  LUMI_CHECK_MIN_COST_MICROS: z.coerce.number().int().nonnegative().default(CHECK_MIN_COST_MICROS),
   LUMI_SEARCH_MAX_COST_MICROS: z.coerce.number().int().positive().optional(),
 }).superRefine((value, ctx) => {
   if (value.LUMI_SIMPLE_TASK_ROUTING_ENABLED === "true" && value.LUMI_CANDIDATE_ENABLED !== "true") {
@@ -346,6 +349,7 @@ function buildCloud(): CloudHandler | null {
         researchContextCompaction: contextCompaction.policy,
         onResearchContextStats: contextAudit,
         ...(env.LUMI_RECHECK_ENABLED === "false" ? {} : { recheck }),
+        quota: createQuotaGate({ status: () => budget.status(visitorId, "interactive"), minCostMicros: env.LUMI_CHECK_MIN_COST_MICROS }),
         reports,
         newsOff: env.LUMI_BRIEFING_UTC_HOUR === undefined,
         fetchImpl: fetch,

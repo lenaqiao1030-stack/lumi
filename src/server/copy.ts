@@ -13,6 +13,14 @@ export function dateWeekLabel(date: Date): string {
   return dateLabel(date) + " 周" + week;
 }
 
+/** 日期；不是今年的把年份也写上 */
+export function dayLabel(iso: string, now: Date): string {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso);
+  if (match === null) return iso;
+  const year = Number(match[1]);
+  return (year === now.getFullYear() ? "" : String(year) + "年") + String(Number(match[2])) + "月" + String(Number(match[3])) + "日";
+}
+
 export function clock(time: Date): string {
   return pad(time.getHours()) + ":" + pad(time.getMinutes());
 }
@@ -98,6 +106,7 @@ export const COPY = {
   principle3: "只读公开网页，每条信息都标来源",
   principle4: "不会替你发消息、下单或做决定；看不到你的邮件和日历",
   principle5: "只在你的电脑上运行",
+  principle5Hosted: "内容存在云端，别的访客看不到，开发者维护时可能看到；你可以随时全部删除",
   version: "版本 0.1",
   demoTitle: "演示工具",
   demoPlusDay: "快进 1 天",
@@ -270,6 +279,10 @@ export const COPY = {
   watchRemove: "移除",
   watchStopped: (query: string) => "已停止「" + query + "」",
   watchNoneYet: "还没查过",
+  watchChecking: "正在查…",
+  quotaTrial: "试用额度用完了，这条先停在这里。",
+  quotaToday: "今天的额度用完了，明天接着查。",
+  quotaAgain: "之前的额度用完了，今天接着查。",
   watchToday: "今天",
   watchYesterday: "昨天",
   watchActive: "正在追踪",

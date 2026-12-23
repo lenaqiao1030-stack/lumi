@@ -6,9 +6,12 @@ import { sortedOpen, timeLabel } from "../../pa/todos.js";
 import {
   activeTodoWatches,
   latestLine,
+  liveLine,
+  NO_LIVE,
   latestPage,
   listWatchRecords,
   runsForWatches,
+  type LiveWork,
 } from "../../pa/watch-view.js";
 import {
   goalsFileSchema,
@@ -464,6 +467,7 @@ export function renderTodoWatchSection(input: {
   userId: string;
   watches: readonly Watch[];
   runs: readonly Run[];
+  live?: LiveWork;
   now: Date;
 }): string {
   const related = input.watches.filter((watch) => watch.userId === input.userId && watch.todoId === input.todoId);
@@ -473,7 +477,8 @@ export function renderTodoWatchSection(input: {
   const rows = active.map((watch) => {
     const auto = watch.source === "auto" ? `<span>${escapeHtml(COPY.watchAuto)}</span>` : "";
     const own = runs.filter((run) => run.watchId === watch.id);
-    const line = lookedHtml(latestLine(own, input.now), latestPage(own));
+    const doing = liveLine(input.live ?? NO_LIVE, watch.id, input.now);
+    const line = doing === null ? lookedHtml(latestLine(own, input.now), latestPage(own)) : escapeHtml(doing);
     return `<li><p>${escapeHtml(watch.query)}${auto}</p><p>${line}</p></li>`;
   });
   const records = listWatchRecords(related, runs);
@@ -578,12 +583,17 @@ export function renderTodoMaterials(input: {
   todoId: string;
   userId: string;
   materials: readonly Material[];
+  /** 还没有资料时：正在备，或者额度用完了 */
+  doing?: string | null;
   now: Date;
 }): string {
   const brief = input.materials.find(
     (item) => item.userId === input.userId && item.todoId === input.todoId && item.type === "brief",
   );
-  if (brief === undefined) return "";
+  if (brief === undefined) {
+    if (input.doing == null) return "";
+    return `<section><h2>${escapeHtml(COPY.materialsTitle)}</h2><p>${escapeHtml(input.doing)}</p></section>`;
+  }
   return renderBriefBlock(brief, input.now);
 }
 
@@ -595,11 +605,16 @@ export function renderTodoDetailPage(input: {
   watches: readonly Watch[];
   runs: readonly Run[];
   materials?: readonly Material[];
+  live?: LiveWork;
   dialog?: string;
   toast?: string;
   top?: string;
 }): string {
   const row = input.row;
+  const live = input.live ?? NO_LIVE;
+  const watched = activeTodoWatches(input.watches, row.id, input.userId).map((watch) => watch.id);
+  // 下面的追踪已经说了额度用完，这里不再说一遍
+  const said = watched.some((id) => liveLine(live, id, input.now) !== null);
   const body = [
     `<p><a href="/">${escapeHtml(COPY.backBoard)}</a></p>`,
     `<header class="todo-head"><h1>${escapeHtml(row.title)}</h1>${menu(row, input.csrf, `/todos/${row.id}`, "detail", input.now)}</header>`,
@@ -608,6 +623,7 @@ export function renderTodoDetailPage(input: {
       todoId: row.id,
       userId: input.userId,
       materials: input.materials ?? [],
+      doing: live.checking.has(row.id) || !said ? liveLine(live, row.id, input.now) : null,
       now: input.now,
     }),
     renderTodoWatchSection({
@@ -615,6 +631,7 @@ export function renderTodoDetailPage(input: {
       userId: input.userId,
       watches: input.watches,
       runs: input.runs,
+      live,
       now: input.now,
     }),
   ].join("");
@@ -623,6 +640,7 @@ export function renderTodoDetailPage(input: {
     nav: "other",
     body,
     bubble: { label: row.title, ctx: "todo:" + row.id },
+    live: [row.id, ...watched].some((id) => live.checking.has(id)),
     dialog: input.dialog,
     toast: input.toast,
     top: input.top,

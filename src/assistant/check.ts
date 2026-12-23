@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { buildContext } from "./harness/context.js";
+import type { EvidenceReusePolicy } from "./harness/evidence.js";
 import { runResearchPipeline, type PipelineDeps } from "./harness/pipeline.js";
 import { dateSchema } from "../schemas/report.js";
 
@@ -32,6 +33,8 @@ export interface CheckJobInput {
   query: string;
   today: string;
   target: { kind: "todo" | "goal"; title: string; date: string | null; time: string | null } | null;
+  /** 可选；主流程须用真实 userId + watchId + 本轮 workflowId 组装，缺一则不复用。 */
+  reuse?: EvidenceReusePolicy;
 }
 
 export type CheckRun =
@@ -88,6 +91,7 @@ export async function runCheck(input: CheckJobInput, deps: PipelineDeps): Promis
         }),
       schema: checkOutputSchema,
       factFields: (value) => (value.body === null ? { facts: [], others: [] } : { facts: [value.body], others: [] }),
+      reuse: input.reuse,
     },
     deps,
   );

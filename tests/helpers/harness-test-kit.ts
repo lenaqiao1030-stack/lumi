@@ -2,6 +2,8 @@ import type { ModelClient } from "../../src/agent/index.js";
 import { DEFAULT_RULES, type Rules } from "../../src/pa/index.js";
 import { FakeSearchProvider } from "./fake-search-provider.js";
 import type { SearchHit } from "../../src/tools/search-provider.js";
+import type { EvidenceStore } from "../../src/assistant/harness/evidence.js";
+import type { ToolContextCompactionPolicy } from "../../src/assistant/harness/tool-context.js";
 
 export const FIXED_NOW = new Date(2026, 11, 11, 12, 0, 0, 0);
 export const FIXED_TODAY = "2026-12-11";
@@ -64,6 +66,8 @@ export interface ResearchDeps {
   signal?: AbortSignal;
   now: () => Date;
   onPage?: (pagesRead: number) => void;
+  evidenceStore?: EvidenceStore;
+  contextCompaction?: ToolContextCompactionPolicy;
 }
 
 export function testRules(overrides: Partial<{
@@ -148,8 +152,13 @@ export function baseResearchDeps(options: {
   signal?: AbortSignal;
   now?: () => Date;
   onPage?: ResearchDeps["onPage"];
+  evidenceStore?: EvidenceStore;
+  searchHandler?: (query: string) => SearchHit[] | Promise<SearchHit[]>;
+  contextCompaction?: ToolContextCompactionPolicy;
 }): ResearchDeps {
-  const search = new FakeSearchProvider(async () => options.hits ?? []);
+  const search = new FakeSearchProvider(async (query) =>
+    options.searchHandler === undefined ? (options.hits ?? []) : options.searchHandler(query),
+  );
   return {
     model: options.model,
     search,
@@ -162,6 +171,8 @@ export function baseResearchDeps(options: {
     signal: options.signal,
     now: options.now ?? (() => FIXED_NOW),
     onPage: options.onPage,
+    evidenceStore: options.evidenceStore,
+    contextCompaction: options.contextCompaction,
   };
 }
 

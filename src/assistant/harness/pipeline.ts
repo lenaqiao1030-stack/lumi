@@ -1,6 +1,12 @@
 import type { ZodType } from "zod";
 import type { Source } from "../../schemas/report.js";
 import type { BuiltContext, ResearchPage } from "./context.js";
+import {
+  loadVerifiedEvidence,
+  saveVerifiedEvidence,
+  type EvidenceReusePolicy,
+  type EvidenceStore,
+} from "./evidence.js";
 import { runWriter, type FailReason } from "./call.js";
 import { verifySources } from "./sources.js";
 import {
@@ -11,6 +17,7 @@ import {
   type Usage,
 } from "./trace.js";
 import { runResearcher, type Research, type ResearchDeps, type ResearchRequest } from "./researcher.js";
+import { emptyToolContextStats, type ToolContextCompactionStats } from "./tool-context.js";
 
 export type Stage = "search" | "write" | "verify";
 
@@ -20,6 +27,8 @@ export interface PipelineInput<T> {
   writerContext: (pages: ResearchPage[]) => BuiltContext;
   schema: ZodType<T>;
   factFields: (value: T) => { facts: string[]; others: string[] };
+  /** 只有调用方能提供完整 user/target/workflow 隔离键时才启用。 */
+  reuse?: EvidenceReusePolicy;
 }
 
 export type PipelineResult<T> =
@@ -32,9 +41,19 @@ export type PipelineResult<T> =
       usage: Usage;
     };
 
+export interface ResearchContextAggregate extends ToolContextCompactionStats {
+  task: string;
+  reused: boolean;
+}
+
 export type PipelineDeps = ResearchDeps & {
+  /** 研究与成稿可用不同任务路由；不传时沿用研究模型。 */
+  writerModel?: ResearchDeps["model"];
   onProgress?: (progress: { stage: Stage; pagesRead: number }) => void;
   secrets?: readonly string[];
+  evidenceStore?: EvidenceStore;
+  /** 只报告本次研究的数字聚合，不含 query、网页正文、用户或来源标识。 */
+  onResearchContextStats?: (stats: ResearchContextAggregate) => void;
 };
 
 function clockMs(now: () => Date): number {
@@ -53,6 +72,22 @@ function notify(
     deps.onProgress?.(progress);
   } catch {
     // 进度回调失败不中断流水线。
+  }
+}
+
+function reportResearchContext(
+  deps: PipelineDeps,
+  task: string,
+  research: Research,
+): void {
+  try {
+    deps.onResearchContextStats?.({
+      task,
+      reused: research.reused,
+      ...research.contextStats,
+    });
+  } catch {
+    // 观测回调失败不中断用户任务。
   }
 }
 
@@ -85,17 +120,39 @@ async function runPipeline<T>(
   deps: PipelineDeps,
   started: number,
 ): Promise<PipelineResult<T>> {
-  const research = await runResearcher(input.request, {
-    ...deps,
-    onPage: (pagesRead) => {
-      try {
-        deps.onPage?.(pagesRead);
-      } catch {
-        // 页回调失败不中断研究。
-      }
-      notify(deps, { stage: "search", pagesRead });
-    },
-  });
+  const reusable =
+    input.reuse === undefined || deps.evidenceStore === undefined
+      ? null
+      : await loadVerifiedEvidence({
+          store: deps.evidenceStore,
+          policy: input.reuse,
+          query: input.request.query,
+          now: deps.now(),
+        });
+  const research: Research =
+    reusable === null
+      ? await runResearcher(input.request, {
+          ...deps,
+          onPage: (pagesRead) => {
+            try {
+              deps.onPage?.(pagesRead);
+            } catch {
+              // 页回调失败不中断研究。
+            }
+            notify(deps, { stage: "search", pagesRead });
+          },
+        })
+      : {
+          ok: true,
+          status: "completed",
+          conclusion: "",
+          pages: reusable,
+          searches: 0,
+          usage: emptyUsage(),
+          reused: true,
+          contextStats: emptyToolContextStats(),
+        };
+  reportResearchContext(deps, input.task, research);
 
   const finish = (
     result: PipelineResult<T>,
@@ -128,7 +185,10 @@ async function runPipeline<T>(
   }
 
   notify(deps, { stage: "write", pagesRead: research.pages.length });
-  const written = await runWriter(input.task, input.writerContext(research.pages), input.schema, deps);
+  const written = await runWriter(input.task, input.writerContext(research.pages), input.schema, {
+    ...deps,
+    model: deps.writerModel ?? deps.model,
+  });
   const usage = addUsage(research.usage, written.usage);
   if (!written.ok) {
     return finish(
@@ -163,6 +223,17 @@ async function runPipeline<T>(
       },
       research.pages.length,
     );
+  }
+
+  if (input.reuse !== undefined && deps.evidenceStore !== undefined) {
+    await saveVerifiedEvidence({
+      store: deps.evidenceStore,
+      policy: input.reuse,
+      query: input.request.query,
+      now: deps.now(),
+      pages: research.pages,
+      verifiedSourceIds: check.sources.map((source) => source.id),
+    });
   }
 
   return finish(

@@ -77,6 +77,7 @@ function taskText(input: ChatJobInput): string {
 }
 
 export async function runChat(input: ChatJobInput, deps: CallDeps): Promise<ChatResult> {
+  const callDeps = input.auditTaskId === undefined ? deps : { ...deps, auditTaskId: input.auditTaskId };
   const context = buildContext({
     role: "assistant",
     rolePrompt: ROLE_PROMPT,
@@ -95,7 +96,7 @@ export async function runChat(input: ChatJobInput, deps: CallDeps): Promise<Chat
     now: deps.now(),
     rules: deps.rules,
   });
-  const result = await runAssistant(context, chatOutputSchema, deps);
+  const result = await runAssistant(context, chatOutputSchema, callDeps);
   const tokens = result.usage.inputTokens + result.usage.outputTokens;
   if (result.ok) return { ok: true, output: result.value, tokens };
   const detail = result.detail.length === 0 ? "" : ` ${result.detail}`;

@@ -442,6 +442,7 @@ export async function writeReport(opts: WriteReportOptions): Promise<{ report: R
         messages,
         tools: [],
         signal: opts.signal,
+        auditTaskId: `daily:${opts.date}`,
       });
     } catch (error) {
       const degradations = opts.signal.aborted ? ["已中止"] : modelFailure(error);

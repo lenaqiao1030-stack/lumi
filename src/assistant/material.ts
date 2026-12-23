@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { buildContext } from "./harness/context.js";
+import type { EvidenceReusePolicy } from "./harness/evidence.js";
 import { runResearchPipeline, type PipelineDeps } from "./harness/pipeline.js";
 
 export const briefOutputSchema = z.strictObject({
@@ -38,6 +39,8 @@ export interface BriefJobInput {
   today: string;
   todo: { title: string; date: string; time: string | null };
   goalContext: { label: string; text: string }[];
+  /** 与产生本资料的追踪共用同一 workflowId 时，可复用刚核验的公开来源。 */
+  reuse?: EvidenceReusePolicy;
 }
 
 export type BriefRun =
@@ -50,6 +53,7 @@ export interface ListJobInput {
   today: string;
   goal: { title: string; deadline: string | null };
   goalContext: { label: string; text: string }[];
+  reuse?: EvidenceReusePolicy;
 }
 
 export type ListRun =
@@ -117,6 +121,7 @@ export async function runBrief(input: BriefJobInput, deps: PipelineDeps): Promis
         facts: value.recent.map((item) => `${item.text}${item.sourceIds.map((id) => `[${id}]`).join("")}`),
         others: [],
       }),
+      reuse: input.reuse,
     },
     deps,
   );
@@ -158,6 +163,7 @@ export async function runList(input: ListJobInput, deps: PipelineDeps): Promise<
         facts: value.items.map((item) => `${item.title} [${item.sourceId}]`),
         others: [],
       }),
+      reuse: input.reuse,
     },
     deps,
   );

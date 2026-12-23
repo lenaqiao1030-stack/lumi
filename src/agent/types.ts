@@ -50,8 +50,19 @@ export type Message =
 export interface ModelResponse {
   text: string;
   toolCalls: ToolCall[];
-  usage: { inputTokens: number; outputTokens: number };
+  usage: ModelUsage;
   reasoning?: string;
+}
+
+export interface ModelUsage {
+  inputTokens: number;
+  outputTokens: number;
+  /** Only present when the provider reported a cache hit. Absence is not a hit. */
+  cachedInputTokens?: number;
+  /** Kimi reports this as a mutually exclusive partition inside inputTokens. */
+  cacheWriteInputTokens?: number;
+  /** Included in outputTokens by the provider; never add it again when costing. */
+  reasoningTokens?: number;
 }
 
 export interface ModelClient {
@@ -60,7 +71,13 @@ export interface ModelClient {
     messages: Message[];
     tools: ToolDefinition[];
     signal: AbortSignal;
+    /** 供应商支持时传给对应输出上限字段；Kimi K3 使用 max_completion_tokens（含推理）。 */
+    maxOutputTokens?: number;
+    /** 去敏审计关联键；同一任务的模型与搜索调用共享，不含用户正文。 */
+    auditTaskId?: string;
   }): Promise<ModelResponse>;
+  /** 真正要发出去的请求体有多少字节；预算用它当输入 token 的上界。不实现时按请求对象估算。 */
+  requestBytes?(req: { system: string; messages: Message[]; tools: ToolDefinition[] }): number;
 }
 
 export type PreToolDecision =

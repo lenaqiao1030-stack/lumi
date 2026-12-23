@@ -56,6 +56,7 @@ export interface ChatBuildData {
 
 export interface ChatJobInput {
   jobId: string;
+  auditTaskId?: string;
   today: string;
   weekday: string;
   text: string;

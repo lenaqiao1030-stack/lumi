@@ -1,6 +1,7 @@
 import type { SearchHit, SearchProvider } from "./search-provider.js";
 import { z } from "zod";
 import { ModelConfigError, joinEndpoint, redactSecret } from "../model/openai-compatible.js";
+import { markCallNotSent } from "../billing/call-boundary.js";
 
 export interface KimiSearchConfig {
   baseUrl: string;
@@ -139,13 +140,22 @@ export function createKimiSearchProvider(config: KimiSearchConfig): SearchProvid
   const secret = validateConfig(config);
   return {
     async search(query, opts) {
-      const url = joinEndpoint(config.baseUrl, "/tools/search");
-      const body = JSON.stringify({
-        text_query: query,
-        limit: opts.maxResults,
-        timeout_seconds: 10,
-        include_content: false,
-      });
+      let url: string;
+      let body: string;
+      try {
+        if (!Number.isSafeInteger(opts.maxResults) || opts.maxResults <= 0) {
+          throw new ModelConfigError("maxResults 必须是正整数");
+        }
+        url = joinEndpoint(config.baseUrl, "/tools/search");
+        body = JSON.stringify({
+          text_query: query,
+          limit: opts.maxResults,
+          timeout_seconds: 10,
+          include_content: false,
+        });
+      } catch (error) {
+        throw markCallNotSent(error);
+      }
       let response: Response;
       try {
         response = await config.fetchImpl(url, {

@@ -527,6 +527,7 @@ async function runLoop(
         messages,
         tools: [],
         signal: state.signal,
+        auditTaskId: state.runId,
       });
       response = await withSignal(state.signal, pending);
     } catch {
@@ -577,6 +578,7 @@ async function runLoop(
           messages,
           tools: opts.tools,
           signal: state.signal,
+          auditTaskId: state.runId,
         });
         response = await withSignal(state.signal, pending);
       } catch (error) {

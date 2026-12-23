@@ -1,0 +1,72 @@
+import { z } from "zod";
+import type { ModelClient } from "../agent/types.js";
+import {
+  createOpenAICompatibleClient,
+  ModelConfigError,
+  type OpenAICompatibleConfig,
+} from "./openai-compatible.js";
+
+const providerConfigSchema = z.strictObject({
+  provider: z.enum(["kimi", "deepseek", "doubao"]),
+  baseUrl: z.string().startsWith("https://"),
+  apiKey: z.string().min(1),
+  model: z.string().min(1),
+  reasoning: z.enum(["off", "low", "high", "max"]).optional(),
+  cache: z
+    .strictObject({
+      ttl: z.enum(["5m", "1h"]).optional(),
+      // Cache affinity must be an opaque identifier, never email, phone, prompt text or credentials.
+      key: z.string().regex(/^[A-Za-z0-9_-]{1,128}$/).optional(),
+    })
+    .optional(),
+});
+
+export interface ProviderClientConfig extends z.input<typeof providerConfigSchema> {
+  fetchImpl: typeof fetch;
+}
+
+function invalid(message: string): never {
+  throw new ModelConfigError(message);
+}
+
+/**
+ * Maps the documented Chat Completions differences for Kimi, DeepSeek and Doubao.
+ * It never reads environment variables and performs no request until complete() is called.
+ */
+export function createProviderClient(input: ProviderClientConfig): ModelClient {
+  const parsed = providerConfigSchema.safeParse({
+    provider: input.provider,
+    baseUrl: input.baseUrl,
+    apiKey: input.apiKey,
+    model: input.model,
+    ...(input.reasoning === undefined ? {} : { reasoning: input.reasoning }),
+    ...(input.cache === undefined ? {} : { cache: input.cache }),
+  });
+  if (!parsed.success) invalid("供应商模型配置不合法");
+  const config = parsed.data;
+  if (config.provider === "kimi" && config.reasoning === "off") {
+    invalid("Kimi K3 不支持关闭思考；请使用 low 或可靠原配置");
+  }
+  if (config.provider !== "kimi" && config.cache?.ttl !== undefined) {
+    invalid("只有 Kimi Chat API 支持此缓存 TTL 配置");
+  }
+  if (config.provider === "deepseek" && config.cache?.key !== undefined) {
+    invalid("DeepSeek Chat API 不使用 prompt_cache_key");
+  }
+
+  const options: OpenAICompatibleConfig = {
+    baseUrl: config.baseUrl,
+    apiKey: config.apiKey,
+    model: config.model,
+    fetchImpl: input.fetchImpl,
+    outputTokenField: config.provider === "kimi" ? "max_completion_tokens" : "max_tokens",
+  };
+  if (config.reasoning === "off") {
+    options.thinkingMode = "disabled";
+  } else if (config.reasoning !== undefined) {
+    options.reasoningEffort = config.reasoning;
+  }
+  if (config.cache?.key !== undefined) options.promptCacheKey = config.cache.key;
+  if (config.cache?.ttl !== undefined) options.promptCacheTtl = config.cache.ttl;
+  return createOpenAICompatibleClient(options);
+}

@@ -14,6 +14,7 @@ import {
   ModelResponseError,
   createOpenAICompatibleClient,
 } from "../../src/model/openai-compatible.js";
+import { isCallNotSent } from "../../src/billing/call-boundary.js";
 
 const SYSTEM = "你是 Lumi 助手";
 
@@ -41,6 +42,7 @@ async function completeOnce(
     messages?: Message[];
     tools?: ToolDefinition[];
     signal?: AbortSignal;
+    maxOutputTokens?: number;
   },
 ) {
   return client.complete({
@@ -48,10 +50,26 @@ async function completeOnce(
     messages: options?.messages ?? [{ role: "user", content: "hi" }],
     tools: options?.tools ?? [],
     signal: options?.signal ?? new AbortController().signal,
+    maxOutputTokens: options?.maxOutputTokens,
   });
 }
 
 describe("createOpenAICompatibleClient", () => {
+  it("P-43 AC-14: 工具 schema 在 fetch 前失败时携带不可伪造的未出网证据", async () => {
+    const { client, calls } = clientFor(() => jsonResponse(200, defaultChatCompletionBody()));
+    let caught: unknown;
+    try {
+      await completeOnce(client, { tools: [toolWithNonZodSchema()] });
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toBeInstanceOf(ModelConfigError);
+    expect(isCallNotSent(caught)).toBe(true);
+    expect(calls).toHaveLength(0);
+    const forged = new Error("forged");
+    forged.name = "ModelConfigError";
+    expect(isCallNotSent(forged)).toBe(false);
+  });
   it("AC-1: 请求方法、URL、请求头与 signal 正确传给 fetchImpl，baseUrl 无结尾斜杠时拼接正确", async () => {
     const signal = new AbortController().signal;
     const { client, calls } = clientFor(() => jsonResponse(200, defaultChatCompletionBody()));
@@ -95,6 +113,20 @@ describe("createOpenAICompatibleClient", () => {
 
     const body = parseJsonBody(calls[0]?.init) as { reasoning_effort?: string };
     expect(body.reasoning_effort).toBe("high");
+  });
+
+  it("P-43 AC-1: 预算层给出的单次输出上限会传给供应商", async () => {
+    const { client, calls } = clientFor(() => jsonResponse(200, defaultChatCompletionBody()));
+    await completeOnce(client, { maxOutputTokens: 2048 });
+    const body = parseJsonBody(calls[0]?.init) as { max_tokens?: number };
+    expect(body.max_tokens).toBe(2048);
+  });
+
+  it("P-43 AC-3: 供应商返回缓存输入 token 时保留为成本证据", async () => {
+    const body = defaultChatCompletionBody() as Record<string, unknown>;
+    body.usage = { prompt_tokens: 12, completion_tokens: 4, prompt_tokens_details: { cached_tokens: 7 } };
+    const { client } = clientFor(() => jsonResponse(200, body));
+    expect((await completeOnce(client)).usage).toEqual({ inputTokens: 12, outputTokens: 4, cachedInputTokens: 7 });
   });
 
   it("AC-2: 多轮消息按 3.2 转换为 OpenAI messages，含 reasoning_content 与 tool_call_id", async () => {

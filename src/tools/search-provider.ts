@@ -9,6 +9,6 @@ export interface SearchHit {
 export interface SearchProvider {
   search(
     query: string,
-    opts: { maxResults: number; signal: AbortSignal },
+    opts: { maxResults: number; signal: AbortSignal; auditTaskId?: string },
   ): Promise<SearchHit[]>;
 }

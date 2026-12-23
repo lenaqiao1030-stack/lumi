@@ -14,7 +14,7 @@ export interface Rules {
   decide: { dailyMax: number; urgentHours: number };
   ready: { autoHideHours: number };
   trim: { idleDays: number };
-  overdue: { askAfterDays: number };
+  overdue: { askAfterDays: number; at: string };
   brief: { daysBefore: number };
   list: { weekday: number; at: string };
   briefing: { maxTodos: number };
@@ -40,7 +40,7 @@ export const DEFAULT_RULES: Rules = {
   decide: { dailyMax: 10, urgentHours: 48 },
   ready: { autoHideHours: 24 },
   trim: { idleDays: 7 },
-  overdue: { askAfterDays: 1 },
+  overdue: { askAfterDays: 1, at: "09:00" },
   brief: { daysBefore: 2 },
   list: { weekday: 1, at: "09:00" },
   briefing: { maxTodos: 20 },
@@ -100,6 +100,7 @@ const LEAVES: readonly Leaf[] = [
   { path: "ready.autoHideHours", valid: isPosInt },
   { path: "trim.idleDays", valid: isPosInt },
   { path: "overdue.askAfterDays", valid: isPosInt },
+  { path: "overdue.at", valid: isClock },
   { path: "brief.daysBefore", valid: isPosInt },
   { path: "list.weekday", valid: isIntIn(0, 6) },
   { path: "list.at", valid: isClock },

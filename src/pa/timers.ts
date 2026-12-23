@@ -173,18 +173,20 @@ export const listSource: TimerSource = {
   },
 };
 
-export const trimSource: TimerSource = {
-  kind: "trim",
-  due(_data, fromMs, toMs, rules) {
-    const points: DuePoint[] = [];
-    for (const date of datesBetween(fromMs, toMs)) {
-      const at = atLocal(date, rules.watch.checkAt);
-      if (at === null || at <= fromMs || at > toMs) continue;
-      points.push({ kind: "trim", targetId: null, scheduledFor: new Date(at).toISOString() });
-    }
-    return points.sort(byTime);
-  },
-};
+function daily(kind: "trim" | "overdue", at: (rules: Rules) => string): TimerSource {
+  return {
+    kind,
+    due(_data, fromMs, toMs, rules) {
+      return datesBetween(fromMs, toMs).flatMap((date) => {
+        const ms = atLocal(date, at(rules));
+        return ms === null || ms <= fromMs || ms > toMs ? [] : [{ kind, targetId: null, scheduledFor: new Date(ms).toISOString() }];
+      });
+    },
+  };
+}
+
+export const trimSource: TimerSource = daily("trim", (rules) => rules.watch.checkAt);
+export const overdueSource: TimerSource = daily("overdue", (rules) => rules.overdue.at);
 
 function briefingTime(data: TimerData): string {
   const time = data.settings?.briefing?.time;

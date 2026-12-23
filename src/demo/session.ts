@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { runServe } from "../cli/serve.js";
 import type { CliDeps } from "../cli/run.js";
 import { localDate } from "../pa/clock.js";
+import { createStoreUndoRegistry } from "../pa/undo-store.js";
 import type { AppRequest, AppResponse } from "../server/handler.js";
 import { createFileStore, type FsLike } from "../store/index.js";
 import { createDemoModel } from "./model.js";
@@ -137,6 +138,7 @@ export async function createDemoSession(now: () => Date = () => new Date(), save
       return { close: async () => {} };
     },
     store,
+    undo: createStoreUndoRegistry(store, () => clockNow().getTime()),
   };
 
   const running = runServe(deps);

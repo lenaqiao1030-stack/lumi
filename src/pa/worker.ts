@@ -142,6 +142,7 @@ import {
   timeLabel,
   undoDone,
 } from "./todos.js";
+import { actOnDecision, askOverdue } from "./decide-act.js";
 import { createUndoRegistry, type RestoreItem, type UndoRegistry } from "./undo.js";
 import { normalizeNextChecks } from "./watch-schedule.js";
 import { stoppedNotice } from "./watch-view.js";
@@ -195,6 +196,7 @@ export interface WorkerRules {
   watch?: Rules["watch"];
   memory?: Rules["memory"];
   trim?: Rules["trim"];
+  overdue?: Rules["overdue"];
 }
 
 type ChatRun =
@@ -830,7 +832,7 @@ export function createWorker(ctx: WorkerContext): Worker {
   }
 
   function dispatchDue(point: DuePoint): void {
-    if (point.kind === "watch" || point.kind === "trim" || point.kind === "brief" || point.kind === "list") {
+    if (point.kind === "watch" || point.kind === "trim" || point.kind === "overdue" || point.kind === "brief" || point.kind === "list") {
       enqueueTimer(point);
       return;
     }
@@ -1364,7 +1366,7 @@ export function createWorker(ctx: WorkerContext): Worker {
       return;
     }
     const items = file.items.map((item) => {
-      if (item.userId !== ctx.userId || item.todoId !== todo.id || item.kind !== "time_change") return item;
+      if (item.userId !== ctx.userId || item.todoId !== todo.id || (item.kind !== "time_change" && item.kind !== "overdue")) return item;
       if (item.status !== "queued" && item.status !== "shown") return item;
       return { ...item, status: "expired" as const };
     });
@@ -1445,6 +1447,10 @@ export function createWorker(ctx: WorkerContext): Worker {
 
   function handleSuggestion(event: Event): boolean {
     if (event.type !== "suggestion_act") return false;
+    if (actOnDecision(event, { ...ctx, now: ctx.clock.now(), remember })) {
+      succeed(event.id);
+      return true;
+    }
     const action = event.payload.action;
     const file = readSuggestions();
     const current = file.items.find((item) => item.id === event.payload.suggestionId && item.userId === ctx.userId);
@@ -1667,6 +1673,7 @@ export function createWorker(ctx: WorkerContext): Worker {
       if (event.payload.kind === "remind" || event.payload.kind === "repeat") applyDue(event.payload);
       if (event.payload.kind === "watch") handleWatchDue(event.payload);
       if (event.payload.kind === "trim") handleTrimDue();
+      if (event.payload.kind === "overdue") askOverdue({ ...ctx, now: ctx.clock.now() }, chatRules());
       if (event.payload.kind === "brief") handleBriefDue(event.payload);
       if (event.payload.kind === "list") handleListDue(event.payload);
       succeed(event.id);
@@ -1793,6 +1800,7 @@ export function createWorker(ctx: WorkerContext): Worker {
       watch: rules.watch ?? DEFAULT_RULES.watch,
       memory: { ...DEFAULT_RULES.memory, ...(rules.memory ?? {}) },
       trim: { ...DEFAULT_RULES.trim, ...(rules.trim ?? {}) },
+      overdue: { ...DEFAULT_RULES.overdue, ...(rules.overdue ?? {}) },
     };
   }
 

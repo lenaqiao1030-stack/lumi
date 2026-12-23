@@ -385,7 +385,7 @@ export async function runServe(deps: CliDeps): Promise<number> {
     return { reportId };
   };
 
-  const undo = createUndoRegistry();
+  const undo = deps.undo ?? createUndoRegistry();
   const readReport = (reportId: string): Report | null => {
     if (!REPORT_ID.test(reportId)) return null;
     const text = readText(deps, `reports/${reportId}.json`);

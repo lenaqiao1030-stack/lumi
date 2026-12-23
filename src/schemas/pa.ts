@@ -552,7 +552,10 @@ export const eventSchema = z.discriminatedUnion("type", [
     "suggestion_act",
     z.strictObject({
       suggestionId: suggestionIdSchema,
-      action: z.enum(["keep", "done", "delete", "achieve", "end", "view", "retain"]),
+      action: z.enum(["keep", "done", "delete", "achieve", "end", "view", "retain", "change", "replay"]),
+      undoId: undoIdSchema.nullable().optional(),
+      /** 过期的改到哪天;时间变更以卡上的新时间为准 */
+      date: dateSchema.nullable().optional(),
     }),
   ),
   eventOf("watch_stop", watchUndoPayload),
@@ -639,6 +642,21 @@ export const messagesFileSchema = collectionOf(messageSchema);
 export const jobsFileSchema = collectionOf(jobSchema);
 export const briefingsFileSchema = collectionOf(briefingSchema);
 export const eventsFileSchema = collectionOf(eventSchema);
+/** 撤销快照:改动前的样子,过了有效期就清掉 */
+export const undoFileSchema = collectionOf(
+  z.strictObject({
+    id: undoIdSchema,
+    text: textOf(1, 200),
+    expiresAt: z.number(),
+    restore: z.array(
+      z.strictObject({
+        store: z.enum(["todos", "watches", "materials", "suggestions", "goals", "memory", "memory_md"]),
+        id: textOf(1, 80),
+        before: z.unknown(),
+      }),
+    ),
+  }),
+);
 
 export type CardRef = z.infer<typeof cardRefSchema>;
 export type Goal = z.infer<typeof goalSchema>;
@@ -668,3 +686,4 @@ export type MessagesFile = z.infer<typeof messagesFileSchema>;
 export type JobsFile = z.infer<typeof jobsFileSchema>;
 export type BriefingsFile = z.infer<typeof briefingsFileSchema>;
 export type EventsFile = z.infer<typeof eventsFileSchema>;
+export type UndoFile = z.infer<typeof undoFileSchema>;

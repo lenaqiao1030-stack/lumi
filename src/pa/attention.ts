@@ -221,6 +221,7 @@ export function visibleSuggestions(
   const open = new Set(
     todos.filter((todo) => todo.userId === userId && todo.status === "open").map((todo) => todo.id),
   );
+  const past = new Set(todos.filter((todo) => todo.date !== null && todo.date < today).map((todo) => todo.id));
   const activeGoals = new Set(
     (goals ?? []).filter((goal) => goal.userId === userId && goal.status === "active").map((goal) => goal.id),
   );
@@ -233,6 +234,7 @@ export function visibleSuggestions(
       }
       if (item.todoId === null || !open.has(item.todoId)) return false;
       if (item.kind === "ready") return readyVisible(item, today, now);
+      if (item.kind === "overdue" && !past.has(item.todoId)) return false;
       return onBoard(item, today);
     })
     .sort((left, right) => {

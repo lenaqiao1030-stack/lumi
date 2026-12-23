@@ -319,7 +319,7 @@ export function renderTodoBlock(data: TodoPageData, csrf: string, cards?: Readon
           return `<li>${button}<span>${escapeHtml(item.title)}</span></li>`;
         })
         .join("")}</ul></details>`;
-  return `<section><h2>${escapeHtml(COPY.todoTitle)}</h2>${open}<p><a href="/chat">${escapeHtml(COPY.todoAdd)}</a></p>${done}</section>`;
+  return `<section class="todos"><h2>${escapeHtml(COPY.todoTitle)}</h2>${open}<p><a href="/chat">${escapeHtml(COPY.todoAdd)}</a></p>${done}</section>`;
 }
 
 function goalRadios(goals: readonly { id: string; title: string }[], current: string): string {

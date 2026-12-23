@@ -3,6 +3,7 @@ import { localDate } from "../pa/clock.js";
 import { EMPTY_MEMORY_MD } from "../pa/memory-md.js";
 import { readNewsCard } from "../pa/chat.js";
 import { enqueue, latestListMaterial, newId, type EnqueueInput } from "../pa/index.js";
+import { relateNews, type NewsRelation } from "../pa/news-related.js";
 import type { Rules } from "../pa/rules.js";
 import {
   briefingsFileSchema,
@@ -85,6 +86,8 @@ export interface HandlerContext {
   guideStart?: boolean;
   /** 真实版传入:今天的早报是不是正在写 */
   newsWriting?: () => boolean;
+  /** 真实版传 true:早报里和你的目标、待办、追踪有关的排最前并标出来 */
+  newsForYou?: boolean;
   rules: Rules;
   worker: { kick(): void; waitFor(eventId: string, timeoutMs: number): Promise<void> };
   readReport: (reportId: string) => Report | null;
@@ -349,10 +352,21 @@ export function createHandler(ctx: HandlerContext): (req: AppRequest) => Promise
 
   const FORM_NONCE = /^[a-z0-9]{12}$/;
 
+  /** 打开页面时现算，只用这位访客自己的数据，不写回早报 */
+  function relatedNews(report: Report): Map<string, NewsRelation> {
+    if (ctx.newsForYou !== true) return new Map();
+    return relateNews(report.cards, {
+      goals: ctx.store.read("goals", goalsFileSchema, { version: 1, items: [] }).items,
+      todos: ctx.store.read("todos", todosFileSchema, { version: 1, items: [] }).items,
+      watches: ctx.store.read("watches", watchesFileSchema, { version: 1, items: [] }).items,
+      userId: ctx.userId,
+    });
+  }
+
   function newsDrawer(report: Report, closeHref: string, query: URLSearchParams): string {
     const cardId = query.get("news");
     if (cardId === null || cardId.length === 0) return "";
-    return renderNewsDrawer(report, cardId, closeHref) ?? "";
+    return renderNewsDrawer(report, cardId, closeHref, relatedNews(report)) ?? "";
   }
 
   function newsBubble(reportId: string, report: Report, query: URLSearchParams): true | { label: string; ctx: string } {
@@ -370,7 +384,7 @@ export function createHandler(ctx: HandlerContext): (req: AppRequest) => Promise
       if (report === null || item.reportId === null) continue;
       const older = COPY.newsWritingOlder(dateLabel(new Date(item.date + "T00:00:00")));
       return {
-        body: newsParagraph(COPY.newsWriting + older) + renderNewsList(report, "/"),
+        body: newsParagraph(COPY.newsWriting + older) + renderNewsList(report, "/", relatedNews(report)),
         drawer: newsDrawer(report, without("/", query, "news"), query),
         bubble: newsBubble(item.reportId, report, query),
       };
@@ -387,7 +401,7 @@ export function createHandler(ctx: HandlerContext): (req: AppRequest) => Promise
       return { body: newsParagraph(COPY.newsFailed), drawer: "", bubble: true };
     }
     return {
-      body: renderNewsList(report, "/"),
+      body: renderNewsList(report, "/", relatedNews(report)),
       drawer: newsDrawer(report, without("/", query, "news"), query),
       bubble: newsBubble(latest.reportId, report, query),
     };
@@ -964,7 +978,7 @@ export function createHandler(ctx: HandlerContext): (req: AppRequest) => Promise
       if (found === undefined) return notFound();
       const path = "/news/" + found.id;
       const report = loadReport(found.reportId);
-      const newsBody = report === null ? newsParagraph(COPY.newsFailed) : renderNewsList(report, path);
+      const newsBody = report === null ? newsParagraph(COPY.newsFailed) : renderNewsList(report, path, relatedNews(report));
       const drawer = report === null ? "" : newsDrawer(report, without(path, target.query, "news"), target.query);
       const bubble = report === null || found.reportId === null ? true : newsBubble(found.reportId, report, target.query);
       return html(200, renderNewsDetailPage({ ...frame, date: found.date, newsBody, drawer, bubble }));

@@ -359,12 +359,19 @@ function cite(pages: Page[], url: string): string | null {
 export interface DemoModelOptions {
   /** 演示时钟的今天 */
   today: () => string;
+  /** 换了服务实例时,接着用之前记得的 */
+  memory?: DemoModelMemory;
 }
 
-export function createDemoModel(options: DemoModelOptions): ModelClient & { inflight(): number } {
+export interface DemoModelMemory {
+  checks: [string, number][];
+  moved: string[];
+}
+
+export function createDemoModel(options: DemoModelOptions): ModelClient & { inflight(): number; memory(): DemoModelMemory } {
   let busy = 0;
-  const checks = new Map<string, number>();
-  const moved = new Set<string>();
+  const checks = new Map<string, number>(options.memory?.checks);
+  const moved = new Set<string>(options.memory?.moved);
 
   function researcher(system: string, messages: Message[]): ModelResponse {
     const daily = system.includes("日报研究员");
@@ -552,6 +559,7 @@ export function createDemoModel(options: DemoModelOptions): ModelClient & { infl
 
   return {
     inflight: () => busy,
+    memory: () => ({ checks: [...checks], moved: [...moved] }),
     async complete(request) {
       busy += 1;
       try {

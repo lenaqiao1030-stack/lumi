@@ -17,9 +17,9 @@ import {
 
 const FILE_SHA256: Record<string, string> = {
   "src/demo/web.ts": "2d79a48d4ec26f44505980e98ca8be2abfffdd83e6b68fbab39593d04641917c",
-  "src/demo/model.ts": "18dc0b278f1ebfa779973990643b59b9cf01ca29b017a77266987b7a49777cbe",
-  "src/demo/session.ts": "d4b35dca402d5bb7edc722a26f3cad12ae384b027ba716534e5ec0870982f25e",
-  "src/demo/http.ts": "3fba266558a51be9366c508823b712e0a42b31e6049f05773b73b79513e4ebbe",
+  "src/demo/model.ts": "ba47d602c66ef99cf56479b3d82c513897697ea3f9121417cdccaa0926ef541e",
+  "src/demo/session.ts": "fef558449a2280ceae63c37e40196fbd55eec008bbcd16bcbe2805ed259c7a32",
+  "src/demo/http.ts": "238af73a802a3563a329e0ab372d3aacc291e1b1ee6df1270707a9ab1d84962e",
   "src/demo/bar.ts": "1b268e3825990e88399d5bf4f4cf0c4cee0ff44ec4e07a017e4c249d27b8527d",
   "src/demo/local.ts": "28bf6fe6195c28591a31b1479440eb3d327605db394e81b39793d108ec0a0a3c",
   "api/index.js": "f0646ea1f4ac077433d931e39bdb91e638e5a9e2cff053e1f014751243dfddf3",

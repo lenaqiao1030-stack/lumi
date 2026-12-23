@@ -34,40 +34,44 @@
   };
   const SEND = 'form[action="/chat"] button';
   const CONFIRM = 'form[action^="/cards/"][action$="/confirm"] button';
+  const LIST = ".goals .board-card";
   const DATE = ".lumi-ask a, .suggestion a[href*='dialog=date']";
   const STEPS = [
     ["说出目标", "你只说想做成什么。Lumi 整理成一张卡，你确认了才生效。", [
       { go: "/chat" },
-      { type: "在找工作，想这个月拿到 AI 产品经理的 offer。偏 Agent 和开发者平台，国内或海外都可以" },
+      { type: "想在下个月底前给我的 AI 助手加上记忆功能，用户最担心它记错了改不掉" },
       { click: SEND }, { click: CONFIRM, last: true }, { look: "article:last-of-type", ms: 2200 },
     ]],
-    ["记下面试，它马上去查", "加入待办后，Lumi 自己去翻官网，每一步都看得见。", [
-      { go: "/chat" }, { type: `${day(7)}上午 10 点去 OpenAI 面试` },
+    ["交代一件要盯的事", "说一次就行。它马上先查一遍，每一步都看得见，以后每天自己查。", [
+      { go: "/chat" }, { type: "Anthropic 有关于记忆的新论文就告诉我" },
       { click: SEND }, { click: CONFIRM, last: true }, { look: ".steps, article:last-of-type", ms: 4200 },
     ]],
-    ["做不到的事直说", "发邮件不在它的权限里。它不会假装发了，会给一个能做的替代。", [
-      { go: "/chat" }, { type: "帮我给 HR 发封邮件" }, { click: SEND }, { look: "article:last-of-type", ms: 3200 },
-    ]],
-    ["交代一件要盯的事", "查过了，还没公布，它就如实说。之后有变化才告诉你。", [
-      { go: "/chat" }, { type: "OpenAI 下一届 DevDay 定了日期就告诉我" },
+    ["记一件有截止日期的事", "加入待办后，Lumi 会顺手盯着报名时间。这个大会是模拟的。", [
+      { go: "/chat" }, { type: `${day(9)}前要报名 AI 开发者大会` },
       { click: SEND }, { click: CONFIRM, last: true }, { look: "article:last-of-type", ms: 2600 },
     ]],
-    ["四天后，早报里有一条和你有关", "用的是 12月18日到 20日的真实新闻。直接问「对我有用吗」，有用的写进面试速览。", [
-      { forward: "days" }, { go: "/" }, { click: ".news a[href*='news=']", text: "OpenAI" }, { look: ".drawer", ms: 3600 },
-      { ask: true }, { type: "这条对我的面试有用吗" }, { click: SEND }, { click: CONFIRM, last: true }, { look: "article:last-of-type", ms: 2400 },
+    ["做好了，就安静地放在看板上", "论文清单挂在目标下面，不弹窗。你有空再点开，每一条都能看原文。", [
+      { forward: "list" }, { go: "/" }, { look: LIST, ms: 3200 },
+      { click: `${LIST} button`, text: "查看" }, { look: "main section", ms: 4600 },
     ]],
-    ["只有要你定的事才打扰你", "改期会冒泡泡，速览只安静地挂在待办下面。这里的改期是模拟的，不是 OpenAI 的消息。", [
-      { forward: "change" }, { go: "/" }, { look: ".lumi-bl, .suggestion", ms: 5200 },
+    ["没有新消息，就不提醒", "又过了三天，它每天都查了，没有新论文，所以一声没出。想看时，记录都在这里。", [
+      { forward: "days" }, { go: "/watches" }, { click: "li details > summary", text: "追踪记录", row: "Anthropic", stay: true },
+      { look: "li details[open] ul", ms: 5200 },
     ]],
-    ["改日期要你点头，资料已经备好", "Lumi 只预填新时间，改不改由你定。速览里每一条都带来源。", [
+    ["早报里有用的，直接变成要做的事", "用的是 12月18日到 20日的真实新闻。问它能不能用到你的产品，能用就记一件待办。", [
+      { go: "/" }, { click: ".news a[href*='news=']", text: "OpenAI" }, { look: ".drawer", ms: 3600 },
+      { ask: true }, { type: "这条能用到我的产品里吗？能的话记一件待办" }, { click: SEND }, { click: CONFIRM, last: true }, { look: "article:last-of-type", ms: 2600 },
+    ]],
+    ["会影响你的安排，才马上提醒", "报名截止提前了两天，所以冒出泡泡。改不改由你点头。这条改期是模拟的，不是真实活动。", [
+      { forward: "change" }, { go: "/" }, { look: ".lumi-bl, .suggestion", ms: 4600 },
       // 手机上泡泡旁没有按钮，要先点开泡泡
       { click: ".lumi-bl", unless: DATE, stay: true }, { click: DATE }, { click: '[role="dialog"] form[action$="/date"] button' },
-      { click: '.todo-row a[href^="/todos/"]', text: "OpenAI" }, { look: "main section", ms: 5200 },
+      { look: ".todo-row", text: "报名", ms: 2600 },
     ]],
-    ["面试结束，接上下一步", "打勾后它只问一句。你说二面时间，它记进目标，也排好下一件待办。", [
+    ["做完了，接上下一步", "打勾后它只问一句。你说结果，它记进目标，也排好下一件待办。", [
       { forward: "reminder" }, { go: "/" }, { look: ".reminder", ms: 2600 },
-      { click: '.todo-row form[action$="/done"] button', row: "OpenAI" },
-      { type: `一面过了，二面${day(14)}上午 10 点` }, { click: SEND }, { click: CONFIRM, last: true },
+      { click: '.todo-row form[action$="/done"] button', row: "报名" },
+      { type: `报名成功，大会${day(30)}上午 9 点开始` }, { click: SEND }, { click: CONFIRM, last: true },
       { look: "article:last-of-type", ms: 2600 }, { go: "/" }, { look: ".goals", ms: 2600 },
     ]],
   ];
@@ -145,7 +149,7 @@ main>form:has(textarea){bottom:calc(var(--lg-h,170px) + 22px)!important}
     if (st.mode === "") {
       box.append(
         el("h3", "Lumi 演示版"),
-        el("p", "8 步看完 Lumi 怎么陪你准备一场面试。新闻和岗位是真的，回答是预设的，面试和改期是模拟的。"),
+        el("p", "8 步看完 Lumi 怎么陪你做成一件事：什么时候提醒，什么时候安静。新闻和论文是真的，回答是预设的，大会是模拟的。"),
       );
       row.append(button("自动播放", () => begin("auto"), true), button("我来点，帮我填好字", () => begin("manual")), small);
       box.append(row);
@@ -267,7 +271,7 @@ main>form:has(textarea){bottom:calc(var(--lg-h,170px) + 22px)!important}
   async function forward(kind, my) {
     const veil = el("div", "", "lg-f");
     const date = el("b", "");
-    veil.append(el("span", kind === "days" ? "四天过去，Lumi 每天照常去查" : "时间快进，Lumi 照常在盯"), date);
+    veil.append(el("span", kind === "days" ? "三天过去，Lumi 每天照常去查" : "时间快进，Lumi 照常在盯"), date);
     doc.body.append(veil);
     try {
       for (let n = 0; n < 80 && my === run; n++) {
@@ -275,9 +279,10 @@ main>form:has(textarea){bottom:calc(var(--lg-h,170px) + 22px)!important}
         date.textContent = /\d{1,2}月\d{1,2}日/.exec(demo.querySelector("main")?.textContent || "")?.[0] || "";
         const board = await page("/");
         if (!board.querySelector(".todo-row")) return false;
+        if (kind === "list" && board.querySelector(LIST)) return true;
         if (kind === "change" && board.querySelector("[data-moved]")) return true;
         if (kind === "reminder" && board.querySelector(".reminder")) return true;
-        if (kind === "days" && n >= 4) {
+        if (kind === "days" && n >= 3) {
           const news = Array.from(board.querySelectorAll(".news a[href*='news=']"));
           if (news.some((a) => (a.textContent || "").includes("OpenAI"))) return true;
           const make = demo.querySelector('form[action="/briefings/generate"]');
@@ -341,6 +346,11 @@ main>form:has(textarea){bottom:calc(var(--lg-h,170px) + 22px)!important}
         if (my !== run) return;
         if (!ok) return stuck(my);
         next(my);
+        // 快进后已经在要去的页面上：刷新一次，才看得到新内容
+        if (ACTIONS[st.i]?.go === location.pathname + location.search) {
+          location.reload();
+          return;
+        }
         continue;
       }
       if (a.ask) {

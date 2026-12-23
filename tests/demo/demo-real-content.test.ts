@@ -16,23 +16,23 @@ function read(path: string): string {
 }
 
 describe("P-38 演示换成真实内容", () => {
-  it("AC-1: 演示里没有虚构公司，网页都是真实网址，只有改期通知是模拟的", () => {
+  it("AC-1: 演示里没有虚构公司，网页都是真实网址，只有大会报名页是模拟的", () => {
     for (const path of ["src/demo/web.ts", "src/demo/model.ts", "src/demo/bar.ts", "public/demo-guide.js"]) {
       expect(read(path), path).not.toMatch(FAKE);
     }
     const fake = PAGES.filter((page) => new URL(page.url).hostname.endsWith(".example"));
-    expect(fake.map((page) => page.url)).toEqual([URLS.moved]);
+    expect(fake.map((page) => page.url)).toEqual([URLS.signup]);
     for (const page of PAGES) expect(new URL(page.url).protocol).toBe("https:");
   });
 
-  it("AC-2: 模拟的改期在来源、步骤和说明条里都写明", () => {
-    const moved = PAGES.find((page) => page.url === URLS.moved);
-    expect(moved?.title).toContain("模拟");
-    expect(moved?.title).toContain("不是 OpenAI 的消息");
-    expect(read("src/demo/model.ts")).toContain("演示设定（模拟）：一面改到当天 14:00");
-    expect(demoSteps("2026-12-22")[5]).toContain("改期是模拟的");
-    expect(renderDemoBar({ start: "2026-12-22", restarted: false })).toContain("改期是模拟的");
-    expect(read("public/demo-guide.js")).toContain("这里的改期是模拟的，不是 OpenAI 的消息");
+  it("AC-2: 模拟的大会在来源、步骤和说明条里都写明", () => {
+    const signup = PAGES.find((page) => page.url === URLS.signup);
+    expect(signup?.title).toContain("模拟");
+    expect(signup?.title).toContain("不是真实活动");
+    expect(read("src/demo/model.ts")).toContain("演示设定（模拟）：报名截止提前两天");
+    expect(demoSteps("2026-12-22")[6]).toContain("模拟");
+    expect(renderDemoBar({ start: "2026-12-22", restarted: false })).toContain("大会是模拟的");
+    expect(read("public/demo-guide.js")).toContain("这条改期是模拟的，不是真实活动");
   });
 
   it("AC-3: 演示的网页读取只认名单里的网站", async () => {

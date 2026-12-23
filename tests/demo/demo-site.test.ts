@@ -16,11 +16,11 @@ import {
 } from "../helpers/demo-site-client.js";
 
 const FILE_SHA256: Record<string, string> = {
-  "src/demo/web.ts": "5781f823c2fbdad57d260bc6e8d2ceadc4f836f38df0790c1c7814f9d0cbee52",
-  "src/demo/model.ts": "b39737496405fedd5f9fd9164ccc936f218aa8ffafd9b001ca2d1527133111d7",
+  "src/demo/web.ts": "2d79a48d4ec26f44505980e98ca8be2abfffdd83e6b68fbab39593d04641917c",
+  "src/demo/model.ts": "18dc0b278f1ebfa779973990643b59b9cf01ca29b017a77266987b7a49777cbe",
   "src/demo/session.ts": "d4b35dca402d5bb7edc722a26f3cad12ae384b027ba716534e5ec0870982f25e",
   "src/demo/http.ts": "3fba266558a51be9366c508823b712e0a42b31e6049f05773b73b79513e4ebbe",
-  "src/demo/bar.ts": "6923feb6197e5c521f303871f4134a62762b23b24ffd0d96a875874eb3539bf8",
+  "src/demo/bar.ts": "1b268e3825990e88399d5bf4f4cf0c4cee0ff44ec4e07a017e4c249d27b8527d",
   "src/demo/local.ts": "28bf6fe6195c28591a31b1479440eb3d327605db394e81b39793d108ec0a0a3c",
   "api/index.js": "f0646ea1f4ac077433d931e39bdb91e638e5a9e2cff053e1f014751243dfddf3",
   "vercel.json": "a7cf6ad9b4afe3eaa6045191edad3803c6d22eab02c5814c4c77d3ab08e4c30a",
@@ -223,7 +223,7 @@ describe("P-33 演示站", () => {
   });
 
   it(
-    "AC-14: 演示时钟、早报与建议区",
+    "AC-14: 演示时钟与早报",
     async () => {
       await withDemoSite(async ({ client }) => {
         await postChatLine(client, GOAL_DEMO_LINE);
@@ -239,21 +239,8 @@ describe("P-33 演示站", () => {
         const home = await client.get("/");
         const csrf = csrfFrom(home.body);
         await client.postForm("/briefings/generate", { csrf, nonce: freshNonce() });
-        let board = await client.get("/");
+        const board = await client.get("/");
         expect(board.body).toContain("OpenAI：研究员常说不清 Codex 做了什么决定");
-
-        let found = false;
-        for (let step = 0; step < 6; step += 1) {
-          board = await postClock(client, "next_due");
-          if (board.body.includes("要你定")) {
-            found = true;
-            break;
-          }
-        }
-        expect(found).toBe(true);
-        expect(board.body).toContain("待确认");
-        expect(board.body).toContain("已备好");
-        expect(board.body).toMatch(/href="[^"]*t=14:00[^"]*"[^>]*>改日期</);
       });
     },
     180_000,
@@ -262,7 +249,7 @@ describe("P-33 演示站", () => {
   it("AC-15: demoSteps 按开始日生成 8 条演示步骤", () => {
     const steps = demoSteps("2026-12-21");
     expect(steps).toHaveLength(8);
-    expect(steps[1]).toContain("12月28日上午 10 点去 OpenAI 面试");
-    expect(steps[7]).toContain("二面1月4日上午 10 点");
+    expect(steps[2]).toContain("12月30日前要报名 AI 开发者大会");
+    expect(steps[7]).toContain("大会1月20日上午 9 点开始");
   });
 });

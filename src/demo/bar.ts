@@ -7,19 +7,19 @@ function monthDay(date: string): string {
   return `${String(month ?? 1)}月${String(day ?? 1)}日`;
 }
 
-/** 演示步骤里的日期按这位访客开始演示的那天算：面试在 7 天后，二面再过 7 天 */
+/** 演示步骤里的日期按这位访客开始演示的那天算：报名截止在 9 天后，大会在 30 天后 */
 export function demoSteps(start: string): string[] {
-  const interview = monthDay(addDays(start, 7));
-  const second = monthDay(addDays(start, 14));
+  const signup = monthDay(addDays(start, 9));
+  const event = monthDay(addDays(start, 30));
   return [
-    "点右下角的 Lumi，说「在找工作，想这个月拿到 AI 产品经理的 offer。偏 Agent 和开发者平台，国内或海外都可以」，点「确认」",
-    `说「${interview}上午 10 点去 OpenAI 面试」，点「加入待办」，看 Lumi 马上去查的第一次追踪`,
-    "说「帮我给 HR 发封邮件」，看 Lumi 直说做不到",
-    "说「OpenAI 下一届 DevDay 定了日期就告诉我」，点「开始追踪」",
-    "打开「演示时钟」，点 4 次「快进 1 天」（看板还没有今天的早报时，再点「现在生成早报」）；回看板，点早报里 OpenAI 那条新闻，再点右下角的 Lumi 问「这条对我的面试有用吗」，点「写进速览」",
-    "在演示时钟点「跳到下一个到点」，直到看板上 Lumi 说「有 1 件要你定」，看它冒出的泡泡（改期是模拟的）；速览写好了会安静地挂在面试待办下面",
-    "点泡泡下面的「改日期」→「确定」（手机上先点开泡泡），再点进面试待办，看速览和追踪记录",
-    `继续「跳到下一个到点」到面试当天，给面试打勾，在「怎么样了」里说「一面过了，二面${second}上午 10 点」，点「记下」`,
+    "点右下角的 Lumi，说「想在下个月底前给我的 AI 助手加上记忆功能，用户最担心它记错了改不掉」，点「确认」",
+    "说「Anthropic 有关于记忆的新论文就告诉我」，点「开始追踪」，看 Lumi 马上去查的第一次追踪",
+    `说「${signup}前要报名 AI 开发者大会」，点「加入待办」（大会是模拟的）`,
+    "打开「演示时钟」，点「跳到下一个到点」，直到看板的目标下面出现「已备好 · 清单」，点「查看」看论文清单",
+    "在演示时钟点 3 次「快进 1 天」，再打开「追踪」，展开追踪记录：没有新论文的日子只留记录，不提醒",
+    "回看板（没有今天的早报时，先在演示时钟点「现在生成早报」），点早报里 OpenAI 那条新闻，再点右下角的 Lumi 说「这条能用到我的产品里吗？能的话记一件待办」，点「加入待办」",
+    "在演示时钟点「跳到下一个到点」，直到 Lumi 冒出泡泡：报名截止提前了两天（模拟）。点「改日期」→「确定」（手机上先点开泡泡）",
+    `继续「跳到下一个到点」到截止当天，给报名打勾，在「怎么样了」里说「报名成功，大会${event}上午 9 点开始」，点「记下」`,
   ];
 }
 
@@ -50,7 +50,7 @@ export function renderDemoBar(input: { start: string; restarted: boolean }): str
     `<style>${STYLE}</style>`,
     '<div class="lumi-demo-bar" role="note">',
     "<strong>Lumi 演示版</strong>",
-    "<span>真实新闻和岗位 · 预设回答 · 改期是模拟的</span>",
+    "<span>真实新闻和论文 · 预设回答 · 大会是模拟的</span>",
     note,
     '<a href="/demo">演示时钟</a>',
     '<form method="post" action="/demo-restart"><button type="submit">重新开始</button></form>',

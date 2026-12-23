@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ModelClient, ModelResponse } from "../../src/agent/index.js";
-import { ModelHttpError, createTaskModelRouter } from "../../src/model/index.js";
+import { ModelConfigError, ModelHttpError, createTaskModelRouter, type ModelRoute, type ModelTask } from "../../src/model/index.js";
 
 const response: ModelResponse = {
   text: "ok",
@@ -58,6 +58,27 @@ describe("P-47 任务分流", () => {
     await enabled.forTask("research").complete(request);
     await enabled.forTask("final_writing").complete(request);
     expect(calls).toEqual(["cheap", "cheap", "reliable", "reliable"]);
+  });
+
+  it("AC-5: 别的任务指到备用模型或回退到备用模型，创建时就报配置错误", () => {
+    const create = (route: ModelRoute, task: ModelTask, enabled: boolean) => () => createTaskModelRouter({
+      defaultProvider: "reliable",
+      providers: [
+        { id: "reliable", role: "original", client: recordingClient("reliable", []) },
+        { id: "cheap", role: "candidate", enabled, client: recordingClient("cheap", []) },
+      ],
+      routes: { [task]: route },
+    });
+    for (const task of ["complex_reasoning", "research", "final_writing"] as const) {
+      for (const enabled of [true, false]) {
+        expect(create({ provider: "cheap" }, task, enabled)).toThrow(ModelConfigError);
+        expect(create({ provider: "reliable", fallback: "cheap" }, task, enabled)).toThrow(ModelConfigError);
+      }
+      expect(create({ provider: "reliable" }, task, true)).not.toThrow();
+    }
+    for (const task of ["simple_chat", "structured_parse"] as const) {
+      expect(create({ provider: "cheap", fallback: "reliable" }, task, true)).not.toThrow();
+    }
   });
 
   it("AC-6: 瞬时失败最多回退一次，并把两次尝试都留在审计回调", async () => {

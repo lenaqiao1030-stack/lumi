@@ -87,7 +87,7 @@ export interface UsageAudit {
   actualCostMicros?: number | null;
   providerModel?: string | null;
   pricingPolicy?: string | null;
-  costBasis?: "provider_usage_categories" | "reserved_upper_bound" | "configured_search_max" | null;
+  costBasis?: "provider_usage_categories" | "provider_usage_worst_input" | "reserved_upper_bound" | "configured_search_max" | null;
 }
 
 export interface UsageFailureAudit {

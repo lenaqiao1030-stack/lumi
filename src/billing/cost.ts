@@ -1,4 +1,4 @@
-import type { ModelResponse } from "../agent/types.js";
+import type { ModelResponse, ModelUsage } from "../agent/types.js";
 
 export interface ModelMoneyRate {
   modelId: string;
@@ -38,12 +38,20 @@ function priced(tokens: number, microsPerMillion: number): number {
   return value;
 }
 
+/** 缓存数字互相矛盾：适配层已经标出，或者读写之和超过输入总数 */
+export function hasCacheConflict(usage: ModelUsage): boolean {
+  return usage.cacheConflict === true || (usage.cachedInputTokens ?? 0) + (usage.cacheWriteInputTokens ?? 0) > usage.inputTokens;
+}
+
+function worstInputRate(rate: ModelMoneyRate): number {
+  return Math.max(rate.inputMicrosPerMillion, rate.cachedInputMicrosPerMillion, rate.cacheWriteMicrosPerMillion);
+}
+
 /** 请求 JSON 的 UTF-8 字节数作为输入 token 上界；缓存按最贵输入类别预留。 */
 export function reserveModelMicros(policy: MoneyCostPolicy | undefined, provider: string, modelId: string | undefined, cacheTtl: "5m" | "1h" | undefined, requestBytes: number, maxOutputTokens: number): number | null {
   const rate = policy?.models[provider];
   if (rate === undefined || modelId !== rate.modelId || (cacheTtl ?? null) !== rate.cacheTtl) return null;
-  const worstInput = Math.max(rate.inputMicrosPerMillion, rate.cachedInputMicrosPerMillion, rate.cacheWriteMicrosPerMillion);
-  return priced(requestBytes, worstInput) + priced(maxOutputTokens, rate.outputMicrosPerMillion);
+  return priced(requestBytes, worstInputRate(rate)) + priced(maxOutputTokens, rate.outputMicrosPerMillion);
 }
 
 export function actualModelMicros(policy: MoneyCostPolicy | undefined, provider: string, modelId: string | undefined, cacheTtl: "5m" | "1h" | undefined, response: ModelResponse): number | null {
@@ -52,8 +60,9 @@ export function actualModelMicros(policy: MoneyCostPolicy | undefined, provider:
   const { inputTokens, outputTokens, cachedInputTokens: cached = 0, cacheWriteInputTokens } = response.usage;
   // 报 0 不可信：请求一定有输入，有回答就一定有输出。不可信时按预留上界记
   if (inputTokens <= 0 || (outputTokens <= 0 && (response.text.length > 0 || response.toolCalls.length > 0))) return null;
+  // 缓存数字矛盾：不享受缓存价，全部输入按最贵的单价算
+  if (hasCacheConflict(response.usage)) return priced(inputTokens, worstInputRate(rate)) + priced(outputTokens, rate.outputMicrosPerMillion);
   const written = cacheWriteInputTokens ?? 0;
-  if (cached + written > inputTokens) return null;
   const uncached = inputTokens - cached - written;
   // 没报缓存写入，就不知道有没有写：按两者里贵的算
   const plain = cacheWriteInputTokens === undefined && rate.cacheTtl !== null

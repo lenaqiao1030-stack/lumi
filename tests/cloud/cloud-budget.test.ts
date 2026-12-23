@@ -403,6 +403,28 @@ describe("P-43 原子预算、早报与用量证据", () => {
     });
   });
 
+  it("P-47 AC-14: 缓存数字矛盾时回答照常返回，结算按最贵的输入单价并写进审计", async () => {
+    const real = createMemoryDb([]);
+    const audits: Array<Parameters<CloudDb["settleUsage"]>[1]> = [];
+    const budget = createBudget({
+      db: { ...real, settleUsage: async (id, audit) => {
+        audits.push(audit);
+        await real.settleUsage(id, audit);
+      } },
+      dailyTokens: 10_000,
+      visitorDailyTokens: 5_000,
+      modelMaxOutputTokens: 50,
+      moneyCostPolicy: { id: "test-prices", searchMaxMicros: 1, models: { original: {
+        modelId: "m", cacheTtl: "5m", inputMicrosPerMillion: 1_000_000, outputMicrosPerMillion: 4_000_000, cachedInputMicrosPerMillion: 500_000, cacheWriteMicrosPerMillion: 2_000_000,
+      } } },
+      now: () => NOW,
+    });
+    const answer = { text: "好", toolCalls: [], usage: { inputTokens: 60, outputTokens: 10, cacheConflict: true as const } };
+    const model = budget.wrapModelAttempt(ID, "interactive", "original", { complete: async () => answer }, { modelId: "m", cacheTtl: "5m" });
+    expect(await model.complete(request())).toEqual(answer);
+    expect(audits[0]).toMatchObject({ actualCostMicros: 160, costBasis: "provider_usage_worst_input", providerCachedInputTokens: null, providerCacheWriteInputTokens: null });
+  });
+
   it("AC-4: 两个进程争同一天早报只能一个领取，失败状态可读且不重试", async () => {
     const db = createMemoryDb([]);
     const complete = vi.fn(async () => Promise.reject(new Error("provider down")));

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Message } from "../../src/agent/index.js";
-import { ModelConfigError, createProviderClient } from "../../src/model/index.js";
+import { ModelConfigError, createOpenAICompatibleClient, createProviderClient } from "../../src/model/index.js";
 import { createRecordingFetch, jsonResponse, parseJsonBody } from "./fetch-recording.js";
 import { TEST_API_KEY, defaultChatCompletionBody } from "./openai-fixtures.js";
 
@@ -94,14 +94,14 @@ describe("P-47 供应商适配", () => {
       model: "configured-doubao",
       fetchImpl,
       reasoning: "off",
-      cache: { key: "opaque-session-42" },
+      cache: { key: "lumi-0123456789abcdef0123456789abcdef" },
     });
 
     await client.complete(request);
 
     expect(parseJsonBody(calls[0]?.init)).toMatchObject({
       thinking: { type: "disabled" },
-      prompt_cache_key: "opaque-session-42",
+      prompt_cache_key: "lumi-0123456789abcdef0123456789abcdef",
     });
   });
 
@@ -113,12 +113,41 @@ describe("P-47 供应商适配", () => {
       fetchImpl: async () => new Response(),
     };
     expect(() => createProviderClient({ ...base, provider: "kimi", reasoning: "off" })).toThrow(ModelConfigError);
-    expect(() =>
-      createProviderClient({
-        ...base,
-        provider: "doubao",
-        cache: { key: "someone@example.com" },
-      }),
-    ).toThrow(ModelConfigError);
+  });
+
+  it.each([
+    ["手机号", "13800000000"],
+    ["证件号", "110101199001010000"],
+    ["证件号末位 X", "11010119900101000X"],
+    ["邮箱", "someone@example.com"],
+    ["拼音姓名", "zhangsan"],
+    ["带前缀的手机号", "lumi-13800000000"],
+    ["带前缀的拼音姓名", "lumi-zhang-san"],
+    ["没有前缀的十六进制", "0123456789abcdef0123456789abcdef"],
+  ])("AC-4: 缓存键不收%s，两个入口都在调用前失败", (_name, key) => {
+    const base = { baseUrl: "https://api.example.com/v1", apiKey: TEST_API_KEY, model: "configured-model", fetchImpl: async () => new Response() };
+    expect(() => createProviderClient({ ...base, provider: "doubao", cache: { key } })).toThrow(ModelConfigError);
+    expect(() => createOpenAICompatibleClient({ ...base, promptCacheKey: key })).toThrow(ModelConfigError);
+  });
+
+  it.each([
+    ["几处命中数不一致，0 不遮住真实值", { prompt_tokens: 100, completion_tokens: 20, prompt_tokens_details: { cached_tokens: 0 }, prompt_cache_hit_tokens: 60 }],
+    ["顶层和明细不一致", { prompt_tokens: 100, completion_tokens: 20, cached_tokens: 50, prompt_tokens_details: { cached_tokens: 60 } }],
+    ["缓存加写入超过输入", { prompt_tokens: 100, completion_tokens: 20, prompt_tokens_details: { cached_tokens: 80, cache_write_tokens: 30 } }],
+    ["单是缓存就超过输入", { prompt_tokens: 100, completion_tokens: 20, cached_tokens: 101 }],
+  ])("AC-14: %s时回答照常返回，用量标成矛盾", async (_name, usage) => {
+    const { fetchImpl } = createRecordingFetch(() => jsonResponse(200, usageBody(usage)));
+    const client = createProviderClient({ provider: "kimi", baseUrl: "https://api.example.com/v1", apiKey: TEST_API_KEY, model: "configured-model", fetchImpl });
+    const result = await client.complete(request);
+    expect(result.text.length).toBeGreaterThan(0);
+    expect(result.usage).toEqual({ inputTokens: 100, outputTokens: 20, cacheConflict: true });
+  });
+
+  it("AC-14: 几处命中数一致时照常使用，不标矛盾", async () => {
+    const { fetchImpl } = createRecordingFetch(() => jsonResponse(200, usageBody({
+      prompt_tokens: 100, completion_tokens: 20, cached_tokens: 60, prompt_cache_hit_tokens: 60, prompt_tokens_details: { cached_tokens: 60 },
+    })));
+    const client = createProviderClient({ provider: "deepseek", baseUrl: "https://api.example.com/v1", apiKey: TEST_API_KEY, model: "configured-model", fetchImpl });
+    expect((await client.complete(request)).usage).toEqual({ inputTokens: 100, outputTokens: 20, cachedInputTokens: 60 });
   });
 });

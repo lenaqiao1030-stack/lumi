@@ -9,6 +9,9 @@ export const MODEL_TASKS = [
   "final_writing",
 ] as const;
 
+/** 备用模型只能接这两类；其余任务固定走原模型 */
+const CANDIDATE_TASKS: ReadonlySet<ModelTask> = new Set<ModelTask>(["simple_chat", "structured_parse"]);
+
 export type ModelTask = (typeof MODEL_TASKS)[number];
 
 export interface RoutedProvider {
@@ -72,6 +75,15 @@ export function createTaskModelRouter(config: TaskModelRouterConfig): TaskModelR
     throw new ModelConfigError("默认供应商必须是已启用的原配置");
   }
   const original = fallbackDefault;
+  for (const task of MODEL_TASKS) {
+    if (CANDIDATE_TASKS.has(task)) continue;
+    const route = config.routes?.[task];
+    for (const id of [route?.provider, route?.fallback]) {
+      if (id !== undefined && byId.get(id)?.role === "candidate") {
+        throw new ModelConfigError(`任务 ${task} 不能使用备用模型`);
+      }
+    }
+  }
 
   function selected(task: ModelTask): RoutedProvider {
     const requested = config.routes?.[task]?.provider;

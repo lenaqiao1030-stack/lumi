@@ -13,6 +13,7 @@ import {
   type RoutedProvider,
 } from "../model/index.js";
 import { createKimiSearchProvider } from "../tools/index.js";
+import { modelAttemptLog } from "./attempt-log.js";
 import { createBudget } from "./budget.js";
 import { parseCloudContextCompaction } from "./context-compaction.js";
 import { createSupabaseDb } from "./db.js";
@@ -186,20 +187,11 @@ function buildCloud(): CloudHandler | null {
   const rawSearch = createKimiSearchProvider({ baseUrl: env.LUMI_SEARCH_BASE_URL, apiKey: env.LUMI_SEARCH_API_KEY, fetchImpl: fetch });
   const evidenceStore = new InMemoryEvidenceStore(env.LUMI_EVIDENCE_CACHE_ENTRIES ?? 1_000);
   const attemptAudit = (attempt: ModelAttemptAudit): void => {
-    log(JSON.stringify({
-      event: "model_attempt",
-      task: attempt.task,
-      provider: attempt.provider,
-      model_id: attempt.provider === "candidate" ? (env.LUMI_CANDIDATE_MODEL ?? null) : env.LUMI_LLM_MODEL,
-      cache_ttl: (attempt.provider === "candidate" ? env.LUMI_CANDIDATE_PROVIDER : env.LUMI_LLM_PROVIDER) === "kimi" ? "5m" : null,
-      pricing_policy: moneyCostPolicy?.id ?? null,
-      status: attempt.status,
-      error_kind: attempt.errorKind ?? null,
-      input_tokens: attempt.usage?.inputTokens ?? null,
-      output_tokens: attempt.usage?.outputTokens ?? null,
-      cached_input_tokens: attempt.usage?.cachedInputTokens ?? null,
-      cache_write_input_tokens: attempt.usage?.cacheWriteInputTokens ?? null,
-      reasoning_tokens: attempt.usage?.reasoningTokens ?? null,
+    const candidate = attempt.provider === "candidate";
+    log(modelAttemptLog(attempt, {
+      modelId: candidate ? (env.LUMI_CANDIDATE_MODEL ?? null) : env.LUMI_LLM_MODEL,
+      cacheTtl: (candidate ? env.LUMI_CANDIDATE_PROVIDER : env.LUMI_LLM_PROVIDER) === "kimi" ? "5m" : null,
+      pricingPolicy: moneyCostPolicy?.id ?? null,
     }));
   };
   const contextAudit: NonNullable<Parameters<typeof openCloudSession>[0]["onResearchContextStats"]> = (stats) => {

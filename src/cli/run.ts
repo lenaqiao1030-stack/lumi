@@ -237,6 +237,8 @@ export interface CliDeps {
     onChat: (auditTaskId: string, stage: "started" | "finished") => void;
     /** 今天的早报正在写 */
     newsWriting?: () => boolean;
+    /** 没配早报钟点：看板不放早报这张卡，只留往期入口 */
+    newsOff?: boolean;
     /** 每天 09:00 的追踪和事前备资料由真实版自己安排：交给它一个「把今天欠的补上」，返回补了几件 */
     onStart?: (catchUp: () => number) => void;
     /** 复查时先比对上次的网页，变了才问模型 */

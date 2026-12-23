@@ -81,3 +81,24 @@ describe("P-51 早报里和你有关的", () => {
     })).size).toBe(0);
   });
 });
+
+describe("P-56 几个词的英文名要整个对上", () => {
+  it.each([
+    ["联系 Blue Harbor", "Blue Harbor Robotics 发布首个产品", ["Blue Harbor"]],
+    ["联系 Blue Harbor", "前员工谈 New Blue Harbor Robotics", ["Blue Harbor"]],
+    ["联系 Thinking Machines", "Thinking Machines Lab 发布首个产品", ["Thinking Machines"]],
+    ["读 Mem0 的源码", "Mem0 Cloud 开放注册", ["Mem0"]],
+    ["部署 vLLM", "vLLM Project 发布新版本", ["vLLM"]],
+  ])("AC-7: %s ↔ %s", (mine, title, words) => {
+    expect(relatedTo(mine, title)).toEqual(words);
+  });
+
+  it.each([
+    ["联系 Blue Harbor", "Blue 模式上线"],
+    ["联系 Blue Harbor", "Harbor 展会开幕"],
+    ["联系 Blue Harbor", "Harbor Blue 系列讲座"],
+    ["联系 Blue Harbor Robotics", "Blue Harbor 发布首个产品"],
+  ])("AC-7: 只对上其中一部分不算：%s ↔ %s", (mine, title) => {
+    expect(relatedTo(mine, title)).toEqual([]);
+  });
+});

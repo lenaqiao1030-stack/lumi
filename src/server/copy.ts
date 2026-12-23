@@ -45,10 +45,12 @@ export const COPY = {
   boardTitle: "看板",
   boardGreeting: (hour: number): string => (hour < 5 ? "晚上好" : hour < 11 ? "早上好" : hour < 18 ? "下午好" : "晚上好"),
   boardGreetingTail: "交给我吧。",
-  boardStatus: (ready: number, decide: number, watching: number): string =>
-    (ready > 0 ? `我做好了 ${ready} 件，放在看板上。` : "做好的你都看过了。") +
-    (decide > 0 ? `有 ${decide} 件要你定。` : "没有要你定的事。") +
-    `我在盯 ${watching} 件。`,
+  boardStatus: (ready: number, decide: number, watching: number, everReady = true): string =>
+    ready === 0 && !everReady && decide === 0 && watching === 0
+      ? "都记下了，有变化我来找你。"
+      : (ready > 0 ? `我做好了 ${ready} 件，放在看板上。` : everReady ? "做好的你都看过了。" : "") +
+        (decide > 0 ? `有 ${decide} 件要你定。` : "没有要你定的事。") +
+        (watching > 0 ? `我在盯 ${watching} 件。` : ""),
   boardStart: "还没有开始。告诉我一件你想做成的事就行。",
   boardStartTitle: "从一句话开始",
   boardStartText: "比如「我在给 AI 助手加记忆功能，帮我盯着相关的新论文」，或者「周四报名 AI 开发者大会，帮我看看报名时间有没有变」。说完我先给你看，你点了确认才算数。",

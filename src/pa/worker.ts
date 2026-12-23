@@ -251,7 +251,11 @@ export interface WorkerContext {
   runChat?: (input: ChatJobInput) => Promise<ChatRun>;
   runCheck?: (
     input: CheckJobInput,
-    hooks?: { onProgress?: (progress: { stage: "search" | "write" | "verify"; pagesRead: number }) => void },
+    hooks?: {
+      onProgress?: (progress: { stage: "search" | "write" | "verify"; pagesRead: number }) => void;
+      /** 查到一半用户把这条追踪停掉或移除了 */
+      signal?: AbortSignal;
+    },
   ) => Promise<CheckRun>;
   runBrief?: (input: BriefJobInput) => Promise<BriefRun>;
   runList?: (input: ListJobInput) => Promise<ListRun>;
@@ -1006,8 +1010,18 @@ export function createWorker(ctx: WorkerContext): Worker {
       });
   }
 
+  /** 正在查的那几次；停掉或移除追踪时用它叫停，不再往下花钱 */
+  const checking = new Map<string, { watchId: string; controller: AbortController }>();
+
+  function stopChecking(watchId: string): void {
+    for (const item of checking.values()) if (item.watchId === watchId) item.controller.abort();
+  }
+
   function launchCheck(jobId: string, retryOf: string | null, input: CheckJobInput): void {
+    const controller = new AbortController();
+    checking.set(jobId, { watchId: input.watchId ?? "", controller });
     const hooks = {
+      signal: controller.signal,
       onProgress(progress: { stage: "search" | "write" | "verify"; pagesRead: number }): void {
         try {
           appendEvent({
@@ -1535,11 +1549,20 @@ export function createWorker(ctx: WorkerContext): Worker {
     if (event.type !== "job_done" || event.payload.job !== "check") return;
     const payload = event.payload;
     const job = readJobs().items.find((item) => item.id === payload.jobId && item.userId === ctx.userId);
+    const stopped = checking.get(payload.jobId)?.controller.signal.aborted === true;
+    checking.delete(payload.jobId);
     if (job !== undefined && job.kind === "check" && job.status === "running" && job.targetId !== null) {
       const now = ctx.clock.now();
       const iso = now.toISOString();
       const raw = isRecord(payload.result) ? payload.result : {};
       const tokens = tokenCount(raw.tokens);
+      if (stopped && !payload.ok) {
+        // 用户叫停的，不是没查成：不留失败记录
+        replaceJob(finishJob(job, false, tokens, iso));
+        succeed(event.id);
+        pumpQueue();
+        return;
+      }
       const retryOf = readRetryOf(raw.retryOf);
       const runs = readRuns();
       const run = materializeCheckRun({
@@ -2218,6 +2241,7 @@ export function createWorker(ctx: WorkerContext): Worker {
       data: { query: auto.query, reason: auto.reason },
       resultIds: [created.watch.id],
     }, iso));
+    enqueueConfirmedWatch(watchesFile.items, created.watches.items, now);
   }
 
   function pendingCard(messageId: string): Message | null {
@@ -2418,6 +2442,7 @@ export function createWorker(ctx: WorkerContext): Worker {
       items: file.items.map((item) => (item.id === next.data.id ? next.data : item)),
     });
     remember(event.payload.undoId, text, [{ store: "watches", id: watch.id, before }], now);
+    stopChecking(watch.id);
     succeed(event.id);
     return true;
   }

@@ -90,6 +90,8 @@ export interface SessionOptions {
   /** 传入才先比对再问模型 */
   recheck?: RecheckOptions;
   reports: SharedReports;
+  /** 没配早报钟点 */
+  newsOff?: boolean;
   fetchImpl: typeof fetch;
   resolveHost: (host: string) => Promise<string[]>;
   readAsset: (name: string) => Uint8Array | null;
@@ -284,6 +286,7 @@ export async function openCloudSession(options: SessionOptions): Promise<CloudSe
         void options.db.releaseMessage?.(options.visitorId, key).catch(() => {});
       },
       newsWriting: () => newsWriting,
+      newsOff: options.newsOff,
     },
     listen: async ({ handler }) => {
       resolveHandler(handler);

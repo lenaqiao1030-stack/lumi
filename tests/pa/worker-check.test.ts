@@ -360,7 +360,7 @@ describe("pa worker watch check", () => {
     expect(jobsOf(boot.store).some((job) => job.kind === "check")).toBe(true);
   });
 
-  it("AC-19: 目标卡与追踪卡确认入队;无追踪复述卡与 autoWatch 不入队", async () => {
+  it("AC-19: 目标卡与追踪卡确认入队;无追踪复述卡不入队(autoWatch 从 P-56 起入队)", async () => {
     const goalBoot = bootChatWithRunCheck({
       runChat: async () => ({ ok: true, output: validGoalOutput(), tokens: 1 }),
     });

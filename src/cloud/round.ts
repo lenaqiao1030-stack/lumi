@@ -63,6 +63,8 @@ export function createDailyRound(options: RoundOptions): DailyRound {
   let day = "";
   let passes = 0;
   let nextPassMs = 0;
+  /** 今天最后一行日志写的是不是「做完了」；null 是今天还没写过 */
+  let loggedFinished: boolean | null = null;
   let running = false;
   let stopped = false;
   let sum = { visitors: 0, watches: 0, changed: 0, failed: 0, modelCalls: 0, searches: 0, costMicros: 0 };
@@ -111,8 +113,23 @@ export function createDailyRound(options: RoundOptions): DailyRound {
     else if (after.owed(rules.watch.retryMinutes + 1)) retryAt(rules.watch.retryMinutes + 1);
   }
 
-  async function pass(): Promise<void> {
-    const startedMs = Date.now();
+  function writeLine(startedMs: number, finished: boolean): void {
+    loggedFinished = finished;
+    options.log(JSON.stringify({
+      event: "daily_round",
+      visitors: sum.visitors,
+      watches: sum.watches,
+      changed: sum.changed,
+      model_calls: sum.modelCalls,
+      searches: sum.searches,
+      cost_micros: sum.costMicros,
+      duration_ms: Date.now() - startedMs,
+      failed: sum.failed,
+      finished,
+    }));
+  }
+
+  async function pass(startedMs: number): Promise<void> {
     sum = { visitors: 0, watches: 0, changed: 0, failed: 0, modelCalls: 0, searches: 0, costMicros: 0 };
     nextPassMs = Number.POSITIVE_INFINITY;
     const queue = await options.db.recentVisitors(new Date(nowMs() - SEEN_WITHIN_DAYS * 24 * 60 * MINUTE).toISOString());
@@ -128,19 +145,10 @@ export function createDailyRound(options: RoundOptions): DailyRound {
       }
     };
     await Promise.all(Array.from({ length: options.concurrency ?? DEFAULT_CONCURRENCY }, worker));
-    if (sum.visitors + sum.failed === 0 && passes > 1) return;
-    options.log(JSON.stringify({
-      event: "daily_round",
-      visitors: sum.visitors,
-      watches: sum.watches,
-      changed: sum.changed,
-      model_calls: sum.modelCalls,
-      searches: sum.searches,
-      cost_micros: sum.costMicros,
-      duration_ms: Date.now() - startedMs,
-      failed: sum.failed,
-      finished: !stopped && nextPassMs === Number.POSITIVE_INFINITY,
-    }));
+    const finished = !stopped && nextPassMs === Number.POSITIVE_INFINITY;
+    // 空跑一趟不用再记；但前一行还停在「没做完」，这一趟确认做完了，就补一行收尾
+    if (sum.visitors + sum.failed === 0 && loggedFinished === finished) return;
+    writeLine(startedMs, finished);
   }
 
   return {
@@ -151,18 +159,20 @@ export function createDailyRound(options: RoundOptions): DailyRound {
       if (day !== localDate(now)) {
         day = localDate(now);
         passes = 0;
+        loggedFinished = null;
         nextPassMs = 0;
       }
       if (now.getTime() < nextPassMs || passes >= MAX_PASSES) return;
       running = true;
       passes += 1;
+      const startedMs = Date.now();
       try {
-        await pass();
+        await pass(startedMs);
       } catch {
-        // 名单没读到，这一趟不算
-        passes -= 1;
+        // 名单没读到：也算一趟，数据库一直不通时不会整天重试
         nextPassMs = nowMs() + 5 * MINUTE;
-        options.log(JSON.stringify({ event: "daily_round", visitors: 0, watches: 0, failed: 1, finished: false }));
+        sum.failed += 1;
+        writeLine(startedMs, false);
       } finally {
         running = false;
       }

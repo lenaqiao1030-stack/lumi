@@ -99,6 +99,8 @@ describe("P-47 受邀入口的简单对话分流", () => {
       env: { LUMI_SIMPLE_TASK_ROUTING_ENABLED: "true" },
       onModelTask: (task) => tasks.push(task),
     });
-    expect(tasks).toEqual(["complex_reasoning", "complex_reasoning", "complex_reasoning"]);
+    // 面试那句会自动加一条追踪，P-56 起加上就查：研究和写作穿插在里面，也都不走候选
+    expect(tasks.filter((task) => task === "complex_reasoning")).toHaveLength(3);
+    expect(tasks).not.toContain("simple_chat");
   });
 });

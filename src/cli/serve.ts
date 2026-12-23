@@ -71,6 +71,7 @@ function readInjectedRunBrief(deps: CliDeps): ((input: BriefJobInput) => Promise
 
 type CheckProgressHooks = {
   onProgress?: (progress: { stage: "search" | "write" | "verify"; pagesRead: number }) => void;
+  signal?: AbortSignal;
 };
 
 export function forwardRunCheck(
@@ -357,7 +358,7 @@ export async function runServe(deps: CliDeps): Promise<number> {
                 resolveHost: deps.resolveHost,
                 rules: parsedRules.rules,
                 trace: traceFor(item.jobId),
-                signal: deps.signal,
+                signal: next?.signal === undefined ? deps.signal : AbortSignal.any([deps.signal, next.signal]),
                 now: () => clock.now(),
                 secrets,
                 onProgress: next?.onProgress,
@@ -495,6 +496,7 @@ export async function runServe(deps: CliDeps): Promise<number> {
     guideStart: deps.hosted !== undefined,
     newsForYou: deps.hosted !== undefined,
     newsWriting: deps.hosted?.newsWriting,
+    newsOff: deps.hosted?.newsOff,
     rules: parsedRules.rules,
     worker,
     undoState: {

@@ -85,3 +85,21 @@ describe("P-43 启动日志", () => {
     for (const secret of Object.values(SECRETS)) expect(lines.join("")).not.toContain(secret);
   });
 });
+
+describe("P-56 思考深度默认低档", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
+  });
+
+  it.each([
+    ["kimi", undefined, "low"],
+    ["kimi", "max", "max"],
+    ["deepseek", undefined, null],
+    ["deepseek", "high", "high"],
+  ])("AC-4: %s 填 %s 时用 %s", async (provider, effort, used) => {
+    const lines = await start({ LUMI_LLM_PROVIDER: provider, LUMI_LLM_REASONING_EFFORT: effort });
+    expect(config(lines)).toMatchObject({ model: { provider, reasoning: used } });
+  });
+});

@@ -86,6 +86,8 @@ export interface HandlerContext {
   guideStart?: boolean;
   /** 真实版传入:今天的早报是不是正在写 */
   newsWriting?: () => boolean;
+  /** 真实版没开早报时传 true:看板不放早报这张卡;有往期才留一个入口 */
+  newsOff?: boolean;
   /** 真实版传 true:早报里和你的目标、待办、追踪有关的排最前并标出来 */
   newsForYou?: boolean;
   rules: Rules;
@@ -392,7 +394,10 @@ export function createHandler(ctx: HandlerContext): (req: AppRequest) => Promise
     return { body: newsParagraph(COPY.newsWriting), drawer: "", bubble: true };
   }
 
-  function boardNews(query: URLSearchParams): { body: string; drawer: string; bubble: true | { label: string; ctx: string } } {
+  function boardNews(query: URLSearchParams): { body: string | null; drawer: string; bubble: true | { label: string; ctx: string }; past?: boolean } {
+    if (ctx.newsOff === true) {
+      return { body: null, drawer: "", bubble: true, past: readBriefings().some((item) => loadReport(item.reportId) !== null) };
+    }
     if (ctx.newsWriting?.() === true) return writingNews(query);
     const latest = readBriefings()[0];
     if (latest === undefined) return { body: newsParagraph(COPY.newsEmpty), drawer: "", bubble: true };
@@ -486,13 +491,11 @@ export function createHandler(ctx: HandlerContext): (req: AppRequest) => Promise
       && ctx.store.read("watches", watchesFileSchema, none).items.length === 0;
   }
 
-  function boardGreeting(now: Date): { hour: number; ready: number; decide: number; watching: number } {
+  function boardGreeting(now: Date): { hour: number; ready: number; decide: number; watching: number; everReady: boolean } {
     const todos = ctx.store.read("todos", todosFileSchema, { version: 1, items: [] }).items;
     const goals = ctx.store.read("goals", goalsFileSchema, { version: 1, items: [] }).items;
-    const cards = visibleSuggestions(
-      ctx.store.read("suggestions", suggestionsFileSchema, { version: 1, items: [] }).items,
-      todos, ctx.userId, localDate(now), now, goals,
-    );
+    const suggestions = ctx.store.read("suggestions", suggestionsFileSchema, { version: 1, items: [] }).items;
+    const cards = visibleSuggestions(suggestions, todos, ctx.userId, localDate(now), now, goals);
     const watching = ctx.store.read("watches", watchesFileSchema, { version: 1, items: [] }).items
       .filter((item) => item.userId === ctx.userId && item.status === "active").length;
     return {
@@ -500,6 +503,7 @@ export function createHandler(ctx: HandlerContext): (req: AppRequest) => Promise
       ready: cards.filter((card) => card.kind === "ready").length,
       decide: cards.filter((card) => card.kind !== "ready" && card.kind !== "trim").length,
       watching,
+      everReady: suggestions.some((item) => item.userId === ctx.userId && item.kind === "ready"),
     };
   }
 
@@ -519,6 +523,7 @@ export function createHandler(ctx: HandlerContext): (req: AppRequest) => Promise
     const cards = renderAttachedCards(suggestions);
     return html(status, renderBoardPage({
       newsBody: news.body,
+      newsPast: news.past,
       drawer: news.drawer,
       bubble: news.bubble,
       todos: renderTodoBlock(data, ctx.csrfToken, now, cards),

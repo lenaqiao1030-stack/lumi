@@ -26,7 +26,7 @@ export function invitePage(): string {
   return page("Lumi 邀请", [
     "<h1>你收到了 Lumi 的邀请</h1>",
     "<p>说出你想做成的事。Lumi 替你查资料、盯变化，要你决定时才来找你。</p>",
-    "<p>它会真的去查网页：答一句话大约半分钟，第一次查资料要一两分钟。</p>",
+    "<p>它会真的去查网页：答一句话大约十秒，第一次查资料不到一分钟。</p>",
     '<form method="post"><button class="btn-primary" type="submit">开始使用</button></form>',
     '<p><a href="/">先看演示</a>（约 95 秒）</p>',
     "<h2>会存下什么</h2>",

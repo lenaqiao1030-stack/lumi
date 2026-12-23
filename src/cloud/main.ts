@@ -112,6 +112,8 @@ function buildCloud(): CloudHandler | null {
     return null;
   }
   const env = parsed.data;
+  // Kimi 不说档位就按最高档想，又慢又贵；别家没填就不传
+  const reasoning = env.LUMI_LLM_REASONING_EFFORT ?? (env.LUMI_LLM_PROVIDER === "kimi" ? "low" : undefined);
   const contextCompaction = parseCloudContextCompaction(process.env);
   if (!contextCompaction.ok) {
     log(`真实版没有开启，研究上下文配置不合法：${contextCompaction.invalidKeys.join("、")}`);
@@ -185,7 +187,7 @@ function buildCloud(): CloudHandler | null {
     apiKey: env.LUMI_LLM_API_KEY,
     model: env.LUMI_LLM_MODEL,
     fetchImpl: fetch,
-    ...(env.LUMI_LLM_REASONING_EFFORT === undefined ? {} : { reasoning: env.LUMI_LLM_REASONING_EFFORT }),
+    ...(reasoning === undefined ? {} : { reasoning }),
     ...(env.LUMI_LLM_PROVIDER === "kimi" ? { cache: { ttl: "5m" as const } } : {}),
   });
   const rawCandidate = env.LUMI_CANDIDATE_ENABLED !== "true"
@@ -342,6 +344,7 @@ function buildCloud(): CloudHandler | null {
         onResearchContextStats: contextAudit,
         ...(env.LUMI_RECHECK_ENABLED === "false" ? {} : { recheck }),
         reports,
+        newsOff: env.LUMI_BRIEFING_UTC_HOUR === undefined,
         fetchImpl: fetch,
         resolveHost,
         readAsset: readDemoAsset,
@@ -374,7 +377,7 @@ function buildCloud(): CloudHandler | null {
       provider: env.LUMI_LLM_PROVIDER,
       model_id: env.LUMI_LLM_MODEL,
       host: new URL(env.LUMI_LLM_BASE_URL).host,
-      reasoning: env.LUMI_LLM_REASONING_EFFORT ?? null,
+      reasoning: reasoning ?? null,
     },
     candidate: rawCandidate === null ? null : {
       provider: env.LUMI_CANDIDATE_PROVIDER ?? "kimi",

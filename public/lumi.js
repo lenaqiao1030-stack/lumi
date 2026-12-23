@@ -43,30 +43,42 @@
     return;
   }
 
-  /* ---------- sound: short CC0 samples, off until you turn it on ---------- */
-  const NAMES = ["beat", "wake", "hover", "open", "close", "send", "reply", "work", "step", "deliver", "ask", "pop", "decide", "check", "add", "remove", "undo", "watchon", "watchoff", "select", "nav", "drawer", "remind", "save", "quiet"];
-  const GAIN = { beat: 0.95, wake: 0.8, hover: 0.25, open: 0.4, close: 0.3, send: 0.35, reply: 0.3, work: 0.3, step: 0.22, deliver: 0.5, ask: 0.45, pop: 0.55, decide: 0.45, check: 0.35, add: 0.45, remove: 0.35, undo: 0.35, watchon: 0.35, watchoff: 0.3, select: 0.2, nav: 0.2, drawer: 0.3, remind: 0.4, save: 0.4, quiet: 0.4 };
-  const S = { on: store.get("sound", false), ctx: null, buf: {}, loaded: false };
+  /* ---------- sound: only what tells you something, off until you turn it on ----------
+     beat / wake 开屏，ask 有事要你定，reply Lumi 回话了，check 完成待办，hello 第一次打开对话时的一句人声 */
+  const GAIN = { beat: 0.95, wake: 0.8, ask: 0.45, reply: 0.3, check: 0.35, hello: 0.9 };
+  const S = { on: store.get("sound", false), ctx: null, buf: {}, files: null, ready: null, voice: null };
+  // 先把文件取回来，等你点了「带声音进入」再解码，第一声心跳才赶得上
+  function fetchSounds() {
+    if (S.files) return;
+    S.files = Object.keys(GAIN).map((name) => [
+      name,
+      fetch("/assets/sfx/" + name + ".mp3")
+        .then((res) => (res.ok ? res.arrayBuffer() : null))
+        .catch(() => null),
+    ]);
+  }
   function loadSounds() {
-    if (S.loaded) return;
-    S.loaded = true;
+    if (S.ready) return S.ready;
+    fetchSounds();
     try {
       S.ctx = new (window.AudioContext || window.webkitAudioContext)();
     } catch {
-      return;
+      return (S.ready = Promise.resolve());
     }
-    for (const name of NAMES) {
-      fetch("/assets/sfx/" + name + ".mp3")
-        .then((res) => (res.ok ? res.arrayBuffer() : Promise.reject(new Error("no sound"))))
-        .then((data) => S.ctx.decodeAudioData(data))
-        .then((buffer) => {
-          S.buf[name] = buffer;
-        })
-        .catch(() => {});
-    }
+    S.ready = Promise.all(
+      S.files.map(async ([name, file]) => {
+        try {
+          const data = await file;
+          if (data) S.buf[name] = await S.ctx.decodeAudioData(data);
+        } catch {
+          /* 这个声音播不了就没有 */
+        }
+      }),
+    );
+    return S.ready;
   }
   function play(name, opts = {}) {
-    if (!S.on || S.ctx === null || !S.buf[name]) return;
+    if (!S.on || S.ctx === null || !S.buf[name]) return null;
     try {
       const src = S.ctx.createBufferSource();
       const gain = S.ctx.createGain();
@@ -74,42 +86,25 @@
       src.playbackRate.value = opts.rate || 1;
       gain.gain.value = (opts.gain ?? 1) * GAIN[name];
       src.connect(gain).connect(S.ctx.destination);
-      src.start(S.ctx.currentTime + (opts.at || 0));
+      src.start();
+      return src;
     } catch {
-      /* 播不了就不播 */
+      return null;
     }
   }
-  const hasTTS = "speechSynthesis" in window;
-  let voice = null;
-  function pickVoice() {
-    try {
-      const list = speechSynthesis.getVoices().filter((v) => /^zh[-_](CN|Hans)/i.test(v.lang));
-      voice = list.find((v) => /Premium|Enhanced|Tingting|Meijia|Xiaoxiao|Yunxi/i.test(v.name)) || list[0] || null;
-    } catch {
-      voice = null;
-    }
+  function sayHello() {
+    if (!S.on) return;
+    loadSounds().then(() => {
+      if (chatOpen) S.voice = play("hello");
+    });
   }
-  if (hasTTS) {
-    pickVoice();
+  function hush() {
     try {
-      speechSynthesis.onvoiceschanged = pickVoice;
+      if (S.voice) S.voice.stop();
     } catch {
-      /* ignore */
+      /* 已经说完了 */
     }
-  }
-  function say(text) {
-    if (!S.on || !hasTTS) return;
-    try {
-      speechSynthesis.cancel();
-      const u = new SpeechSynthesisUtterance(text);
-      u.lang = "zh-CN";
-      if (voice) u.voice = voice;
-      u.rate = 1.08;
-      u.pitch = 1.08;
-      speechSynthesis.speak(u);
-    } catch {
-      /* ignore */
-    }
+    S.voice = null;
   }
   function setSound(on) {
     S.on = on;
@@ -117,12 +112,8 @@
     if (on) {
       loadSounds();
       if (S.ctx) S.ctx.resume().catch(() => {});
-    } else if (hasTTS) {
-      try {
-        speechSynthesis.cancel();
-      } catch {
-        /* ignore */
-      }
+    } else {
+      hush();
     }
     if (pill) {
       pill.textContent = on ? "声音：开" : "声音：关";
@@ -130,45 +121,19 @@
     }
   }
 
-  // forms and links: a sound right before the page changes
-  function formSound(action) {
-    if (/\/done$/.test(action)) return "check";
-    if (/\/undo-done$|^\/undo\//.test(action)) return "undo";
-    if (/\/tick$/.test(action)) return "remind";
-    if (/\/delete$/.test(action)) return "remove";
-    if (/\/dismiss$/.test(action)) return "close";
-    if (/^\/suggestions\//.test(action)) return "decide";
-    if (/^\/watches\/.*\/(stop|remove)$/.test(action)) return "watchoff";
-    if (/^\/chat/.test(action)) return "send";
-    if (/^\/about/.test(action)) return "save";
-    if (/^\/cards\//.test(action) || /confirm/.test(action)) return "add";
-    if (/^\/todos$|^\/goals$/.test(action)) return "add";
-    return "select";
-  }
+  // finishing a to-do: one sound right before the page changes
   doc.addEventListener("submit", (event) => {
     const form = event.target;
     if (!(form instanceof HTMLFormElement) || event.defaultPrevented) return;
-    if (form.dataset.lumiGo === "1" || !S.on) return;
+    if (form.dataset.lumiGo === "1" || !S.on || !/\/done$/.test(form.getAttribute("action") || "")) return;
     event.preventDefault();
-    play(formSound(form.getAttribute("action") || ""));
+    play("check");
     form.dataset.lumiGo = "1";
     const submitter = event.submitter;
     setTimeout(() => {
       if (submitter instanceof HTMLElement && submitter.form === form) form.requestSubmit(submitter);
       else form.requestSubmit();
     }, 130);
-  });
-  doc.addEventListener("click", (event) => {
-    if (!S.on || event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey) return;
-    const link = event.target instanceof Element ? event.target.closest("a[href]") : null;
-    if (link === null || link.classList.contains("bubble") || link.target) return;
-    const href = link.getAttribute("href") || "";
-    if (!href.startsWith("/") || href.startsWith("//")) return;
-    event.preventDefault();
-    play(href.includes("news=") || href.includes("dialog=") ? "drawer" : "nav");
-    setTimeout(() => {
-      location.href = href;
-    }, 110);
   });
 
   /* ---------- page structure ---------- */
@@ -923,7 +888,6 @@ void main(){
     b.state = "pop";
     b.pt = 0;
     b.hole = 0.01;
-    play("pop");
     const card = b.card;
     setTimeout(() => openSheet(card.art), 160);
   }
@@ -944,7 +908,6 @@ void main(){
   function closeSheet() {
     if (sheet.hidden) return;
     sheet.classList.remove("on");
-    play("close");
     setTimeout(() => {
       const art = sheet.querySelector(".suggestion");
       if (art && holder) holder.append(art);
@@ -1013,7 +976,6 @@ void main(){
     clearTimeout(tipHide);
     lumi.hover = true;
     if (tipOn && tip.classList.contains("on")) return;
-    play("hover");
     typeLines(tipLines());
   }
   function hideTip(delay = 420) {
@@ -1065,7 +1027,6 @@ void main(){
     chatBox.style.left = Math.max(12, x) + "px";
     chatBox.style.top = Math.max(64, y) + "px";
   }
-  const INTRO_LINE = "Hi，我是 Lumi。你告诉我想做成的事，我替你盯着变化、整理资料，做好了就放在看板上；只有需要你拍板的事，我才会冒泡泡来问你。";
   function openChat() {
     if (chatOpen) return;
     chatOpen = true;
@@ -1073,11 +1034,10 @@ void main(){
     if (!frame.getAttribute("src")) frame.setAttribute("src", chatHref());
     chatBox.hidden = false;
     placeChat();
-    play("open");
     kick(lumi, 0, 0.05);
     if (store.get("greeted", "") !== today()) {
       store.set("greeted", today());
-      say(INTRO_LINE);
+      sayHello();
     }
   }
   function closeChat() {
@@ -1088,21 +1048,13 @@ void main(){
     veil.classList.remove("on");
     doc.body.classList.remove("lumi-focus");
     chatBox.querySelector('[data-a="focus"]').textContent = "专注";
-    if (hasTTS) {
-      try {
-        speechSynthesis.cancel();
-      } catch {
-        /* ignore */
-      }
-    }
-    play("close");
+    hush();
   }
   function toggleFocus() {
     const on = chatBox.classList.toggle("focus");
     veil.classList.toggle("on", on);
     doc.body.classList.toggle("lumi-focus", on);
     chatBox.querySelector('[data-a="focus"]').textContent = on ? "还原" : "专注";
-    play(on ? "open" : "close");
     if (!on) placeChat();
   }
   chatBox.addEventListener("click", (event) => {
@@ -1187,15 +1139,14 @@ void main(){
   function enterIntro(withSound) {
     if (phase !== "wait") return;
     setSound(withSound);
-    if (withSound && hasTTS) {
-      try {
-        speechSynthesis.speak(new SpeechSynthesisUtterance(""));
-      } catch {
-        /* ignore */
-      }
-    }
     intro.classList.add("go");
     phase = "beat";
+    // 声音没到就等一下，最多 1.5 秒，不让心跳空跳
+    if (withSound) Promise.race([loadSounds(), new Promise((done) => setTimeout(done, 1500))]).then(startBeats);
+    else startBeats();
+  }
+  function startBeats() {
+    if (phase !== "beat") return;
     const beats = [[0, 0.8], [0.26, 0.5], [1.0, 1], [1.25, 0.6], [1.92, 1.2], [2.16, 0.8]];
     beats.forEach(([t, s], i) => setTimeout(() => {
       thump(s, i % 2 === 1);
@@ -1240,6 +1191,7 @@ void main(){
     placeCards(false);
   }
   function startIntro() {
+    fetchSounds();
     intro = doc.createElement("div");
     intro.className = "lumi-intro";
     intro.innerHTML = '<button type="button" class="skip">跳过</button><div class="lumi-intro-c"><h2>Lumi</h2><p>你定目标，跑腿的事交给它。</p><div class="row"><button type="button" data-s="1">带声音进入</button><button type="button" class="ghost" data-s="0">静音进入</button></div><p style="font-size:.8125rem">戴上耳机，听它醒过来</p></div>';

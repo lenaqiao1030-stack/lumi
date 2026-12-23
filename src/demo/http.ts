@@ -2,8 +2,9 @@ import { createHash, randomBytes } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { AppRequest, AppResponse } from "../server/handler.js";
 import { renderDemoBar } from "./bar.js";
+import { seedDemo, untilAfterReview } from "./seed.js";
 import { createDemoSession, DEMO_PORT, readDemoAsset, type DemoSession } from "./session.js";
-import { decodeState, encodeState, STATE_CHUNK, STATE_CHUNKS, type DemoState } from "./state.js";
+import { decodeState, encodeState, STATE_CHUNK, STATE_CHUNKS, type DemoData, type DemoState } from "./state.js";
 
 /**
  * 演示站的 HTTP 入口(Vercel 函数和本机 `pnpm demo` 共用)。
@@ -41,6 +42,8 @@ type Headers = Record<string, string | string[]>;
 export interface DemoHttpOptions {
   now?: () => Date;
   timeZone?: string;
+  /** 开场就有内容;新的自动播放上线后改成默认 */
+  seeded?: boolean;
 }
 
 function readCookie(header: string | undefined, name: string): string | null {
@@ -144,11 +147,11 @@ export function createDemoHttpHandler(options: DemoHttpOptions = {}): DemoHttpHa
     entry.session.then((session) => session.close(), () => {});
   }
 
-  function add(sid: string, saved: DemoState | null, text: string | null): Entry {
+  function add(sid: string, saved: DemoState | null, text: string | null, fresh?: DemoData): Entry {
     drop(sid);
     sweep();
     const entry: Entry = {
-      session: createDemoSession(now, saved?.demo),
+      session: createDemoSession(now, saved?.demo ?? fresh),
       lastSeen: Date.now(),
       seq: saved?.seq ?? 0,
       text,
@@ -163,7 +166,7 @@ export function createDemoHttpHandler(options: DemoHttpOptions = {}): DemoHttpHa
 
   function open(): { sid: string; entry: Entry } {
     const sid = randomBytes(16).toString("hex");
-    return { sid, entry: add(sid, null, null) };
+    return { sid, entry: add(sid, null, null, options.seeded === true ? seedDemo(now()) : undefined) };
   }
 
   /** 找到这位访客的数据:内存和 cookie 里哪份新用哪份,都没有就返回 null */
@@ -239,7 +242,7 @@ export function createDemoHttpHandler(options: DemoHttpOptions = {}): DemoHttpHa
 
     const cookies = first(req.headers.cookie);
     const sameOrigin = first(req.headers.origin) === publicOrigin;
-    /** 开一份空白数据并回到首页 */
+    /** 开一份新数据并回到首页 */
     const sendFresh = async (restarted: boolean): Promise<void> => {
       const { sid, entry } = open();
       entry.restarted = restarted;
@@ -279,6 +282,25 @@ export function createDemoHttpHandler(options: DemoHttpOptions = {}): DemoHttpHa
       }
       ({ sid, entry } = open());
       entry.restarted = known !== null;
+    }
+
+    // 剧情要到评审之后才能打勾:把演示时钟拨过去,中间没有要查的事
+    if (path === "/demo-later") {
+      if (method !== "POST" || !sameOrigin) {
+        send(res, method === "POST" ? 403 : 405, method === "POST" ? {} : { allow: "POST" }, "");
+        return;
+      }
+      const session = await entry.session;
+      const demo = session.snapshot();
+      const skip = untilAfterReview(session.now());
+      if (skip > 0 && demo.data.clock !== undefined) {
+        demo.data.clock.offsetMs += skip;
+        const { seq, restarted } = entry;
+        entry = add(sid, { v: 1, seq, savedAt: Date.now(), restarted, demo }, null);
+        entry.data = "";
+      }
+      send(res, 303, { location: "/", "set-cookie": await saveCookies(sid, entry, cookies, secure) }, "");
+      return;
     }
 
     const headers: Record<string, string | undefined> = {};

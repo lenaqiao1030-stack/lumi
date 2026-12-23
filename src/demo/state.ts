@@ -57,6 +57,14 @@ const DATA = {
 const dataSchema = z.strictObject(DATA).partial();
 type Data = z.infer<typeof dataSchema>;
 
+/** 只在演示里有的:选了哪些关注方向、「资料变了」怎么答的、问过哪些「怎么样了?」 */
+export const storySchema = z.strictObject({
+  topics: z.array(z.string().max(10)).max(5),
+  source: z.enum(["open", "changed", "kept"]),
+  asked: z.array(z.string().max(20)).max(50),
+});
+export type Story = z.infer<typeof storySchema>;
+
 const dataStateSchema = z.strictObject({
   /** 开始演示的日期 */
   start: dateSchema,
@@ -66,6 +74,7 @@ const dataStateSchema = z.strictObject({
   /** 预设模型记得的:每条追踪查过几次、哪些已经改过期 */
   checks: z.array(z.tuple([z.string().max(200), z.number().int().min(0)])).max(200),
   moved: z.array(z.string().max(200)).max(200),
+  story: storySchema.optional(),
 });
 export type DemoData = z.infer<typeof dataStateSchema>;
 
@@ -94,7 +103,7 @@ function readItems(files: ReadonlyMap<string, string>): Data {
 /** 只留页面和后台还用得到的:处理完的事件、任务记录和网页副本不带走 */
 export function collectDemoData(
   files: ReadonlyMap<string, string>,
-  rest: Pick<DemoData, "start" | "checks" | "moved">,
+  rest: Pick<DemoData, "start" | "checks" | "moved" | "story">,
 ): DemoData {
   const data = readItems(files);
   if (data.events !== undefined) {

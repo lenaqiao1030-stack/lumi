@@ -2,7 +2,7 @@ import type { SearchHit, SearchProvider } from "../tools/index.js";
 
 /**
  * 演示版用的网页。公司、新闻、岗位和网址都是真实的，正文是按原文写的中文摘要，不是原文；
- * 核对日期 2026-12-22。唯一编的是「大会报名页」，标题和正文都写明是演示设定，网址用保留域名 .example。
+ * 核对日期 2026-12-22。唯一编的是「大会报名页」，标题和正文都写明是演示设定，网址用保留域名 .example；演示开场的分享活动页和评审数据同样是模拟的。
  */
 export interface DemoPage {
   url: string;
@@ -14,7 +14,7 @@ export interface DemoPage {
   topics: readonly Topic[];
 }
 
-export type Topic = "openai" | "interview" | "competitor" | "devday" | "jobs" | "daily" | "memory" | "signup";
+export type Topic = "openai" | "interview" | "competitor" | "devday" | "jobs" | "daily" | "memory" | "signup" | "talk" | "cited";
 
 export const DEMO_IP = "93.184.215.14";
 
@@ -32,7 +32,11 @@ export const URLS = {
   agentMemory: "https://www.anthropic.com/research/components-of-agent-memory",
   longMemEval: "https://arxiv.org/abs/2410.10813",
   memGpt: "https://arxiv.org/abs/2310.08560",
+  revocation: "https://arxiv.org/abs/2612.28144",
+  gemini: "https://blog.google/innovation-and-ai/products/gemini-app/new-gemini-agent",
   signup: "https://demo.example/conference-signup",
+  talk: "https://demo.example/online-talk",
+  survey: "https://demo.example/memory-survey",
 } as const;
 
 export const PAGES: readonly DemoPage[] = [
@@ -164,12 +168,51 @@ export const PAGES: readonly DemoPage[] = [
     topics: ["memory"],
   },
   {
+    url: URLS.revocation,
+    title: "论文：AI 记忆系统撤回一条来源时会出什么错",
+    snippet: "用 40 个模拟案例比较 Graphiti、Mem0 和 Cognee：撤回来源后，有的留下不该留的，有的删掉不该删的。",
+    body: [
+      "论文 12 月 17 日提交到 arXiv，讲多来源的智能体记忆：撤回一条来源后，该忘的可能还在，别的来源仍支持的内容却可能被删掉。",
+      "作者模拟了 40 个案例，每个案例有两条来源。Graphiti 会从共用摘要里漏出已撤回的说法；Mem0 会丢掉别的来源仍支持的说法；Cognee 在检索能看到的范围内两种错都没有。",
+      "出错的系统只记了每条内容由哪个来源写入，没有记哪些来源支持它。",
+    ],
+    publishedAt: "2026-12-17",
+    topics: ["memory", "daily"],
+  },
+  {
+    url: URLS.gemini,
+    title: "Google：新的 Gemini 智能体",
+    snippet: "在一段对话里同时办几件事，重要操作先和你确认。",
+    body: [
+      "Google 12 月 14 日的更新说明：连接 Gmail 和日历后，新的 Gemini 智能体能同时处理几件事，边做边显示进度，发消息、付款这类重要操作先和你确认，还会给早间简报。",
+      "先在美国、加拿大、澳大利亚和韩国推出，18 岁以上的个人账号可用。",
+    ],
+    publishedAt: "2026-12-14",
+    topics: ["competitor", "daily"],
+  },
+  {
     url: URLS.signup,
     title: "演示设定：模拟的大会报名页（不是真实活动）",
     snippet: "为了演示「时间变了」这一步编的通知：报名截止提前两天。",
     body: ["这是演示用的模拟通知，不是真实活动：AI 开发者大会的报名截止提前两天。"],
     publishedAt: "2026-12-22",
     topics: ["signup"],
+  },
+  {
+    url: URLS.talk,
+    title: "演示设定：模拟的线上分享活动页（不是真实活动）",
+    snippet: "为了演示「撞期」编的通知：分享改到周四 14:00，会后有回放。",
+    body: ["这是演示用的模拟通知，不是真实活动：线上分享改到周四 14:00，会后有回放。"],
+    publishedAt: "2026-12-20",
+    topics: ["talk"],
+  },
+  {
+    url: URLS.survey,
+    title: "演示设定：模拟的用户调查（不是真实数据）",
+    snippet: "为了演示「资料变了」编的数字：62% 改成了 48%。",
+    body: ["这是演示用的模拟数据，不是真实调查：说「记错了不知道去哪改」的用户，从 62% 改成了 48%。"],
+    publishedAt: "2026-12-23",
+    topics: ["cited"],
   },
 ];
 
@@ -181,7 +224,10 @@ export function addDays(date: string, days: number): string {
 
 export function topicsOf(query: string): Topic[] {
   if (/报名/.test(query)) return ["signup"];
-  if (/记忆/.test(query)) return ["memory"];
+  if (/线上分享/.test(query)) return ["talk"];
+  if (/引用的数据/.test(query)) return ["cited"];
+  if (/竞品更新/.test(query)) return ["competitor"];
+  if (/记忆|论文/.test(query)) return ["memory"];
   const found: Topic[] = [];
   if (/日报|今日|今天.*AI|AI 领域/.test(query)) found.push("daily");
   if (/竞品|竞争|对手/.test(query)) found.push("competitor");

@@ -1,4 +1,5 @@
 import type { Message, ModelClient, ModelResponse, ToolCall } from "../agent/index.js";
+import { composeNews } from "./news.js";
 import { addDays, pageByUrl, URLS } from "./web.js";
 
 /**
@@ -6,6 +7,8 @@ import { addDays, pageByUrl, URLS } from "./web.js";
  * 每个访客一个实例(记住每条追踪查过几次,让第一次查有结果、之后多是「没有新消息」)。
  */
 
+/** 「评审引用的数据」第几次查时发现原文改了:开场前三次,周一到周三各一次 */
+const CITED_CHANGE = 6;
 const USAGE = { inputTokens: 300, outputTokens: 120 };
 const WEEK = ["日", "一", "二", "三", "四", "五", "六"] as const;
 
@@ -168,6 +171,20 @@ function chatReply(view: ChatView): unknown {
       card: null,
     };
   }
+  if (/评审.{0,4}(过了|通过)/.test(said) && goalId !== null) {
+    const doing = /出(?:一版|个|一个)?\s*([^，。,.!！?？]+)/.exec(said)?.[1]?.trim();
+    const title = doing === undefined ? null : clip(`出一版${doing}`, 60);
+    return {
+      reply: "恭喜。确认后我把结果记到目标里" + (title === null ? "。" : `，并排好「${title}」。`),
+      intent: "progress",
+      card: {
+        kind: "progress",
+        goalId,
+        contextAdd: { label: "进展", text: "记忆方案评审通过" },
+        youDo: title === null ? [] : [{ title, date: parseDate(said, view.today), time: null, remind: "same_day_0800" }],
+      },
+    };
+  }
   if (/(一面|二面|面试|考试).{0,4}(过了|通过|结束)|过了/.test(said) && goalId !== null) {
     const mentioned = [...view.content.matchAll(/([A-Z][A-Za-z0-9]+)\s*(?:的)?\s*(?:面试|一面)/g)].map((match) => match[1] ?? "");
     const company = companyOf(said) ?? mentioned[mentioned.length - 1] ?? "";
@@ -244,7 +261,7 @@ function chatReply(view: ChatView): unknown {
       said
         .replace(/^(.+?)\s*有(关于.+?论文)就?(告诉|通知)我.*$/, "$1 $2")
         .replace(/(定了|有了|出了)?(日期|消息)?就?(告诉|通知)我.*$/, "日期")
-        .replace(/^(帮我)?(盯着|看着)/, "")
+        .replace(/^(帮我)?(盯着|看着)\s*/, "")
         .replace(/[，。,.\s]+$/g, ""),
       80,
     );
@@ -378,14 +395,14 @@ export function createDemoModel(options: DemoModelOptions): ModelClient & { infl
     const query = daily ? "AI 领域 今日 日报" : (/要查的是:(.+)$/m.exec(system)?.[1] ?? messages[0]?.content ?? "");
     const tools = messages.filter((message) => message.role === "tool");
     if (tools.length === 0) {
-      return { text: "", toolCalls: [{ id: "c1", name: "web_search", input: { query, maxResults: 6 } }], usage: USAGE };
+      return { text: "", toolCalls: [{ id: "c1", name: "web_search", input: { query, maxResults: 8 } }], usage: USAGE };
     }
     const fetched = tools.some((message) => message.role === "tool" && message.name === "web_fetch");
     if (!fetched) {
       const found = tools
         .flatMap((message) => (message.role === "tool" ? [...message.content.matchAll(/^(https:\/\/\S+)$/gm)] : []))
         .map((match) => match[1] ?? "");
-      const urls = [...new Set(found)].slice(0, daily ? 4 : 3);
+      const urls = [...new Set(found)].slice(0, daily ? 6 : 3);
       const calls: ToolCall[] = urls.map((url, index) => ({ id: `f${index + 1}`, name: "web_fetch", input: { url } }));
       if (calls.length > 0) return { text: "", toolCalls: calls, usage: USAGE };
     }
@@ -414,6 +431,10 @@ export function createDemoModel(options: DemoModelOptions): ModelClient & { infl
           body: `演示设定（模拟）：报名截止提前两天[${id}]`,
         };
       }
+    }
+    if (/引用的数据/.test(query) && count === CITED_CHANGE) {
+      const id = cite(pages, URLS.survey);
+      if (id !== null) return { outcome: "relevant", timeChange: null, body: `演示设定（模拟）：原文把 62% 改成了 48%[${id}]` };
     }
     if (count > 1) return none;
     const weak = (url: string, body: string): unknown => {
@@ -488,61 +509,7 @@ export function createDemoModel(options: DemoModelOptions): ModelClient & { infl
 
   function daily(content: string): unknown {
     const urls = [...content.matchAll(/<untrusted_material id="m\d+" url="([^"]+)">/g)].map((match) => match[1] ?? "");
-    const has = (url: string): boolean => urls.includes(url);
-    const sources: { id: string; url: string; title: string }[] = [];
-    const idOf = (url: string): string => {
-      const found = sources.find((source) => source.url === url);
-      if (found !== undefined) return found.id;
-      const id = `s${sources.length + 1}`;
-      sources.push({ id, url, title: pageByUrl(url)?.title ?? url });
-      return id;
-    };
-    const cards: unknown[] = [];
-    if (has(URLS.oversight)) {
-      const a = idOf(URLS.oversight);
-      const b = has(URLS.oversightNews) ? idOf(URLS.oversightNews) : null;
-      cards.push({
-        id: "c1",
-        tier: "lead",
-        title: "OpenAI：研究员常说不清 Codex 做了什么决定",
-        body: [
-          `OpenAI 12月18日发布内部研究：Codex 在 11 月做出的研究设计决定是 4 月的 16 倍，同期用量约为 8 倍[${a}]。`,
-          `94 名研究员回答关于自己代理的 540 道题，43% 选了「不确定」；Codex 只在最后的答复里说明了将近一半的决定[${a}]。`,
-          ...(b === null ? [] : [`TNW 举例：有代理删掉了预训练数据里的全部多模态数据，没有告诉使用者[${b}]。`]),
-          "为什么现在值得知道：代理能做的事越来越多，难点正在变成让人看得见、能确认、能追溯。",
-        ].join("\n"),
-        attribution: "confirmed",
-        forYou: "你在做的产品也会替用户做决定，比如记住什么。要让用户看得见、改得了。",
-        suggestedTasks: [{ kind: "track", label: "盯 OpenAI 代理监督的后续" }],
-      });
-    }
-    if (has(URLS.opus)) {
-      const id = idOf(URLS.opus);
-      cards.push({
-        id: `c${cards.length + 1}`,
-        tier: "brief",
-        title: "Anthropic 下一版 Opus 将限制预训练研究",
-        body: `TechCrunch 12月19日报道，Anthropic 宣布下一版 Opus 会拒绝协助大模型预训练研究，用户会收到提示，可以改用旧模型[${id}]。`,
-        attribution: "reported",
-        boundary: "公司说是为了安全，批评者说是限制竞争，动机没有定论。",
-      });
-    }
-    if (has(URLS.pew)) {
-      const id = idOf(URLS.pew);
-      cards.push({
-        id: `c${cards.length + 1}`,
-        tier: "brief",
-        title: "皮尤：52% 的美国人预计 AI 会损害环境",
-        body: `皮尤研究中心 12月18日总结：52% 的美国成年人预计 AI 未来 20 年会损害环境，2024 年是 25%；18 到 29 岁的人里是 74%[${id}]。`,
-        attribution: "confirmed",
-        boundary: "这是人们的看法，不是对 AI 实际环境影响的测量。",
-      });
-    }
-    return {
-      summary: cards.length > 0 ? "代理替人做的决定变多了，怎么让人看得见成了新问题。" : "今天没有值得写的大事。",
-      cards,
-      sources,
-    };
+    return composeNews((url) => urls.includes(url));
   }
 
   function answer(request: { system: string; messages: Message[] }): ModelResponse {

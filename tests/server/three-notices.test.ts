@@ -133,7 +133,7 @@ describe("P-34 三种通知方式", () => {
 
   it("AC-4: 脚本只把待确认变成泡泡,不再定时晃动", () => {
     const js = script();
-    expect(js).toContain('form[action$="/keep"]');
+    expect(js).toContain('.suggestions .suggestion[data-moved]');
     expect(js).not.toContain("b.nudge");
     expect(js).not.toContain('kind: "trim"');
     expect(js).not.toContain('kind = "ready"');

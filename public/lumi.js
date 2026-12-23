@@ -77,8 +77,14 @@
     );
     return S.ready;
   }
+  let askedAt = -1e9;
   function play(name, opts = {}) {
     if (!S.on || S.ctx === null || !S.buf[name]) return null;
+    // 几件事一起冒出来，只提醒一声
+    if (name === "ask") {
+      if (performance.now() - askedAt < 4000) return null;
+      askedAt = performance.now();
+    }
     try {
       const src = S.ctx.createBufferSource();
       const gain = S.ctx.createGain();
@@ -122,9 +128,14 @@
   }
 
   // finishing a to-do: one sound right before the page changes
+  let actInPlace = null;
   doc.addEventListener("submit", (event) => {
     const form = event.target;
     if (!(form instanceof HTMLFormElement) || event.defaultPrevented) return;
+    if (form.dataset.lumiGo !== "1" && actInPlace !== null && actInPlace(form)) {
+      event.preventDefault();
+      return;
+    }
     if (form.dataset.lumiGo === "1" || !S.on || !/\/done$/.test(form.getAttribute("action") || "")) return;
     event.preventDefault();
     play("check");
@@ -142,6 +153,10 @@
   const pageName = doc.body.dataset.page || "";
   const onBoard = pageName === "board" && location.pathname === "/";
   let field = null;
+  function boardBlocks(main) {
+    return Array.from(main.children).filter((node) => node.matches("h1, .board-status, section, article") && !node.matches('[role="dialog"], .drawer, .backdrop'));
+  }
+  const emit = (name, detail = null) => doc.dispatchEvent(new CustomEvent("lumi:" + name, { detail }));
   if (onBoard) {
     const main = doc.querySelector("main");
     if (main) {
@@ -155,13 +170,8 @@
       field.className = "lumi-field";
       field.setAttribute("aria-label", "Lumi 和要你定的事");
       right.append(field);
-      for (const node of Array.from(main.children)) {
-        if (node.matches(".news")) right.append(node);
-        else if (node.matches("h1, .board-status, .reminders, .goals, .todos, section, article") && !node.matches('[role="dialog"], .drawer, .backdrop')) left.append(node);
-      }
-      const ask = main.querySelector(":scope > .ask");
-      if (ask) ask.after(cols);
-      else main.prepend(cols);
+      for (const node of boardBlocks(main)) (node.matches(".news") ? right : left).append(node);
+      main.prepend(cols);
       cols.append(left, right);
       main.classList.add("has-cols");
     }
@@ -218,7 +228,7 @@ void main(){
   if(dot(d,d)>r*r*(isL?3.2:(warm?2.:1.5)))continue;
   if(isL){
    vec2 dl=d/r;float Ll=length(dl);float sh=lshape(atan(dl.y,dl.x));float Ls=Ll/(1.+sh);float fl=p.z>2.5?2.2:1.;
-   float hw=exp(-max(Ls-1.,0.)*4.)*.24*step(1.,Ls)*smoothstep(1.75,1.35,Ll)*b.w;
+   float hw=exp(-max(Ls-1.,0.)*4.)*.24*smoothstep(.96,1.,Ls)*smoothstep(1.75,1.35,Ll)*b.w;
    acc=vec4(pal(uT*.04+dl.y*.15)*hw,hw)+acc*(1.-hw);
    if(Ls<1.){
     vec3 N=vec3(dl/(1.+sh),0.);N.z=sqrt(max(0.,1.-dot(N.xy,N.xy)));
@@ -230,7 +240,7 @@ void main(){
     vec2 kk=N.xy-k.xy*.5-vec2(0.,.05);float cg=(exp(-dot(kk,kk)/.05)*.5+exp(-dot(kk,kk)/.2)*.22)*.4*clamp(k.w/.62,.6,1.25);
     c+=vec3(sp)+mix(vec3(1.),pal(uT*.03),.4)*cg;
     float al=mix(.97,.32+.62*fr,.62);al=max(al,max(sp,cg*.8));al=min(1.,al+fr*.21);
-    float aa=smoothstep(1.,.985,Ls);al*=aa*b.w;c*=aa*b.w;acc=vec4(c*al,al)+acc*(1.-al);
+    float aw=max(.02,2./(r*uDpr));al*=(1.-smoothstep(1.-aw,1.,Ls))*b.w;acc=vec4(c*al,al)+acc*(1.-al);
    }
    continue;
   }
@@ -323,6 +333,13 @@ void main(){
     canvas.height = fx.height = Math.round(H * DPR);
   }
   addEventListener("resize", size);
+  // 泡泡画在固定的一层上：页面滚多少，它们跟着走多少
+  let scrolled = scrollY;
+  addEventListener("scroll", () => {
+    const dy = scrollY - scrolled;
+    scrolled = scrollY;
+    for (const b of B) if (b !== lumi || (!pinned && phase === "app")) b.y -= dy;
+  }, { passive: true });
   size();
   const mobile = () => W <= 640;
 
@@ -387,13 +404,15 @@ void main(){
   let revC = { x: 0, y: 0, r: 64 };
   let introR0 = 64;
   let docked = true;
+  let pinned = true; // 光泡现在是不是停在屏幕角落
   let busy = 0;
   let energy = 0.62;
   let sc = 1;
   let chatOpen = false;
   const P = { x: -1e4, y: -1e4, vx: 0, vy: 0, t: 0, in: false };
-  const SLOTS = [[0.72, 0.22], [0.8, 0.68]];
-  const SLOTS_M = [[0.76, 0.26], [0.8, 0.76]];
+  // 第一个位置给正在问你的那个：大一点，旁边有按钮
+  const SLOTS = [[0.61, 0.21], [0.91, 0.6], [0.69, 0.82]];
+  const SLOTS_M = [[0.74, 0.18], [0.78, 0.68], [0.24, 0.2]];
   function fieldRect() {
     return field ? field.getBoundingClientRect() : null;
   }
@@ -413,7 +432,7 @@ void main(){
       if (mobile() && chatOpen) lumi.hy = chatBox.getBoundingClientRect().top - 46;
       lumi.tbase = mobile() ? 30 : 36;
     } else {
-      const lp = mobile() ? [0.3, 0.62] : [0.34, 0.6];
+      const lp = mobile() ? [0.3, 0.7] : [0.3, 0.6];
       lumi.hx = fr.left + fr.width * lp[0];
       lumi.hy = fr.top + fr.height * lp[1];
       if (chatOpen && !mobile() && lumi.hx + base + 430 > W - 16) lumi.hx = Math.max(fr.left + base + 10, W - 16 - 400 - base - 36);
@@ -424,9 +443,11 @@ void main(){
       if (b.si === undefined || fr === null) continue;
       b.hx = fr.left + fr.width * slots[b.si][0];
       b.hy = fr.top + fr.height * slots[b.si][1];
-      b.tr = b.r0 * sc * (b.hover ? 1.07 : 1);
+      b.tr = bubbleSize(b) * (b.hover ? 1.05 : 1);
     }
   }
+
+  const bubbleSize = (b) => (mobile() ? 57 : b.si === 0 ? 96 * sc : 74 * Math.max(sc, 0.8));
 
   /* intro particles, rings, droplets, neural points */
   const mist = [];
@@ -438,6 +459,7 @@ void main(){
   const pulses = [];
   const watchCount = () => {
     const status = doc.querySelector(".board-status");
+    if (status && status.dataset.watching) return Number(status.dataset.watching);
     const m = status ? /我在盯 (\d+) 件/.exec(status.textContent || "") : null;
     return m ? Number(m[1]) : 3;
   };
@@ -481,8 +503,10 @@ void main(){
     lumi.film = busy > 0 ? 3 : 2;
     for (const b of B) {
       if (b !== lumi) {
-        const show = onBoard && !b.dead && !focusOn();
-        b.alpha += ((show ? 1 : 0) - b.alpha) * Math.min(1, dt * 5);
+        // 看板滚上去了，泡泡跟着收起来，不浮在正文上
+        // 面板开着的时候，泡泡和它的按钮都收起来
+        const show = onBoard && !b.dead && !focusOn() && !panelOn() && b.hy > 86 + b.r * 0.4;
+        b.alpha += ((show ? 1 : 0) - b.alpha) * Math.min(1, dt * (show ? 5 : 14));
       }
       if (b.kind === "decide") b.glow = 0.75 + 0.35 * Math.sin(T * 2.2 + b.seed * 5);
       if (b.state === "bud") {
@@ -506,11 +530,15 @@ void main(){
         b.hole = (b.pt / 0.085) * 2.3;
         if (b.pt > 0.085) {
           b.dead = true;
-          burst(b);
+          if (b.alpha > 0.3) burst(b);
         }
+      } else if (b === lumi && phase === "app" && hop(dt)) {
+        b.vx = b.vy = 0;
       } else if (b !== lumi || phase === "app") {
         const bob = Math.sin(T * (b.kind === "decide" ? 0.9 : 0.55) + b.seed * 9) * (b.kind === "decide" ? 9 : 6);
-        const K = b === lumi ? (docked ? 9 : 3.2) : 1.8;
+        // 离家远的时候快步回去，不在正文上慢慢飘
+        const calm = b === lumi && (docked || Math.hypot(b.hx - b.x, b.hy - b.y) > 90);
+        const K = b === lumi ? (calm ? 14 : 3.2) : 1.8;
         let fxx = (b.hx - b.x) * K;
         let fyy = (b.hy + (b === lumi && docked ? 0 : bob) - b.y) * K;
         if (!RM && !(b === lumi && docked)) {
@@ -537,7 +565,7 @@ void main(){
         }
         if (b !== lumi) {
           const top = 86 + b.r;
-          if (b.y < top) fyy += (top - b.y) * 30;
+          if (b.y < top && b.hy > 86 + b.r * 0.4) fyy += (top - b.y) * 30;
         }
         if (chatOpen && b !== lumi && !mobile()) {
           const c = chatBox.getBoundingClientRect();
@@ -556,7 +584,7 @@ void main(){
         }
         b.vx += fxx * dt;
         b.vy += fyy * dt;
-        const drag = Math.exp(-(b === lumi && docked ? 6 : 2.2) * dt);
+        const drag = Math.exp(-(calm ? 6 : 2.2) * dt);
         b.vx *= drag;
         b.vy *= drag;
       }
@@ -622,11 +650,21 @@ void main(){
         b.lab.style.pointerEvents = b.alpha > 0.6 && b.state === "live" ? "auto" : "none";
       }
       if (b.ask) {
-        b.ask.style.transform = `translate(${b.x}px,${b.y + b.r + 8}px) translateX(-50%)`;
-        b.ask.style.opacity = b.state === "live" ? String(b.alpha) : "0";
-        b.ask.style.pointerEvents = b.alpha > 0.6 && b.state === "live" ? "auto" : "none";
+        const aw = b.ask.offsetWidth;
+        const ay = b.y + b.r + 8;
+        let ax = b.x - aw / 2;
+        // 按钮多的时候往右让，不压在光泡上
+        const off = Math.max(0, ay - lumi.y, lumi.y - ay - b.ask.offsetHeight);
+        if (!docked && off < lumi.r) ax = Math.max(ax, lumi.x + Math.sqrt(lumi.r * lumi.r - off * off) + 14);
+        b.ask.style.transform = `translate(${Math.max(12, Math.min(ax, W - aw - 12))}px,${ay}px)`;
+        const asking = b.state === "live" && b.si === 0 && !chatOpen && !panelOn() && !arriving && Math.hypot(b.hx - b.x, b.hy - b.y) < 70;
+        b.ask.style.opacity = asking ? String(b.alpha) : "0";
+        b.ask.style.visibility = asking ? "visible" : "hidden";
+        b.ask.style.pointerEvents = b.alpha > 0.6 && asking ? "auto" : "none";
       }
     }
+    for (const f of flights) stepFlight(f, dt);
+    for (let i = flights.length - 1; i >= 0; i--) if (flights[i].t >= 1.35) flights.splice(i, 1);
     if (phase === "reveal") {
       revT += dt;
       const k = Math.min(1, revT / 1.15);
@@ -639,7 +677,9 @@ void main(){
     const lr = Math.max(lumi.r, 24);
     hit.style.width = hit.style.height = 2 * lr + "px";
     hit.style.transform = `translate(${lumi.x - lr}px,${lumi.y - lr}px)`;
-    if (tipOn) placeTip();
+    if (arriving && (performance.now() > arriveBy || (buds === 0 && bubbles().every((b) => b.state === "live" && Math.hypot(b.hx - b.x, b.hy - b.y) < 70)))) arriving = false;
+    lift();
+    if (tipOn) quiet() ? hideTip(0) : placeTip();
     for (const p of NP) p.a += p.sp * dt * (busy > 0 ? 3 : 1) * (0.6 + energy * 0.6);
     if (busy > 0 && Math.random() < dt * 9) pulses.push({ i: (Math.random() * NP.length) | 0, j: (Math.random() * NP.length) | 0, t: 0 });
     for (const p of pulses) p.t += dt * 2.2;
@@ -662,6 +702,70 @@ void main(){
       d.l -= dt;
     }
     for (let i = drops.length - 1; i >= 0; i--) if (drops[i].l <= 0) drops.splice(i, 1);
+  }
+  // 手机上光泡换地方：在原处淡出，到新位置淡入，不从正文上飞过
+  function hop(dt) {
+    if (!mobile()) {
+      pinned = docked;
+      return false;
+    }
+    if (Math.hypot(lumi.hx - lumi.x, lumi.hy - lumi.y) <= 90) {
+      pinned = docked;
+      lumi.alpha = Math.min(1, lumi.alpha + dt * 4);
+      return false;
+    }
+    lumi.alpha = Math.max(0, lumi.alpha - dt * 5);
+    if (lumi.alpha === 0) {
+      lumi.x = lumi.hx;
+      lumi.y = lumi.hy;
+    }
+    return true;
+  }
+  // 手机上面板开着时，撤销提示停在面板正上方
+  let lifted = "";
+  function lift() {
+    const panel = !mobile() ? null : panelOn() ? sheet : chatOpen ? chatBox : null;
+    const next = panel ? `${H - panel.offsetTop + 8}px` : "";
+    if (next === lifted) return;
+    lifted = next;
+    if (next) root.style.setProperty("--lumi-lift", next);
+    else root.style.removeProperty("--lumi-lift");
+  }
+  /* 你点了以后：一道光从泡泡沿弧线飞到那条待办 */
+  const flights = [];
+  function flyTo(from, target) {
+    if (RM) return Promise.resolve();
+    return new Promise((resolve) => flights.push({ x: from.x, y: from.y, target, t: 0, to: null, resolve }));
+  }
+  function stepFlight(f, dt) {
+    f.t += dt / 0.8;
+    const r = f.target.getBoundingClientRect();
+    if (r.width > 0) f.to = { x: r.right - 70, y: r.top + r.height / 2 };
+    if (f.t < 1 || f.resolve === null) return;
+    if (f.to) rings.push({ x: f.to.x, y: f.to.y, r: 6, sp: 150, al: 0.5, w: 1.4 });
+    f.resolve();
+    f.resolve = null;
+  }
+  function drawFlight(f) {
+    if (!f.to) return;
+    const mx = (f.x + f.to.x) / 2;
+    const my = Math.min(f.y, f.to.y) - 40 - Math.abs(f.x - f.to.x) * 0.12;
+    const ease = (k) => (k < 0.5 ? 2 * k * k : 1 - Math.pow(-2 * k + 2, 2) / 2);
+    const fade = f.t > 1 ? Math.max(0, 1 - (f.t - 1) / 0.35) : 1;
+    for (let i = 0; i < 26; i++) {
+      const k = ease(Math.max(0, Math.min(1, f.t) - i * 0.016));
+      const x = (1 - k) * (1 - k) * f.x + 2 * (1 - k) * k * mx + k * k * f.to.x;
+      const y = (1 - k) * (1 - k) * f.y + 2 * (1 - k) * k * my + k * k * f.to.y;
+      const s = 1 - i / 26;
+      cx.globalAlpha = s * s * fade * 0.85;
+      cx.fillStyle = i < 3 ? "#ffffff" : i < 12 ? "#ff8fc8" : "#8a74ff";
+      cx.shadowColor = "#a46bff";
+      cx.shadowBlur = i < 12 ? 16 : 0;
+      cx.beginPath();
+      cx.arc(x, y, 1 + 5.5 * s, 0, 6.283);
+      cx.fill();
+    }
+    cx.shadowBlur = 0;
   }
   function burst(b) {
     const n = Math.round(14 + b.r * 0.25);
@@ -727,7 +831,7 @@ void main(){
         for (let j = i + 1; j < pts.length; j++) {
           const d = Math.hypot(pts[i][0] - pts[j][0], pts[i][1] - pts[j][1]);
           if (d < lim) {
-            cx.globalAlpha = (1 - d / lim) * 0.55 * e;
+            cx.globalAlpha = lumi.alpha * ((1 - d / lim) * 0.55 * e);
             cx.beginPath();
             cx.moveTo(pts[i][0], pts[i][1]);
             cx.lineTo(pts[j][0], pts[j][1]);
@@ -739,7 +843,7 @@ void main(){
       cx.shadowColor = "#7a5cff";
       cx.shadowBlur = 6;
       for (let i = 0; i < pts.length; i++) {
-        cx.globalAlpha = Math.min(1, 0.45 + 0.5 * e);
+        cx.globalAlpha = lumi.alpha * (Math.min(1, 0.45 + 0.5 * e));
         cx.beginPath();
         cx.arc(pts[i][0], pts[i][1], NP[i].s * (lumi.r > 50 ? 1.1 : 0.75), 0, 6.283);
         cx.fill();
@@ -748,7 +852,7 @@ void main(){
       for (const p of pulses) {
         const a2 = pts[p.i];
         const b2 = pts[p.j];
-        cx.globalAlpha = Math.sin(p.t * 3.14);
+        cx.globalAlpha = lumi.alpha * (Math.sin(p.t * 3.14));
         cx.beginPath();
         cx.arc(a2[0] + (b2[0] - a2[0]) * p.t, a2[1] + (b2[1] - a2[1]) * p.t, 1.8, 0, 6.283);
         cx.fill();
@@ -759,13 +863,13 @@ void main(){
         const rad = lumi.r * 0.62;
         for (let k = 1; k < 7; k++) {
           const a3 = an - k * 0.06;
-          cx.globalAlpha = 0.32 * (1 - k / 7);
+          cx.globalAlpha = lumi.alpha * (0.32 * (1 - k / 7));
           cx.fillStyle = "#ffd0ea";
           cx.beginPath();
           cx.arc(lumi.x + Math.cos(a3) * rad, lumi.y + Math.sin(a3) * rad * 0.9, 2.2 * (1 - k / 9), 0, 6.283);
           cx.fill();
         }
-        cx.globalAlpha = 0.95;
+        cx.globalAlpha = lumi.alpha * 0.95;
         cx.fillStyle = "#ffffff";
         cx.shadowColor = "#ff6fb0";
         cx.shadowBlur = 8;
@@ -787,6 +891,7 @@ void main(){
         cx.fill();
       }
     }
+    for (const f of flights) drawFlight(f);
     cx.strokeStyle = "#9c86ff";
     for (const g of rings) {
       cx.globalAlpha = Math.max(0, g.al);
@@ -812,28 +917,40 @@ void main(){
   sheet.setAttribute("role", "region");
   sheet.setAttribute("aria-label", "Lumi 的建议");
   doc.body.append(sheet);
-  const holder = doc.querySelector(".suggestions");
-  // the first two become bubbles; any others stay as cards on the page
-  const cards = [];
-  for (const art of holder ? Array.from(holder.querySelectorAll(".suggestion")) : []) {
-    const form = art.querySelector('form[action$="/keep"]');
-    const m = form ? /^\/suggestions\/([A-Za-z0-9_]+)\/keep$/.exec(form.getAttribute("action") || "") : null;
-    if (!m || cards.length >= SLOTS.length) continue;
-    art.classList.add("in-bubble");
-    cards.push({ id: m[1], title: art.dataset.title || "", moved: art.dataset.moved || "", art, form });
+  const panelOn = () => !sheet.hidden && sheet.classList.contains("on");
+  // 几个泡泡一起来：都到位了再露出按钮，不从按钮后面穿过
+  let arriving = false;
+  let arriveBy = 0;
+  let buds = 0;
+  function budLater(card, delay) {
+    arriving = true;
+    arriveBy = Math.max(arriveBy, performance.now() + delay + 5000);
+    buds += 1;
+    setTimeout(() => {
+      buds -= 1;
+      addBubble(card, true);
+    }, delay);
+  }
+  // the first three become bubbles; any others stay as cards on the page
+  const bubbles = () => B.filter((b) => b.kind === "decide" && !b.dead && b.state !== "pop");
+  function readCards() {
+    return Array.from(doc.querySelectorAll(".suggestions .suggestion[data-moved]")).map((art) => ({
+      id: art.dataset.id || "", title: art.dataset.title || "", moved: art.dataset.moved || "", todo: art.dataset.todo || "", art,
+    }));
   }
   function freeSlot() {
-    const used = new Set(B.filter((b) => b.si !== undefined && !b.dead).map((b) => b.si));
+    const used = new Set(bubbles().map((b) => b.si));
     for (let i = 0; i < SLOTS.length; i++) if (!used.has(i)) return i;
     return null;
   }
   function addBubble(card, bud) {
     const si = freeSlot();
-    if (si === null) return;
-    const b = mk({ kind: "decide", card, si, r0: 88, film: 1, glow: 0.85, state: bud ? "bud" : "live", bt: 0, r: bud ? 0 : 26 });
+    if (si === null || !card.art.isConnected) return;
+    card.art.classList.add("in-bubble");
+    const b = mk({ kind: "decide", card, si, film: 1, glow: 0.85, state: bud ? "bud" : "live", bt: 0, r: bud ? 0 : 26 });
     homes();
-    b.lw = b.r0 * sc;
-    b.tr = b.lw;
+    b.lw = mobile() ? 57 : 74;
+    b.tr = bubbleSize(b);
     if (!bud) {
       b.x = b.hx;
       b.y = b.hy;
@@ -843,11 +960,8 @@ void main(){
     lab.type = "button";
     lab.className = "lumi-bl decide";
     const what = doc.createElement("i");
-    what.textContent = card.title;
     const moved = doc.createElement("b");
-    moved.textContent = card.moved;
     lab.append(what, moved);
-    lab.setAttribute("aria-label", `待确认：${card.title}，${card.moved}`);
     lab.style.width = lab.style.height = 2 * b.lw + "px";
     lab.addEventListener("pointerenter", () => {
       b.hover = true;
@@ -855,43 +969,95 @@ void main(){
     lab.addEventListener("pointerleave", () => {
       b.hover = false;
     });
-    lab.addEventListener("click", (event) => popBubble(b, event));
+    lab.addEventListener("click", () => pickBubble(b));
     layer.insertBefore(lab, tip);
     b.lab = lab;
-    const link = card.art.querySelector("a[href]");
-    const ask = doc.createElement("div");
-    ask.className = "lumi-ask";
-    if (link) ask.append(link.cloneNode(true));
-    const keep = doc.createElement("button");
-    keep.type = "button";
-    keep.textContent = "保持不变";
-    keep.addEventListener("click", () => card.form.requestSubmit());
-    ask.append(keep);
-    layer.insertBefore(ask, tip);
-    b.ask = ask;
+    b.ask = doc.createElement("div");
+    b.ask.className = "lumi-ask";
+    layer.insertBefore(b.ask, tip);
+    dress(b, card);
   }
-  function popBubble(b, event) {
-    if (b.state !== "live") return;
-    let hx = 0;
-    let hy = -0.7;
-    if (event && event.clientX) {
-      hx = (event.clientX - b.x) / b.r;
-      hy = (event.clientY - b.y) / b.r;
-      const l = Math.hypot(hx, hy);
-      if (l > 0.9) {
-        hx *= 0.9 / l;
-        hy *= 0.9 / l;
+  // 标题只在空格处换行；一段太长放不下，先把字缩小一点，还不行才拆开
+  function fitTitle(node) {
+    node.classList.remove("cut");
+    node.style.fontSize = "";
+    for (let px = parseFloat(getComputedStyle(node).fontSize) - 0.5; node.scrollWidth > node.clientWidth && px >= 9.5; px -= 0.5) node.style.fontSize = px + "px";
+    if (node.scrollWidth > node.clientWidth) node.classList.add("cut");
+  }
+  // 泡泡上的字和按钮，都从卡片里来
+  function dress(b, card) {
+    b.card = card;
+    card.art.classList.add("in-bubble");
+    b.lab.querySelector("i").textContent = card.title;
+    b.lab.querySelector("b").textContent = card.moved;
+    b.lab.setAttribute("aria-label", `待确认：${card.title}，${card.moved}`);
+    fitTitle(b.lab.querySelector("i"));
+    b.ask.replaceChildren();
+    for (const node of card.art.querySelectorAll(":scope > form, :scope > a")) {
+      if (node.querySelector('input:not([type="hidden"])')) {
+        const say = doc.createElement("button");
+        say.type = "button";
+        say.className = "main";
+        say.textContent = "说一句";
+        say.addEventListener("click", () => openSheet(card));
+        b.ask.append(say);
+        continue;
       }
+      if (node instanceof HTMLAnchorElement) {
+        const link = node.cloneNode(true);
+        link.removeAttribute("class");
+        b.ask.append(link);
+        continue;
+      }
+      const real = node.querySelector("button");
+      const twin = doc.createElement("button");
+      twin.type = "button";
+      twin.textContent = real.textContent;
+      if (real.classList.contains("btn-primary")) twin.className = "main";
+      twin.addEventListener("click", () => node.requestSubmit(real));
+      b.ask.append(twin);
     }
-    b.hpx = hx;
-    b.hpy = hy;
+    const skip = card.art.querySelector("[data-skip]");
+    if (skip) {
+      const twin = doc.createElement("button");
+      twin.type = "button";
+      twin.textContent = skip.textContent;
+      twin.addEventListener("click", () => skip.click());
+      b.ask.append(twin);
+    }
+  }
+  // 点别的泡泡，它换到最前面；点最前面这个，看完整的说明
+  function pickBubble(b) {
+    if (b.state !== "live") return;
+    if (W <= 864 || b.si === 0) {
+      openSheet(b.card);
+      return;
+    }
+    bringFront(b);
+  }
+  function bringFront(b) {
+    const front = bubbles().find((item) => item.si === 0);
+    if (front) front.si = b.si;
+    b.si = 0;
+  }
+  function popBubble(b) {
+    if (b.state === "pop") return;
+    b.hpx = 0;
+    b.hpy = -0.7;
     b.state = "pop";
     b.pt = 0;
     b.hole = 0.01;
-    const card = b.card;
-    setTimeout(() => openSheet(card.art), 160);
+    const next = bubbles().sort((left, right) => left.si - right.si)[0];
+    if (b.si === 0 && next && !mobile()) setTimeout(() => {
+      if (!bubbles().some((item) => item.si === 0)) next.si = 0;
+    }, 500);
   }
-  function openSheet(art) {
+  let sheetHome = null;
+  function openSheet(card) {
+    if (!sheet.hidden) putBack();
+    const { art } = card;
+    sheetHome = doc.createComment("card");
+    art.before(sheetHome);
     art.classList.remove("in-bubble");
     sheet.replaceChildren();
     const close = doc.createElement("button");
@@ -902,29 +1068,239 @@ void main(){
     sheet.append(close, art);
     sheet.hidden = false;
     requestAnimationFrame(() => requestAnimationFrame(() => sheet.classList.add("on")));
-    const first = art.querySelector("a, button");
+    const first = art.querySelector('input:not([type="hidden"]), button, a');
     if (first instanceof HTMLElement) first.focus({ preventScroll: true });
+    // 手机上：选项在下面，要改的那一条同时露在上面
+    const row = mobile() ? rowOf(card.todo) : null;
+    if (row === null) return;
+    const r = row.getBoundingClientRect();
+    const low = H - sheet.offsetHeight - 24;
+    if (r.top < 90 || r.bottom > low) scrollBy({ top: (r.top + r.bottom) / 2 - (90 + low) / 2, behavior: RM ? "auto" : "smooth" });
+  }
+  function putBack() {
+    const art = sheet.querySelector(".suggestion");
+    if (art && sheetHome && sheetHome.isConnected) sheetHome.replaceWith(art);
+    if (art && bubbles().some((b) => b.card.art === art)) art.classList.add("in-bubble");
+    sheetHome = null;
+    sheet.hidden = true;
   }
   function closeSheet() {
     if (sheet.hidden) return;
     sheet.classList.remove("on");
     setTimeout(() => {
-      const art = sheet.querySelector(".suggestion");
-      if (art && holder) holder.append(art);
-      sheet.hidden = true;
-    }, 380);
+      if (!sheet.classList.contains("on")) putBack();
+    }, RM ? 0 : 380);
   }
   function placeCards(withBud) {
     const seen = new Set(store.get("seen", []));
+    const cards = readCards().slice(0, SLOTS.length);
     let delay = withBud ? 900 : 300;
     for (const card of cards) {
-      const fresh = !seen.has(card.id);
-      if (fresh || withBud) {
-        setTimeout(() => addBubble(card, true), delay);
+      card.art.classList.add("in-bubble");
+      if (!seen.has(card.id) || withBud) {
+        budLater(card, delay);
         delay += 800;
       } else addBubble(card, false);
     }
     store.set("seen", cards.map((c) => c.id).concat(Array.from(seen)).slice(0, 200));
+    setTimeout(() => emit("ready"), delay + 900);
+  }
+
+  /* ---------- one tap: change it on the spot, no page load ---------- */
+  const IN_PLACE = /^\/(suggestions\/[a-z0-9_]+\/(change|replay|keep|view)|todos\/[a-z0-9_]+\/(done|undo-done)|undo\/[a-z0-9_]+|chat)$/;
+  let acting = false;
+  const plain = (html) => html.replace(/(name="nonce" value=")[^"]*/g, "$1").replace(/ in-bubble/g, "");
+  const keyOf = (node) => (node.tagName === "H1" ? "h1" : node.className.split(" ")[0] || node.tagName);
+  const rowOf = (id) => (id ? doc.getElementById("todo-" + id) : null);
+
+  /** 用新页面换掉看板上变了的部分；没变的不动，泡泡跟着增减 */
+  function syncBoard(html, lit) {
+    const next = new DOMParser().parseFromString(html, "text/html");
+    const main = next.querySelector("main");
+    const cols = doc.querySelector(".board-cols");
+    if (!main || !cols || next.body.dataset.page !== "board") return false;
+    if (!sheet.hidden) putBack();
+    const old = new Map(Array.from(cols.querySelectorAll(":scope > div > :not(.lumi-field)")).map((node) => [keyOf(node), node]));
+    const asking = doc.querySelector('.suggestion[data-kind="done"]:not([data-gone])');
+    const was = lit ? rowOf(lit) : null;
+    const wasLabel = was ? was.querySelector('[class^="label-"]') : null;
+    const sides = [[cols.querySelector(".col-l"), []], [cols.querySelector(".col-r"), field ? [field] : []]];
+    for (const fresh of boardBlocks(main)) {
+      const key = keyOf(fresh);
+      // 你还没回答的「怎么样了」，不因为别的事刷新就不见
+      if (key === "suggestions" && asking && !fresh.querySelector('[data-kind="done"]')) fresh.querySelector("h2").after(asking);
+      const have = old.get(key);
+      for (const d of fresh.querySelectorAll("details")) if (have && have.querySelector("details[open]:not(.menu)") && !d.matches(".menu")) d.open = true;
+      const keep = have && plain(have.outerHTML) === plain(fresh.outerHTML);
+      sides[fresh.matches(".news") ? 1 : 0][1].push(keep ? have : doc.importNode(fresh, true));
+    }
+    // 只看在列表里的位置：整块上下移动时不滑
+    const spot = (a) => a.parentElement.offsetTop - a.closest("ul").offsetTop;
+    const spots = new Map(Array.from(doc.querySelectorAll(".news-list li > a")).map((a) => [a.textContent, spot(a)]));
+    for (const [side, nodes] of sides) if (nodes.some((node, i) => side.children[i] !== node) || side.children.length !== nodes.length) side.replaceChildren(...nodes);
+    if (asking && !asking.isConnected) {
+      const home = doc.querySelector(".suggestions");
+      if (home) home.append(asking);
+    }
+    // 早报换了顺序：各自滑到新位置
+    for (const a of RM ? [] : doc.querySelectorAll(".news-list li > a")) {
+      const by = (spots.get(a.textContent) ?? NaN) - spot(a);
+      if (Math.abs(by) > 2) a.parentElement.animate([{ transform: `translateY(${by}px)` }, { transform: "none" }], { duration: 700, easing: "cubic-bezier(.3,.8,.2,1)" });
+    }
+    const row = rowOf(lit);
+    if (row && was) {
+      const label = row.querySelector('[class^="label-"]');
+      row.classList.add("lit");
+      if (label && wasLabel && label.textContent !== wasLabel.textContent) {
+        const gone = doc.createElement("s");
+        gone.textContent = wasLabel.textContent;
+        label.before(gone);
+        setTimeout(() => gone.remove(), 3200);
+      }
+      setTimeout(() => row.classList.remove("lit"), 3200);
+    }
+    for (const node of doc.querySelectorAll("body > .toast")) node.remove();
+    const said = next.querySelector("body > .toast");
+    if (said) doc.body.append(doc.importNode(said, true));
+    syncBubbles();
+    emit("synced");
+    return true;
+  }
+  function syncBubbles() {
+    if (phase !== "app") return;
+    const cards = readCards();
+    const byId = new Map(cards.map((card) => [card.id, card]));
+    for (const b of bubbles()) {
+      const card = byId.get(b.card.id);
+      if (!card) popBubble(b);
+      else {
+        dress(b, card);
+        byId.delete(b.card.id);
+      }
+    }
+    let delay = 500;
+    for (const card of byId.values()) {
+      if (bubbles().length + (delay - 500) / 800 >= SLOTS.length) break;
+      card.art.classList.add("in-bubble");
+      budLater(card, delay);
+      delay += 800;
+    }
+    store.set("seen", cards.map((c) => c.id).concat(store.get("seen", [])).slice(0, 200));
+  }
+  async function inView(node) {
+    const r = node.getBoundingClientRect();
+    if (r.top > 90 && r.bottom < H - 120) return;
+    node.scrollIntoView({ block: "center", behavior: RM ? "auto" : "smooth" });
+    let last = NaN;
+    for (let i = 0; i < 24; i++) {
+      await wait(50);
+      const y = node.getBoundingClientRect().top;
+      if (y === last) return;
+      last = y;
+    }
+  }
+  async function act(form, card) {
+    acting = true;
+    const url = form.getAttribute("action") || "";
+    const bubble = card ? bubbles().find((b) => b.card.art === card) : null;
+    const body = new URLSearchParams(new FormData(form));
+    if (/\/done$/.test(url)) play("check");
+    let html = "";
+    let at = "";
+    try {
+      const res = await fetch(url, { method: "POST", body });
+      if (!res.ok) throw new Error(String(res.status));
+      html = await res.text();
+      at = new URL(res.url).pathname + new URL(res.url).search;
+    } catch {
+      // 没办成就按普通网页的方式再交一次；编号相同，不会做两遍
+      acting = false;
+      form.dataset.lumiGo = "1";
+      form.requestSubmit();
+      return;
+    }
+    if (!at.startsWith("/chat") && !/^\/(\?|$)/.test(at)) {
+      location.href = at;
+      return;
+    }
+    const pressed = sheet.hidden ? null : form.getBoundingClientRect();
+    const lit = card ? card.dataset.todo || "" : (/^\/todos\/([a-z0-9_]+)\//.exec(url) || [])[1] || "";
+    closeSheet();
+    const row = at.startsWith("/chat") ? null : rowOf(lit);
+    if (bubble) {
+      const from = pressed ? { x: pressed.left + pressed.width / 2, y: pressed.top + pressed.height / 2 } : { x: bubble.x, y: bubble.y };
+      popBubble(bubble);
+      if (row) {
+        await inView(row);
+        await flyTo(from, row);
+      }
+    }
+    if (at.startsWith("/chat")) {
+      if (card) {
+        card.dataset.gone = "1";
+        card.remove();
+      }
+      loadChat(at);
+      openChat();
+    } else if (!syncBoard(html, lit)) location.href = at;
+    acting = false;
+    emit("acted", { url });
+  }
+  if (onBoard) {
+    actInPlace = (form) => {
+      const url = form.getAttribute("action") || "";
+      const card = form.closest(".suggestion[data-moved]");
+      if (!IN_PLACE.test(url) && card === null && form.dataset.live === undefined) return false;
+      if (!acting) act(form, card);
+      return true;
+    };
+    doc.addEventListener("click", (event) => {
+      const link = event.target instanceof Element ? event.target.closest("a[data-skip]") : null;
+      if (link === null) return;
+      event.preventDefault();
+      const art = link.closest(".suggestion");
+      closeSheet();
+      const b = bubbles().find((item) => item.card.art === art);
+      if (b) popBubble(b);
+      art.dataset.gone = "1";
+      setTimeout(() => art.remove(), 400);
+      emit("skipped");
+    });
+    // 别的脚本可以请看板重新取一次内容，或者再放一遍开屏
+    doc.addEventListener("lumi:refresh", async (event) => {
+      const { html, lit = "" } = event.detail || {};
+      try {
+        if (html) syncBoard(html, lit);
+        else {
+          const res = await fetch("/");
+          if (res.ok) syncBoard(await res.text(), lit);
+        }
+      } catch {
+        /* 下次再说 */
+      }
+    });
+    doc.addEventListener("lumi:intro", (event) => {
+      const { html, ask = false } = event.detail || {};
+      closeChat();
+      frame.classList.remove("in");
+      frame.removeAttribute("src");
+      if (!sheet.hidden) putBack();
+      if (phase !== "app") return;
+      for (const b of B) if (b !== lumi) b.dead = true;
+      if (!RM) startIntro();
+      if (html) syncBoard(html, "");
+      if (RM) {
+        placeCards(true);
+        emit("awake");
+      } else if (!ask) enterIntro(S.on);
+    });
+    doc.addEventListener("lumi:beat", () => {
+      if (phase !== "app") return;
+      thump(0.5, false);
+      setTimeout(() => thump(0.4, true), 250);
+    });
+    doc.addEventListener("lumi:close", closeChat);
+    doc.addEventListener("lumi:warm", warmChat);
   }
 
   /* ---------- hover: Lumi introduces itself, typing fast ---------- */
@@ -971,8 +1347,10 @@ void main(){
     const spans = bubbleLink ? Array.from(bubbleLink.querySelectorAll("span")).map((s) => (s.textContent || "").trim()) : [];
     return [spans[0] || "我是 Lumi。", spans[1] || "", ""];
   }
+  // 有脚本替你演示时，光泡不自己冒话
+  const quiet = () => doc.body.dataset.tip === "off";
   function showTip() {
-    if (phase !== "app" || chatOpen) return;
+    if (phase !== "app" || chatOpen || quiet()) return;
     clearTimeout(tipHide);
     lumi.hover = true;
     if (tipOn && tip.classList.contains("on")) return;
@@ -987,6 +1365,7 @@ void main(){
       tipOn = false;
     }, delay);
   }
+  for (const name of ["pointerenter", "pointerdown", "focus"]) hit.addEventListener(name, warmChat);
   hit.addEventListener("pointerenter", showTip);
   hit.addEventListener("pointerleave", () => hideTip());
   hit.addEventListener("focus", showTip);
@@ -1001,6 +1380,11 @@ void main(){
   chatBox.innerHTML = '<div class="lumi-chat-h"><strong><span class="lumi-dot"></span>Lumi</strong><button type="button" data-a="focus">专注</button><button type="button" data-a="full">全屏</button><button type="button" data-a="close" aria-label="关闭对话">✕</button></div>';
   const frame = doc.createElement("iframe");
   frame.title = "和 Lumi 对话";
+  // 对话页收拾好再露出来，不闪一下整页的样子
+  frame.addEventListener("load", () => {
+    frame.classList.add("in");
+    frame.contentWindow.addEventListener("pagehide", () => frame.classList.remove("in"));
+  });
   chatBox.append(frame);
   const veil = doc.createElement("div");
   veil.className = "lumi-veil";
@@ -1027,11 +1411,31 @@ void main(){
     chatBox.style.left = Math.max(12, x) + "px";
     chatBox.style.top = Math.max(64, y) + "px";
   }
-  function openChat() {
-    if (chatOpen) return;
-    chatOpen = true;
+  // 先把对话取好，再展开：面板不会先空着
+  let opening = 0;
+  function loadChat(href) {
+    if (!chatOpen) chatBox.classList.add("warm");
+    chatBox.hidden = false;
+    placeChat();
+    frame.classList.remove("in");
+    frame.setAttribute("src", href);
+  }
+  function warmChat() {
+    if (!frame.getAttribute("src")) loadChat(chatHref());
+  }
+  async function openChat() {
+    if (chatOpen || opening) return;
+    const my = (opening = performance.now());
     hideTip(0);
-    if (!frame.getAttribute("src")) frame.setAttribute("src", chatHref());
+    warmChat();
+    busy = 1;
+    // 网络太慢就不等了，最多 4 秒
+    while (opening === my && !frame.classList.contains("in") && performance.now() - my < 4000) await wait(40);
+    if (opening !== my) return;
+    opening = 0;
+    busy = 0;
+    chatOpen = true;
+    chatBox.classList.remove("warm");
     chatBox.hidden = false;
     placeChat();
     kick(lumi, 0, 0.05);
@@ -1041,6 +1445,8 @@ void main(){
     }
   }
   function closeChat() {
+    if (opening) busy = 0;
+    opening = 0;
     if (!chatOpen) return;
     chatOpen = false;
     chatBox.hidden = true;
@@ -1140,6 +1546,7 @@ void main(){
     if (phase !== "wait") return;
     setSound(withSound);
     intro.classList.add("go");
+    emit("begin");
     phase = "beat";
     // 声音没到就等一下，最多 1.5 秒，不让心跳空跳
     if (withSound) Promise.race([loadSounds(), new Promise((done) => setTimeout(done, 1500))]).then(startBeats);
@@ -1176,6 +1583,7 @@ void main(){
     lumi.x = lumi.hx;
     lumi.y = lumi.hy;
     lumi.vx = lumi.vy = 0;
+    emit("awake");
     placeCards(true);
   }
   function skipIntro() {
@@ -1188,6 +1596,7 @@ void main(){
     lumi.x = lumi.hx;
     lumi.y = lumi.hy;
     lumi.alpha = 1;
+    emit("awake");
     placeCards(false);
   }
   function startIntro() {
@@ -1235,7 +1644,10 @@ void main(){
   lumi.y = lumi.hy;
   lumi.r = lumi.tbase || 36;
   if (onBoard && !RM && store.get("intro", "") !== today()) startIntro();
-  else if (onBoard) placeCards(false);
+  else if (onBoard) {
+    placeCards(false);
+    emit("awake");
+  }
   let last = performance.now();
   function frameLoop(now) {
     const dt = Math.min(0.033, (now - last) / 1000);

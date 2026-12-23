@@ -133,7 +133,7 @@ describe("ask bar at top", () => {
     expect(toState).toContain("visibility: hidden");
     const reduced = braceBlock(css, "@media (prefers-reduced-motion: reduce)");
     const toastRule = /\.toast\s*\{[^}]*\}/.exec(reduced)?.[0] ?? "";
-    expect(toastRule).toContain("visibility: hidden");
+    expect(toastRule).toContain("animation-delay: var(--undo-wait)");
     const askRule = /\.ask\s*\{[^}]*\}/.exec(css)?.[0] ?? "";
     expect(askRule).toContain("margin-bottom: var(--space-md)");
     expect(askRule).not.toContain("position: fixed");

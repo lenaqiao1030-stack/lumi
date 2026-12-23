@@ -71,6 +71,8 @@
     ["做完了，接上下一步", "打勾后它只问一句。你说结果，它记进目标，也排好下一件待办。", [
       { forward: "reminder" }, { go: "/" }, { look: ".reminder", ms: 2600 },
       { click: '.todo-row form[action$="/done"] button', row: "报名" },
+      // 「怎么样了？」现在是泡泡，先点开才有输入框
+      { click: '.lumi-bl[style*="pointer-events: auto"]', unless: '.lumi-sheet [name="text"]', stay: true },
       { type: `报名成功，大会${day(30)}上午 9 点开始` }, { click: SEND }, { click: CONFIRM, last: true },
       { look: "article:last-of-type", ms: 2600 }, { go: "/" }, { look: ".goals", ms: 2600 },
     ]],
@@ -319,6 +321,12 @@ main>form:has(textarea){bottom:calc(var(--lg-h,170px) + 22px)!important}
     save();
     draw();
   }
+  // 按钮现在当场生效、不换页；这份演示靠换页接下一步，所以按普通网页的方式提交
+  function reloads(node) {
+    if (node.type !== "submit" || !node.form) return false;
+    node.form.submit();
+    return true;
+  }
   let marked = null;
   function unmark() {
     if (marked) marked.classList.remove("lg-t");
@@ -411,9 +419,10 @@ main>form:has(textarea){bottom:calc(var(--lg-h,170px) + 22px)!important}
         node.scrollIntoView({ block: "center", behavior: RM ? "auto" : "smooth" });
         marked = node;
         node.classList.add("lg-t");
-        node.addEventListener("click", () => {
+        node.addEventListener("click", (event) => {
           if (my !== run) return;
           next(my);
+          if (reloads(node)) event.preventDefault();
           if (a.stay) setTimeout(go, 700);
         }, { once: true, capture: true });
         return;
@@ -421,7 +430,7 @@ main>form:has(textarea){bottom:calc(var(--lg-h,170px) + 22px)!important}
       if (!(await point(node, my))) return;
       helped = false;
       next(my);
-      node.click();
+      if (!reloads(node)) node.click();
       if (!a.stay) return;
       if (!(await hold(900, my))) return;
     }

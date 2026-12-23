@@ -1,5 +1,5 @@
 diff --git a/src/cloud/db.ts b/src/cloud/db.ts
-index c0a9e26..7146640 100644
+index c5307bf..894b410 100644
 --- a/src/cloud/db.ts
 +++ b/src/cloud/db.ts
 @@ -26,7 +26,8 @@ export interface CloudDb {
@@ -12,19 +12,19 @@ index c0a9e26..7146640 100644
    saveReport(report: SharedReport): Promise<void>;
  }
  
-@@ -139,9 +140,8 @@ export function createSupabaseDb(options: {
+@@ -152,9 +153,8 @@ export function createSupabaseDb(options: {
      async addUsage(day, tokens) {
-       return z.number().parse(await call("记用量", "POST", "rpc/add_usage", { p_day: day, p_tokens: tokens }));
+       return call("记用量", z.number(), "POST", "rpc/add_usage", { p_day: day, p_tokens: tokens });
      },
 -    async latestReport() {
--      const rows = z.array(reportRow).parse(await call("读早报", "GET", "shared_reports?select=day,content&order=day.desc&limit=1"));
+-      const rows = await call("读早报", z.array(reportRow), "GET", "shared_reports?select=day,content&order=day.desc&limit=1");
 -      return rows[0] ?? null;
 +    async recentReports() {
-+      return z.array(reportRow).parse(await call("读早报", "GET", "shared_reports?select=day,content&order=day.desc&limit=5"));
++      return call("读早报", z.array(reportRow), "GET", "shared_reports?select=day,content&order=day.desc&limit=5");
      },
      async saveReport(report) {
-       await call("存早报", "POST", "shared_reports?on_conflict=day", report, "resolution=merge-duplicates,return=minimal");
-@@ -159,7 +159,7 @@ export function createMemoryDb(invites: readonly MemoryInvite[]): CloudDb {
+       await call("存早报", NOTHING, "POST", "shared_reports?on_conflict=day", report, "resolution=merge-duplicates,return=minimal");
+@@ -172,7 +172,7 @@ export function createMemoryDb(invites: readonly MemoryInvite[]): CloudDb {
    const visitors = new Map<string, { id: string; code: string; used: number }>();
    const files = new Map<string, Map<string, string>>();
    const usage = new Map<string, number>();
@@ -33,7 +33,7 @@ index c0a9e26..7146640 100644
    const inviteOf = (code: string): MemoryInvite | undefined => invites.find((item) => item.code === code);
    const byId = (id: string): { id: string; code: string; used: number } | undefined => [...visitors.values()].find((item) => item.id === id);
    return {
-@@ -207,11 +207,11 @@ export function createMemoryDb(invites: readonly MemoryInvite[]): CloudDb {
+@@ -220,11 +220,11 @@ export function createMemoryDb(invites: readonly MemoryInvite[]): CloudDb {
        usage.set(day, total);
        return total;
      },
@@ -49,10 +49,10 @@ index c0a9e26..7146640 100644
    };
  }
 diff --git a/src/cloud/main.ts b/src/cloud/main.ts
-index 9e3f99c..ffca897 100644
+index edc8366..7aa2626 100644
 --- a/src/cloud/main.ts
 +++ b/src/cloud/main.ts
-@@ -64,6 +64,7 @@ function buildCloud(): CloudHandler | null {
+@@ -67,6 +67,7 @@ function buildCloud(): CloudHandler | null {
      model,
      search,
      secrets: [env.LUMI_LLM_API_KEY, env.LUMI_SEARCH_API_KEY, env.SUPABASE_SECRET_KEY],
@@ -168,10 +168,10 @@ index e60bb2a..a767c5a 100644
      cached = report;
      try {
 diff --git a/tests/cloud/cloud-parts.test.ts b/tests/cloud/cloud-parts.test.ts
-index d624725..fb49c1a 100644
+index 9fb15f3..5478652 100644
 --- a/tests/cloud/cloud-parts.test.ts
 +++ b/tests/cloud/cloud-parts.test.ts
-@@ -122,7 +122,7 @@ describe("P-37 真实版：数据库、额度、早报", () => {
+@@ -164,7 +164,7 @@ describe("P-37 真实版：数据库、额度、早报", () => {
      const used = complete.mock.calls.length;
      await reports.today();
      expect(complete.mock.calls.length).toBe(used);
@@ -180,7 +180,7 @@ index d624725..fb49c1a 100644
  
      await withCloud(async ({ visitor }) => {
        const clients: CloudClient[] = [visitor(), visitor()];
-@@ -133,4 +133,65 @@ describe("P-37 真实版：数据库、额度、早报", () => {
+@@ -175,4 +175,65 @@ describe("P-37 真实版：数据库、额度、早报", () => {
        }
      }, { db, reports });
    });

@@ -196,7 +196,7 @@ describe("P-50 线上早报", () => {
       fail = true;
       now = beijing("2026-12-24T07:01:00");
       await reports.today();
-      expect((await client.get("/")).body).toContain("新闻生成失败");
+      expect((await client.get("/")).body).toContain("今天的早报没写成，明天再来看。");
     }, { db, reports, now: () => now });
   });
 

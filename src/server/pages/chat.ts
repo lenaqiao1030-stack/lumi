@@ -109,7 +109,7 @@ function cardActions(messageId: string, csrf: string, primary: string, secondary
   return confirm + decline;
 }
 
-function goalCard(message: Message, data: Record<string, unknown>, csrf: string): string {
+function goalCard(message: Message, data: Record<string, unknown>, now: Date, csrf: string): string {
   const card = message.card;
   if (card === null || card.kind !== "goal") return "";
   const title = textOf(data, "title") ?? "";
@@ -118,7 +118,7 @@ function goalCard(message: Message, data: Record<string, unknown>, csrf: string)
   const watch = nullableText(data, "withGoalWatch");
   const parts = [
     line(COPY.chatGoal, title),
-    line(COPY.chatDeadline, deadline === null ? COPY.chatNoDeadline : deadline),
+    line(COPY.chatDeadline, deadline === null ? COPY.chatNoDeadline : dayLabel(deadline, now)),
   ];
   if (rows.length > 0) {
     parts.push(`<p>${escapeHtml(COPY.chatContext)}</p>`);
@@ -205,7 +205,7 @@ function editRows(data: Record<string, unknown>, goals: readonly Goal[], now: Da
   const from = isRecord(data.from) ? data.from : {};
   const rows: string[] = [];
   for (const key of Object.keys(changes)) {
-    const show = (value: string | null): string => (key === "until" && value !== null ? dayLabel(value, now) : shown(value, goals));
+    const show = (value: string | null): string => ((key === "until" || key === "deadline") && value !== null ? dayLabel(value, now) : shown(value, goals));
     const before = show(nullableText(from, key));
     const afterValue = changes[key];
     const after = show(afterValue === null || typeof afterValue === "string" ? afterValue : null);
@@ -387,7 +387,7 @@ function renderCard(
   let body = "";
   if (card.kind === "memory_saved" || card.kind === "forgotten") body = memoryCard(card.kind, card.data, csrf, undoActive);
   else if (!isRecord(card.data)) body = "";
-  else if (card.kind === "goal") body = goalCard(message, card.data, csrf);
+  else if (card.kind === "goal") body = goalCard(message, card.data, now, csrf);
   else if (card.kind === "todo") body = todoCard(message, card.data, goals, now, csrf);
   else if (card.kind === "watch") body = watchCard(message, card.data, now, defaultDays, csrf);
   else if (card.kind === "edit") body = editCard(message, card.data, goals, todos, watches, now, csrf);

@@ -408,7 +408,7 @@ export function createHandler(ctx: HandlerContext): (req: AppRequest) => Promise
     if (latest === undefined) return { body: newsParagraph(COPY.newsEmpty), drawer: "", bubble: true };
     const report = loadReport(latest.reportId);
     if (report === null || latest.reportId === null) {
-      return { body: newsParagraph(COPY.newsFailed), drawer: "", bubble: true };
+      return { body: newsParagraph(latest.date < localDate(ctx.clock.now()) ? COPY.newsEmpty : COPY.newsFailed), drawer: "", bubble: true };
     }
     return {
       body: renderNewsList(report, "/", relatedNews(report)),
@@ -793,7 +793,8 @@ export function createHandler(ctx: HandlerContext): (req: AppRequest) => Promise
   }
 
   async function postChat(fields: URLSearchParams): Promise<AppResponse> {
-    const text = (fields.get("text") ?? "").trim();
+    // 整页提交时浏览器把换行写成 \r\n
+    const text = (fields.get("text") ?? "").replace(/\r\n?/g, "\n").trim();
     if (text.length === 0 || textChars(text) > 500) return badForm();
     const resolved = resolveCtx(fields.get("ctx"));
     const context = resolved === null ? null : { kind: resolved.kind, id: resolved.id };
@@ -1011,7 +1012,7 @@ export function createHandler(ctx: HandlerContext): (req: AppRequest) => Promise
       if (found === undefined) return notFound();
       const path = "/news/" + found.id;
       const report = loadReport(found.reportId);
-      const newsBody = report === null ? newsParagraph(COPY.newsFailed) : renderNewsList(report, path, relatedNews(report));
+      const newsBody = report === null ? newsParagraph(found.date < localDate(ctx.clock.now()) ? COPY.newsFailedPast : COPY.newsFailed) : renderNewsList(report, path, relatedNews(report));
       const drawer = report === null ? "" : newsDrawer(report, without(path, target.query, "news"), target.query);
       const bubble = report === null || found.reportId === null ? true : newsBubble(found.reportId, report, target.query);
       return html(200, renderNewsDetailPage({ ...frame, date: found.date, newsBody, drawer, bubble }));

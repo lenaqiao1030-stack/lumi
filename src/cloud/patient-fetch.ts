@@ -1,13 +1,12 @@
 import { z } from "zod";
 import { markCallRejected } from "../billing/call-boundary.js";
+import { PROVIDER_NO_QUOTA } from "../model/busy.js";
 
 /** 对方忙的时候等一下再试。在一次调用里面重试，所以只占一次预留。 */
 
 const WAITS_MS = [1_500, 4_000] as const;
 const MAX_WAIT_MS = 8_000;
 const JITTER_MS = 500;
-/** 欠费或余额不足，再试也没有用 */
-const NO_QUOTA = "exceeded_current_quota_error";
 /** 类型要写进日志，只收短代号 */
 const errorBody = z.object({ error: z.object({ type: z.string().regex(/^[a-z0-9_]{1,60}$/i) }) });
 
@@ -64,7 +63,7 @@ export function createPatientFetch(options: PatientFetchOptions): typeof fetch {
       const raw = await response.text().catch(() => "");
       const type = errorTypeOf(raw);
       const planned = WAITS_MS[count];
-      if (planned === undefined || type === NO_QUOTA) {
+      if (planned === undefined || type === PROVIDER_NO_QUOTA) {
         options.log(JSON.stringify({ event: "provider_rejected", status: response.status, type }));
         return new Response(raw, { status: response.status, headers: response.headers });
       }

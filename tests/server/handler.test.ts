@@ -189,7 +189,7 @@ describe("server handler", () => {
     expect(response.body).toContain("请求被拒绝");
   });
 
-  it("AC-8: reportId 为 null 时首页显示新闻生成失败", async () => {
+  it("AC-8: reportId 为 null 时首页说今天的早报没写成", async () => {
     const date = "2026-12-03";
     const { handler, store, port } = createHarness();
     store.write("briefings", briefingsFileSchema, {
@@ -205,7 +205,7 @@ describe("server handler", () => {
     });
     const response = await handler(getRequest("/", {}, port));
     expect(response.status).toBe(200);
-    expect(response.body).toContain("新闻生成失败");
+    expect(response.body).toContain("今天的早报没写成，明天再来看。");
   });
 
   it("AC-10: 往期列表、详情、404 与 405", async () => {
@@ -294,7 +294,7 @@ describe("server handler", () => {
     });
     const traversal = await harness.handler(getRequest("/", {}, harness.port));
     expect(traversal.status).toBe(200);
-    expect(traversal.body).toContain("新闻生成失败");
+    expect(traversal.body).toContain("今天的早报没写成，明天再来看。");
 
     harness.store.write("briefings", briefingsFileSchema, {
       version: 1,

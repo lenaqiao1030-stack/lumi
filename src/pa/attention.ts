@@ -95,10 +95,19 @@ export function alreadyAskedTimeChange(
   );
 }
 
-export function buildTimeChangeDraft(todo: Todo, run: Run): TimeChangeDraft | null {
+/** 建议改到的时间已经过去了：不再问「要不要改到那天」 */
+export function isPastProposal(proposed: { date: string | null; time: string | null }, now: Date): boolean {
+  if (proposed.date === null) return false;
+  if (proposed.date !== localDate(now)) return proposed.date < localDate(now);
+  const at = proposed.time === null ? null : atLocal(proposed.date, proposed.time);
+  return at !== null && at < now.getTime();
+}
+
+export function buildTimeChangeDraft(todo: Todo, run: Run, now: Date): TimeChangeDraft | null {
   if (run.status !== "ok" || run.timeChange === null || run.userId !== todo.userId) return null;
   if (todo.status !== "open" || todo.kind !== "once") return null;
   if (todo.date === run.timeChange.date && todo.time === run.timeChange.time) return null;
+  if (isPastProposal(run.timeChange, now)) return null;
   const headline = headlineFromBody(run.body);
   if (headline === null) return null;
   return {
@@ -234,6 +243,7 @@ export function visibleSuggestions(
       }
       if (item.todoId === null || !open.has(item.todoId)) return false;
       if (item.kind === "ready") return readyVisible(item, today, now);
+      if (item.kind === "time_change" && item.proposedDate !== null && (now === undefined ? item.proposedDate < today : isPastProposal({ date: item.proposedDate, time: item.proposedTime }, now))) return false;
       if (item.kind === "overdue" && !past.has(item.todoId)) return false;
       return onBoard(item, today);
     })

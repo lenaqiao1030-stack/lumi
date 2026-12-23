@@ -65,7 +65,8 @@ export const COPY = {
   boardStartTalk: "跟 Lumi 说",
   newsTitle: "AI 早报",
   newsEmpty: "今天的早报还没生成。",
-  newsFailed: "新闻生成失败",
+  newsFailed: "今天的早报没写成，明天再来看。",
+  newsFailedPast: "那天的早报没写成。",
   newsWriting: "今天的早报正在写，过几分钟再来看。",
   newsFor: (title: string) => "与「" + title + "」相关",
   newsForWhy: (kind: "goal" | "todo" | "watch", title: string, words: readonly string[]) =>

@@ -184,7 +184,8 @@ export async function openPanel(handler: Handler, port: number, saved = new Map<
   let ids = 0;
   let busy = 0;
   let broken: (req: Sent) => "before" | "after" | null = () => null;
-  const heard = new Map<string, (event: Record<string, unknown>) => void>();
+  const heard = new Map<string, ((event: Record<string, unknown>) => void)[]>();
+  const told: string[] = [];
   let hit: ((event: { target: El; submitter: El | null; preventDefault(): void }) => void) | null = null;
 
   const ask = (req: Sent, dest: string): Promise<AppResponse> => handler({
@@ -246,10 +247,10 @@ export async function openPanel(handler: Handler, port: number, saved = new Map<
     },
     addEventListener: (kind: string, run: never) => {
       if (kind === "submit") hit = run;
-      else heard.set(kind, run);
+      else heard.set(kind, [...(heard.get(kind) ?? []), run]);
     },
   };
-  const window = { top: {}, scrollTo: () => {} };
+  const window = { top: { postMessage: (data: { lumi: string }) => told.push(data.lumi) }, scrollTo: () => {} };
   vm.runInNewContext(readFileSync(join(process.cwd(), "public/lumi.js"), "utf8"), {
     document, window, URL, URLSearchParams,
     innerHeight: 500, scrollY: 500,
@@ -276,7 +277,7 @@ export async function openPanel(handler: Handler, port: number, saved = new Map<
     for (let quiet = 0; quiet < 5; quiet = busy === 0 ? quiet + 1 : 0) await new Promise((resolve) => setImmediate(resolve));
   };
   return {
-    html: first.body, saved, sent, native, went, find, press, settle,
+    html: first.body, saved, sent, told, native, went, find, press, settle,
     all: (selector: string) => doc.querySelectorAll(selector),
     box: () => {
       const box = find("textarea");
@@ -286,10 +287,10 @@ export async function openPanel(handler: Handler, port: number, saved = new Map<
     /** 在输入框里按一个键；返回浏览器自己会不会照常处理（换行） */
     key: (event: Record<string, unknown>): boolean => {
       let kept = true;
-      heard.get("keydown")?.({ key: "Enter", keyCode: 13, timeStamp: 5000, target: find("textarea"), ...event, preventDefault: () => { kept = false; } });
+      for (const run of heard.get("keydown") ?? []) run({ key: "Enter", keyCode: 13, timeStamp: 5000, target: find("textarea"), ...event, preventDefault: () => { kept = false; } });
       return kept;
     },
-    picked: (timeStamp: number) => heard.get("compositionend")?.({ timeStamp }),
+    picked: (timeStamp: number) => heard.get("compositionend")?.forEach((run) => run({ timeStamp })),
     send: () => press(find('form[action="/chat"]')),
     active: () => document.activeElement,
     delays: () => [...timers.values()].map((timer) => timer.ms),

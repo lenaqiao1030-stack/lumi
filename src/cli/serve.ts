@@ -452,6 +452,7 @@ export async function runServe(deps: CliDeps): Promise<number> {
               rules: parsedRules.rules,
               trace: traceFor(input.jobId),
               now: () => clock.now(),
+              quota: deps.hosted?.quota,
             }).finally(() => deps.hosted?.onChat(key, "finished"));
           },
     runCheck,

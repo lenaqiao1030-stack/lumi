@@ -89,7 +89,7 @@ function dayAfter(isoDate: string): string {
 describe("worker suggestions", () => {
   it("AC-1: 时间变化写入 time_change,headline 去掉 [sN] 并取前 40 字", async () => {
     const body = "甲".repeat(10) + "[s12]" + "甲".repeat(32);
-    const live = bootWatchCheck({ real: NOW, runCheck: async () => relevant("2026-12-15", "12:00", body) });
+    const live = bootWatchCheck({ real: NOW, runCheck: async () => relevant("2026-12-17", "12:00", body) });
     const todo = makeLinkedTodo();
     const before = structuredClone(todo);
     const watch = linkedTodoWatch(todo.id);
@@ -102,7 +102,7 @@ describe("worker suggestions", () => {
     expect(created?.kind).toBe("time_change");
     expect(created?.todoId).toBe(todo.id);
     expect(created?.runId).toBeTruthy();
-    expect(created?.proposedDate).toBe("2026-12-15");
+    expect(created?.proposedDate).toBe("2026-12-17");
     expect(created?.proposedTime).toBe("12:00");
     expect(created?.headline).toBe("甲".repeat(40));
     expect(created?.headline).not.toContain("[s");
@@ -123,7 +123,7 @@ describe("worker suggestions", () => {
 
     const bare = bootWatchCheck({
       real: NOW,
-      runCheck: async () => relevant("2026-12-15", "12:00", "没有待办[s1]"),
+      runCheck: async () => relevant("2026-12-17", "12:00", "没有待办[s1]"),
     });
     const bareWatch = makeActiveWatch();
     bare.store.write("watches", watchesFileSchema, { version: 1, items: [bareWatch] });
@@ -132,7 +132,7 @@ describe("worker suggestions", () => {
 
     const done = bootWatchCheck({
       real: NOW,
-      runCheck: async () => relevant("2026-12-15", "12:00", "已经完成[s1]"),
+      runCheck: async () => relevant("2026-12-17", "12:00", "已经完成[s1]"),
     });
     const doneTodo = todoSchema.parse({ ...makeLinkedTodo(), status: "done", doneAt: NOW.toISOString() });
     const doneWatch = linkedTodoWatch(doneTodo.id, { id: "w_donewatch001" });
@@ -143,7 +143,7 @@ describe("worker suggestions", () => {
 
     const repeat = bootWatchCheck({
       real: NOW,
-      runCheck: async () => relevant("2026-12-15", "12:00", "重复待办[s1]"),
+      runCheck: async () => relevant("2026-12-17", "12:00", "重复待办[s1]"),
     });
     const repeatTodo = todoSchema.parse({
       ...makeLinkedTodo("t_repeat000001"),
@@ -412,7 +412,7 @@ describe("worker suggestions", () => {
   it("AC-21: 生成建议不新建待办,也不改待办的日期和时间", async () => {
     const live = bootWatchCheck({
       real: NOW,
-      runCheck: async () => relevant("2026-12-15", "12:00", "只出卡[s1]"),
+      runCheck: async () => relevant("2026-12-17", "12:00", "只出卡[s1]"),
     });
     const dated = makeLinkedTodo();
     const idle = todoSchema.parse({

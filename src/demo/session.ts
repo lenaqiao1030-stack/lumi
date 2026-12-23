@@ -5,9 +5,10 @@ import { localDate } from "../pa/clock.js";
 import type { AppRequest, AppResponse } from "../server/handler.js";
 import { createFileStore, type FsLike } from "../store/index.js";
 import { createDemoModel } from "./model.js";
+import { collectDemoData, restoreFiles, type DemoData } from "./state.js";
 import { createDemoFetch, createDemoSearch, resolveDemoHost } from "./web.js";
 
-/** 演示版里每个访客一份独立的数据,只放在内存里;服务实例回收后自然清空。 */
+/** 演示版里每个访客一份独立的数据,放在内存里;服务实例换了或回收后,用访客 cookie 里的进度接着来。 */
 
 export const DEMO_PORT = 4173;
 const DEMO_KEY = "lumi-demo-key-not-a-secret";
@@ -20,6 +21,10 @@ export interface DemoSession {
   lastSeen: number;
   /** 这位访客开始演示的日期(YYYY-MM-DD) */
   start: string;
+  /** 本实例的表单口令;每次启动都不同,不直接给访客 */
+  csrf: string;
+  /** 换实例时要带走的数据 */
+  snapshot(): DemoData;
 }
 
 function enoent(path: string): Error {
@@ -75,10 +80,11 @@ export function readDemoAsset(name: string): Uint8Array | null {
   }
 }
 
-export async function createDemoSession(now: () => Date = () => new Date()): Promise<DemoSession> {
+export async function createDemoSession(now: () => Date = () => new Date(), saved?: DemoData): Promise<DemoSession> {
   const { fs, files } = createMemoryFs();
   const store = createFileStore("data", fs);
-  const start = localDate(now());
+  const start = saved?.start ?? localDate(now());
+  if (saved !== undefined) restoreFiles(saved, files);
   // 模型用的「今天」要跟随演示时钟(快进后会变),从时钟文件里算
   const clockNow = (): Date => {
     const text = files.get("data/clock.json");
@@ -92,7 +98,7 @@ export async function createDemoSession(now: () => Date = () => new Date()): Pro
     }
     return new Date(now().getTime() + offset);
   };
-  const model = createDemoModel({ today: () => localDate(clockNow()) });
+  const model = createDemoModel({ today: () => localDate(clockNow()), memory: saved });
   const controller = new AbortController();
   let resolveHandler: (handler: (req: AppRequest) => Promise<AppResponse>) => void = () => {};
   const ready = new Promise<(req: AppRequest) => Promise<AppResponse>>((resolve) => {
@@ -141,9 +147,18 @@ export async function createDemoSession(now: () => Date = () => new Date()): Pro
     }),
   ]);
 
+  const probe = await handler({ method: "GET", path: "/demo", headers: { host: `127.0.0.1:${String(DEMO_PORT)}` }, body: "" });
+  const csrf = /name="csrf" value="([^"]+)"/.exec(probe.body)?.[1];
+  if (csrf === undefined) {
+    controller.abort();
+    throw new Error("演示页面没有表单口令");
+  }
+
   const session: DemoSession = {
     lastSeen: Date.now(),
     start,
+    csrf,
+    snapshot: () => collectDemoData(files, { start, ...model.memory() }),
     handle: (req) => handler(req),
     async settle(maxMs) {
       const deadline = Date.now() + maxMs;

@@ -537,6 +537,7 @@ export const eventSchema = z.discriminatedUnion("type", [
       ]),
       date: dateSchema,
       time: clockTimeSchema.nullable(),
+      undoId: undoIdSchema.nullable().optional(),
     }),
   ),
   eventOf(
@@ -552,10 +553,8 @@ export const eventSchema = z.discriminatedUnion("type", [
     "suggestion_act",
     z.strictObject({
       suggestionId: suggestionIdSchema,
-      action: z.enum(["keep", "done", "delete", "achieve", "end", "view", "retain", "change", "replay"]),
+      action: z.enum(["keep", "done", "delete", "achieve", "end", "view", "retain", "replay"]),
       undoId: undoIdSchema.nullable().optional(),
-      /** 过期的改到哪天;时间变更以卡上的新时间为准 */
-      date: dateSchema.nullable().optional(),
     }),
   ),
   eventOf("watch_stop", watchUndoPayload),

@@ -27,6 +27,197 @@
     return d.getFullYear() + "-" + (d.getMonth() + 1) + "-" + d.getDate();
   };
 
+  /* ---------- 面板里的对话：旧内容一直留着，新内容到了直接换上 ---------- */
+  function chatInPlace(toBottom) {
+    const main = doc.querySelector("main");
+    if (!main) return;
+    main.setAttribute("aria-live", "polite"); // 读屏念新加的那几句
+    const IN_CHAT = /^\/(chat|cards\/[^/]+\/(confirm|decline)|watches\/[^/]+\/remove|undo\/[^/]+)$/;
+    const plain = (node) => node.outerHTML.replace(/(name="nonce" value=")[^"]*/g, "$1").replace(/ tabindex="-1"/g, "");
+    const sendForm = (from) => Array.from(from.children).find((node) => node.matches('form[action="/chat"]')) || null;
+    const boxOf = (from) => {
+      const form = sendForm(from);
+      return form ? form.querySelector("textarea") : null;
+    };
+    const parse = (html) => new DOMParser().parseFromString(html, "text/html");
+    let here = location.pathname + location.search;
+    let sending = false;
+    let turn = 0; // 你一点按钮，之前取的刷新就作废
+    let timer = 0;
+    let draft = ""; // 输入框暂时不在时，你没发出去的字
+    let refocus = "";
+
+    /** 只动变了的那几条；输入框是同一个，光标和正在打的字都不受影响 */
+    function swap(next, sent) {
+      const fresh = next.querySelector("main");
+      const keep = sendForm(main);
+      const form = sendForm(fresh);
+      const had = doc.activeElement;
+      const inForm = keep !== null && keep.contains(had);
+      const inMain = main.contains(had);
+      const box = boxOf(main);
+      if (box) {
+        draft = sent !== null && box.value === sent ? "" : box.value;
+        if (box.value !== draft) box.value = draft;
+      }
+      if (keep && form) {
+        for (const old of keep.querySelectorAll('input[type="hidden"]')) old.remove();
+        for (const one of Array.from(form.querySelectorAll('input[type="hidden"]')).reverse()) keep.prepend(doc.importNode(one, true));
+      }
+      const added = [];
+      let at = main.firstElementChild;
+      const dropTo = (end) => {
+        while (at && at !== end) {
+          const gone = at;
+          at = at.nextElementSibling;
+          gone.remove();
+        }
+      };
+      for (const node of Array.from(fresh.children)) {
+        let hit = at;
+        if (node === form && keep) hit = keep;
+        else while (hit && (hit === keep || plain(hit) !== plain(node))) hit = hit === keep ? null : hit.nextElementSibling;
+        if (hit) {
+          dropTo(hit);
+          at = hit.nextElementSibling;
+          continue;
+        }
+        const made = doc.importNode(node, true);
+        main.insertBefore(made, at);
+        added.push(made);
+      }
+      dropTo(null);
+      const now = boxOf(main);
+      if (now && now !== box && draft !== "") now.value = draft;
+      if (inForm && !had.isConnected) refocus = had.tagName;
+      if (refocus !== "" && now) {
+        if (doc.hasFocus() && doc.activeElement === doc.body) sendForm(main).querySelector(refocus.toLowerCase()).focus({ preventScroll: true });
+        refocus = "";
+      } else if (inMain && !inForm && doc.hasFocus() && !had.isConnected && added.length > 0) {
+        // 点过的按钮没了：焦点留在换上来的那一条
+        added[0].setAttribute("tabindex", "-1");
+        added[0].focus({ preventScroll: true });
+      }
+      // 正文以外只有撤销提示和体验版的剩余句数会变
+      for (const part of [".toast", '[role="note"]']) {
+        const old = doc.querySelector("body > " + part);
+        const one = next.querySelector("body > " + part);
+        if (old && one && plain(old) === plain(one)) continue;
+        if (old && one) old.replaceWith(doc.importNode(one, true));
+        else if (old) old.remove();
+        else if (one && part === ".toast") doc.body.append(doc.importNode(one, true));
+      }
+      return added.length > 0;
+    }
+    /** 服务器说几秒后再看一次（Lumi 还在想，或者第一次追踪还在跑） */
+    function plan(from) {
+      clearTimeout(timer);
+      const tag = from.querySelector('meta[name="lumi-refresh"], meta[http-equiv="refresh"]');
+      const seconds = tag ? Number(tag.getAttribute("content")) : 0;
+      if (seconds > 0) timer = setTimeout(refresh, seconds * 1000);
+    }
+    function show(res, html, sent) {
+      const next = parse(html);
+      const url = new URL(res.url);
+      if (!res.ok || url.pathname !== "/chat" || !next.querySelector("main")) return false;
+      here = url.pathname + url.search;
+      const low = innerHeight + scrollY > doc.body.scrollHeight - 80;
+      // 你在往上翻旧的，定时刷新就不把你拽回来
+      if (swap(next, sent) && (low || sent !== null)) toBottom();
+      history.replaceState(null, "", here);
+      plan(next);
+      return true;
+    }
+    async function refresh() {
+      const my = turn;
+      try {
+        const res = await fetch(here);
+        const html = await res.text();
+        if (my !== turn) return;
+        if (show(res, html, null)) return;
+      } catch {
+        // 网断了：旧内容留着，过一会儿再看
+        if (my === turn) timer = setTimeout(refresh, 4000);
+        return;
+      }
+      stash("", false);
+      location.reload();
+    }
+    // 要整页打开时，没发出去的字先记下，新页面里再放回输入框
+    function stash(sent, unsure) {
+      const box = boxOf(main);
+      const typed = box ? box.value : draft;
+      try {
+        sessionStorage.setItem("lumi:draft", JSON.stringify([unsure ? sent : "", typed === sent ? "" : typed]));
+      } catch {
+        /* 存不了就算了 */
+      }
+    }
+    function unstash() {
+      let saved = null;
+      try {
+        saved = JSON.parse(sessionStorage.getItem("lumi:draft") || "null");
+        sessionStorage.removeItem("lumi:draft");
+      } catch {
+        /* 同上 */
+      }
+      if (!Array.isArray(saved)) return;
+      // 那句其实已经发出去了，就不再放回来
+      const said = Array.from(main.querySelectorAll(".msg-user > p")).pop();
+      const [sent, rest] = saved;
+      const lost = said && said.textContent === sent.trim() ? "" : sent;
+      draft = rest.startsWith(lost) ? rest : lost + (rest === "" ? "" : "\n" + rest);
+      const box = boxOf(main);
+      if (box && box.value === "") box.value = draft;
+    }
+    async function submit(form, submitter) {
+      const url = form.getAttribute("action");
+      const fields = new FormData(form);
+      const box = url === "/chat" ? form.querySelector("[name=text]") : null;
+      const sent = box ? box.value : "";
+      sending = true;
+      turn += 1;
+      clearTimeout(timer);
+      let landed = "";
+      try {
+        const body = new URLSearchParams();
+        for (const [name, value] of fields) body.append(name, String(value));
+        // 说话和点卡片：先只交，再去取页面。取不到时重新打开就行，不会交第二次
+        const known = url === "/chat" || url.startsWith("/cards/");
+        let res = await fetch(url, { method: "POST", body, redirect: known ? "manual" : "follow" });
+        if (known) {
+          if (res.type !== "opaqueredirect") throw new Error(String(res.status));
+          const ctx = url === "/chat" ? fields.get("ctx") : null;
+          landed = ctx ? "/chat?ctx=" + encodeURIComponent(String(ctx)) : "/chat";
+          res = await fetch(landed);
+        }
+        if (!show(res, await res.text(), sent)) throw new Error("page");
+      } catch {
+        if (landed !== "") {
+          stash(sent, false);
+          location.replace(landed);
+          return;
+        }
+        // 没交成：按普通网页的方式再交一次；编号相同，不会做两遍
+        stash(sent, true);
+        if (box) box.value = sent;
+        form.dataset.lumiGo = "1";
+        if (submitter && submitter.form === form) form.requestSubmit(submitter);
+        else form.requestSubmit();
+        return;
+      }
+      sending = false;
+    }
+    doc.addEventListener("submit", (event) => {
+      const form = event.target;
+      if (!(form instanceof HTMLFormElement) || form.dataset.lumiGo === "1" || !IN_CHAT.test(form.getAttribute("action") || "")) return;
+      event.preventDefault();
+      if (!sending) submit(form, event.submitter);
+    });
+    unstash();
+    plan(doc);
+  }
+
   /* ---------- inside the chat panel: just the conversation ---------- */
   if (window.top !== window) {
     root.classList.add("embed");
@@ -40,8 +231,232 @@
     const toBottom = () => window.scrollTo(0, doc.body.scrollHeight);
     if (doc.readyState === "loading") doc.addEventListener("DOMContentLoaded", toBottom);
     else toBottom();
+    if (location.pathname === "/chat") chatInPlace(toBottom);
     return;
   }
+
+  /* ---------- 改日期：全站只有这一个日期选择 ---------- */
+  let pick = null;
+  const pad = (n) => String(n).padStart(2, "0");
+  const dayOf = (text) => {
+    const [y, m, d] = text.split("-").map(Number);
+    return new Date(y, m - 1, d, 12);
+  };
+  const isoOf = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+  const plusDays = (text, n) => {
+    const d = dayOf(text);
+    d.setDate(d.getDate() + n);
+    return isoOf(d);
+  };
+  // 1月31日往后翻一个月是 2月28日，不会跳到三月
+  const plusMonths = (text, n) => {
+    const d = dayOf(text);
+    const last = new Date(d.getFullYear(), d.getMonth() + n + 1, 0, 12);
+    last.setDate(Math.min(d.getDate(), last.getDate()));
+    return isoOf(last);
+  };
+  // 周一是一周的第一天
+  const weekAt = (text) => (dayOf(text).getDay() + 6) % 7;
+  const sayDay = (text) => {
+    const d = dayOf(text);
+    return `${d.getFullYear()}年${d.getMonth() + 1}月${d.getDate()}日，星期${"日一二三四五六"[d.getDay()]}`;
+  };
+  /** 「9:30」「930」「9」都认；认不出来返回 null */
+  function readTime(text) {
+    const raw = text.trim().replace("：", ":");
+    if (raw === "") return "";
+    const m = /^(\d{1,2})(?::?(\d{2}))?$/.exec(raw);
+    return m && Number(m[1]) < 24 && Number(m[2] || 0) < 60 ? pad(m[1]) + ":" + (m[2] || "00") : null;
+  }
+  const newNonce = () => Array.from(crypto.getRandomValues(new Uint8Array(12)), (n) => "abcdefghijklmnopqrstuvwxyz0123456789"[n % 36]).join("");
+  function closePick(refocus) {
+    if (pick === null) return;
+    const { box, back, sheet } = pick;
+    pick = null;
+    box.remove();
+    if (sheet) sheet.classList.remove("picking");
+    if (refocus && back.isConnected) back.focus({ preventScroll: true });
+  }
+  // 从按钮旁边弹出，不出屏，也不盖住要改的那一行
+  function placePick() {
+    if (pick === null || pick.sheet || innerWidth <= 640) return;
+    const { box, back, row } = pick;
+    const a = back.getBoundingClientRect();
+    const w = box.offsetWidth;
+    const h = box.offsetHeight;
+    const over = (x, y, r) => Math.max(0, Math.min(x + w, r.right) - Math.max(x, r.left)) * Math.max(0, Math.min(y + h, r.bottom) - Math.max(y, r.top));
+    let best = null;
+    for (const [px, py] of [[a.left, a.bottom + 8], [a.right + 12, a.top - 40], [a.left - w - 12, a.top - 40], [a.left, a.top - h - 8]]) {
+      const x = Math.max(12, Math.min(px, innerWidth - w - 12));
+      const y = Math.max(12, Math.min(py, innerHeight - h - 12));
+      const cost = over(x, y, a) + (row ? over(x, y, row.getBoundingClientRect()) * 10 : 0);
+      if (best === null || cost < best.cost) best = { x, y, cost };
+    }
+    box.style.left = best.x + "px";
+    box.style.top = best.y + "px";
+  }
+  function openPick(link) {
+    closePick(false);
+    const { pick: id = "", title = "", old = "", today: now = "", card = "" } = link.dataset;
+    const menu = link.closest("details.menu");
+    if (menu) menu.open = false;
+    const box = doc.createElement("div");
+    box.className = "lumi-pick";
+    box.setAttribute("role", "dialog");
+    box.setAttribute("aria-modal", "true");
+    box.setAttribute("aria-labelledby", "lumi-pick-h lumi-pick-n");
+    box.innerHTML = '<form method="post" novalidate><input type="hidden" name="csrf"><input type="hidden" name="nonce"><input type="hidden" name="ret"><input type="hidden" name="date"><div class="pick-h"><button type="button" data-p="back" aria-label="返回">‹</button><h2 id="lumi-pick-h">改日期</h2><p id="lumi-pick-n"></p></div><div class="pick-q" role="group" aria-label="快捷选项"><button type="button">今天</button><button type="button">明天</button><button type="button">下周一</button></div><div class="pick-m"><strong id="lumi-pick-m" aria-live="polite"></strong><button type="button" data-p="prev" aria-label="上个月">‹</button><button type="button" data-p="next" aria-label="下个月">›</button></div><div class="pick-g" role="grid" aria-labelledby="lumi-pick-m"></div><div class="pick-t"><label for="lumi-pick-t">时间（选填）</label><input id="lumi-pick-t" name="time" type="text" inputmode="numeric" autocomplete="off" maxlength="5" placeholder="不设" aria-describedby="lumi-pick-e"><button type="button" data-p="clear">清空</button></div><p class="pick-e" id="lumi-pick-e" role="alert"></p><div class="pick-f"><button type="submit" class="btn-primary">确定</button><button type="button" class="btn-secondary" data-p="cancel">取消</button></div></form>';
+    const form = box.querySelector("form");
+    const time = form.elements.time;
+    const grid = box.querySelector(".pick-g");
+    const clear = box.querySelector('[data-p="clear"]');
+    form.setAttribute("action", `/todos/${id}/date`);
+    form.dataset.card = card;
+    form.elements.csrf.value = link.dataset.csrf || "";
+    form.elements.nonce.value = newNonce();
+    form.elements.ret.value = link.dataset.ret || "/";
+    box.querySelector("p").textContent = title;
+    time.value = link.dataset.time || "";
+    let day = link.dataset.date || now;
+    let month = day.slice(0, 8) + "01";
+    const quick = [now, plusDays(now, 1), plusDays(now, 7 - weekAt(now))];
+
+    function draw(focus) {
+      form.elements.date.value = day;
+      box.querySelectorAll(".pick-q button").forEach((node, i) => node.setAttribute("aria-pressed", String(quick[i] === day)));
+      box.querySelector(".pick-m strong").textContent = `${Number(month.slice(0, 4))}年${Number(month.slice(5, 7))}月`;
+      const head = doc.createElement("div");
+      head.setAttribute("role", "row");
+      for (const name of "一二三四五六日") {
+        const cell = doc.createElement("span");
+        cell.setAttribute("role", "columnheader");
+        cell.setAttribute("aria-label", "星期" + name);
+        cell.textContent = name;
+        head.append(cell);
+      }
+      const rows = [head];
+      const first = plusDays(month, -weekAt(month));
+      // 选中的那天不在这个月里，方向键就从 1 号开始
+      const from = day.slice(0, 7) === month.slice(0, 7) ? day : month;
+      for (let i = 0; i < 42; i++) {
+        if (i % 7 === 0) {
+          rows.push(doc.createElement("div"));
+          rows[rows.length - 1].setAttribute("role", "row");
+        }
+        const at = plusDays(first, i);
+        const cell = doc.createElement("button");
+        cell.type = "button";
+        cell.dataset.day = at;
+        cell.textContent = String(Number(at.slice(8)));
+        cell.tabIndex = at === from ? 0 : -1;
+        cell.setAttribute("role", "gridcell");
+        cell.setAttribute("aria-selected", String(at === day));
+        cell.setAttribute("aria-label", sayDay(at) + (at === now ? "，今天" : "") + (at === old ? "，原来的日期" : ""));
+        if (at === now) cell.setAttribute("aria-current", "date");
+        if (at === old) cell.classList.add("old");
+        if (at.slice(0, 7) !== month.slice(0, 7)) cell.classList.add("out");
+        rows[rows.length - 1].append(cell);
+      }
+      grid.replaceChildren(...rows);
+      if (focus) grid.querySelector(`[data-day="${day}"]`).focus({ preventScroll: true });
+    }
+    function choose(at, focus) {
+      day = at;
+      month = at.slice(0, 8) + "01";
+      draw(focus);
+    }
+    function checkTime() {
+      const bad = readTime(time.value) === null;
+      box.querySelector(".pick-e").textContent = bad ? "时间要写成 09:00 这样" : "";
+      time.setAttribute("aria-invalid", String(bad));
+      clear.hidden = time.value === "";
+      return !bad;
+    }
+    time.addEventListener("input", () => {
+      if (/^\d{4}$/.test(time.value) && readTime(time.value) !== null) time.value = readTime(time.value);
+      clear.hidden = time.value === "";
+      if (time.getAttribute("aria-invalid") === "true") checkTime();
+    });
+    time.addEventListener("change", checkTime);
+    form.addEventListener("submit", (event) => {
+      if (checkTime()) {
+        time.value = readTime(time.value);
+        return;
+      }
+      event.preventDefault();
+      event.stopPropagation();
+      time.focus();
+    });
+    box.addEventListener("click", (event) => {
+      const node = event.target instanceof Element ? event.target.closest("button") : null;
+      if (node === null) return;
+      const what = node.dataset.p;
+      if (node.dataset.day) choose(node.dataset.day, true);
+      else if (node.closest(".pick-q")) choose(quick[Array.from(node.parentElement.children).indexOf(node)], false);
+      else if (what === "prev" || what === "next") {
+        month = plusMonths(month, what === "prev" ? -1 : 1);
+        draw(false);
+      } else if (what === "clear") {
+        time.value = "";
+        checkTime();
+        time.focus();
+      } else if (what === "back" || what === "cancel") closePick(true);
+    });
+    box.addEventListener("keydown", (event) => {
+      const at = event.target instanceof HTMLElement ? event.target.dataset.day : undefined;
+      if (event.key === "Tab") {
+        const all = Array.from(box.querySelectorAll('button:not([tabindex="-1"]), input:not([type="hidden"])')).filter((node) => node.getClientRects().length > 0);
+        const end = event.shiftKey ? all[0] : all[all.length - 1];
+        if (event.target !== end) return;
+        event.preventDefault();
+        (event.shiftKey ? all[all.length - 1] : all[0]).focus();
+        return;
+      }
+      if (at === undefined) return;
+      const moves = { ArrowLeft: () => plusDays(at, -1), ArrowRight: () => plusDays(at, 1), ArrowUp: () => plusDays(at, -7), ArrowDown: () => plusDays(at, 7), Home: () => plusDays(at, -weekAt(at)), End: () => plusDays(at, 6 - weekAt(at)), PageUp: () => plusMonths(at, -1), PageDown: () => plusMonths(at, 1) };
+      if (event.key === "Enter") {
+        event.preventDefault();
+        choose(at, true);
+        form.requestSubmit();
+      } else if (Object.hasOwn(moves, event.key)) {
+        event.preventDefault();
+        choose(moves[event.key](), true);
+      }
+    });
+    draw(false);
+    checkTime();
+    // 手机上从底部面板里点的，就在那个面板里换成日期选择
+    const sheet = innerWidth <= 640 ? link.closest(".lumi-sheet") : null;
+    const row = doc.getElementById("todo-" + id);
+    pick = { box, back: menu ? menu.querySelector("summary") : link, sheet, row };
+    if (sheet) {
+      sheet.classList.add("picking");
+      sheet.append(box);
+    } else doc.body.append(box);
+    placePick();
+    if (innerWidth <= 640 && row) {
+      const r = row.getBoundingClientRect();
+      const low = (sheet || box).getBoundingClientRect().top - 12;
+      if (r.top < 76 || r.bottom > low) scrollBy({ top: r.bottom - Math.max(low, 76 + r.height), behavior: RM ? "auto" : "smooth" });
+    }
+    grid.querySelector('[tabindex="0"]').focus({ preventScroll: true });
+  }
+  doc.addEventListener("click", (event) => {
+    const link = event.target instanceof Element ? event.target.closest("a[data-pick]") : null;
+    if (link === null || event.metaKey || event.ctrlKey || event.shiftKey) return;
+    event.preventDefault();
+    openPick(link);
+  });
+  doc.addEventListener("pointerdown", (event) => {
+    if (pick !== null && !pick.sheet && !pick.box.contains(event.target)) closePick(false);
+  }, true);
+  doc.addEventListener("keydown", (event) => {
+    if (pick === null || event.key !== "Escape") return;
+    event.preventDefault();
+    event.stopPropagation();
+    closePick(true);
+  }, true);
+  addEventListener("resize", placePick);
 
   /* ---------- sound: only what tells you something, off until you turn it on ----------
      beat / wake 开屏，ask 有事要你定，reply Lumi 回话了，check 完成待办，hello 第一次打开对话时的一句人声 */
@@ -935,7 +1350,7 @@ void main(){
   const bubbles = () => B.filter((b) => b.kind === "decide" && !b.dead && b.state !== "pop");
   function readCards() {
     return Array.from(doc.querySelectorAll(".suggestions .suggestion[data-moved]")).map((art) => ({
-      id: art.dataset.id || "", title: art.dataset.title || "", moved: art.dataset.moved || "", todo: art.dataset.todo || "", art,
+      id: art.dataset.id || "", title: art.dataset.title || "", moved: art.dataset.moved || "", note: art.dataset.note || "", todo: art.dataset.todo || "", art,
     }));
   }
   function freeSlot() {
@@ -961,7 +1376,7 @@ void main(){
     lab.className = "lumi-bl decide";
     const what = doc.createElement("i");
     const moved = doc.createElement("b");
-    lab.append(what, moved);
+    lab.append(what, moved, doc.createElement("span"));
     lab.style.width = lab.style.height = 2 * b.lw + "px";
     lab.addEventListener("pointerenter", () => {
       b.hover = true;
@@ -990,7 +1405,8 @@ void main(){
     card.art.classList.add("in-bubble");
     b.lab.querySelector("i").textContent = card.title;
     b.lab.querySelector("b").textContent = card.moved;
-    b.lab.setAttribute("aria-label", `待确认：${card.title}，${card.moved}`);
+    b.lab.querySelector("span").textContent = card.note;
+    b.lab.setAttribute("aria-label", `待确认：${card.title}，${card.moved}${card.note ? "，" + card.note : ""}`);
     fitTitle(b.lab.querySelector("i"));
     b.ask.replaceChildren();
     for (const node of card.art.querySelectorAll(":scope > form, :scope > a")) {
@@ -1005,7 +1421,7 @@ void main(){
       }
       if (node instanceof HTMLAnchorElement) {
         const link = node.cloneNode(true);
-        link.removeAttribute("class");
+        link.className = node.classList.contains("btn-primary") ? "main" : "";
         b.ask.append(link);
         continue;
       }
@@ -1078,6 +1494,7 @@ void main(){
     if (r.top < 90 || r.bottom > low) scrollBy({ top: (r.top + r.bottom) / 2 - (90 + low) / 2, behavior: RM ? "auto" : "smooth" });
   }
   function putBack() {
+    if (pick !== null && pick.sheet) closePick(false);
     const art = sheet.querySelector(".suggestion");
     if (art && sheetHome && sheetHome.isConnected) sheetHome.replaceWith(art);
     if (art && bubbles().some((b) => b.card.art === art)) art.classList.add("in-bubble");
@@ -1107,7 +1524,7 @@ void main(){
   }
 
   /* ---------- one tap: change it on the spot, no page load ---------- */
-  const IN_PLACE = /^\/(suggestions\/[a-z0-9_]+\/(change|replay|keep|view)|todos\/[a-z0-9_]+\/(done|undo-done)|undo\/[a-z0-9_]+|chat)$/;
+  const IN_PLACE = /^\/(suggestions\/[a-z0-9_]+\/(replay|keep|view)|todos\/[a-z0-9_]+\/(done|undo-done|date)|undo\/[a-z0-9_]+|chat)$/;
   let acting = false;
   const plain = (html) => html.replace(/(name="nonce" value=")[^"]*/g, "$1").replace(/ in-bubble/g, "");
   const keyOf = (node) => (node.tagName === "H1" ? "h1" : node.className.split(" ")[0] || node.tagName);
@@ -1223,13 +1640,17 @@ void main(){
       location.href = at;
       return;
     }
-    const pressed = sheet.hidden ? null : form.getBoundingClientRect();
+    const picker = form.closest(".lumi-pick");
+    const pressed = picker ? picker.querySelector(".pick-f button").getBoundingClientRect() : sheet.hidden ? null : form.getBoundingClientRect();
+    const inSheet = !sheet.hidden;
+    if (picker && !(pick !== null && pick.sheet)) closePick(false);
     const lit = card ? card.dataset.todo || "" : (/^\/todos\/([a-z0-9_]+)\//.exec(url) || [])[1] || "";
     closeSheet();
     const row = at.startsWith("/chat") ? null : rowOf(lit);
-    if (bubble) {
-      const from = pressed ? { x: pressed.left + pressed.width / 2, y: pressed.top + pressed.height / 2 } : { x: bubble.x, y: bubble.y };
-      popBubble(bubble);
+    if (bubble || picker) {
+      // 电脑上光从泡泡出发；在面板里点的，或者没有泡泡，就从按钮出发
+      const from = pressed && (inSheet || !bubble) ? { x: pressed.left + pressed.width / 2, y: pressed.top + pressed.height / 2 } : { x: bubble.x, y: bubble.y };
+      if (bubble) popBubble(bubble);
       if (row) {
         await inView(row);
         await flyTo(from, row);
@@ -1243,13 +1664,14 @@ void main(){
       loadChat(at);
       openChat();
     } else if (!syncBoard(html, lit)) location.href = at;
+    else if (picker && rowOf(lit)) rowOf(lit).querySelector(":scope > a").focus({ preventScroll: true });
     acting = false;
     emit("acted", { url });
   }
   if (onBoard) {
     actInPlace = (form) => {
       const url = form.getAttribute("action") || "";
-      const card = form.closest(".suggestion[data-moved]");
+      const card = form.dataset.card ? readCards().find((item) => item.id === form.dataset.card)?.art || null : form.closest(".suggestion[data-moved]");
       if (!IN_PLACE.test(url) && card === null && form.dataset.live === undefined) return false;
       if (!acting) act(form, card);
       return true;
@@ -1282,6 +1704,7 @@ void main(){
     doc.addEventListener("lumi:intro", (event) => {
       const { html, ask = false } = event.detail || {};
       closeChat();
+      closePick(false);
       frame.classList.remove("in");
       frame.removeAttribute("src");
       if (!sheet.hidden) putBack();
@@ -1293,11 +1716,6 @@ void main(){
         placeCards(true);
         emit("awake");
       } else if (!ask) enterIntro(S.on);
-    });
-    doc.addEventListener("lumi:beat", () => {
-      if (phase !== "app") return;
-      thump(0.5, false);
-      setTimeout(() => thump(0.4, true), 250);
     });
     doc.addEventListener("lumi:close", closeChat);
     doc.addEventListener("lumi:warm", warmChat);

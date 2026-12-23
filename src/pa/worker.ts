@@ -142,6 +142,7 @@ import {
   timeLabel,
   undoDone,
 } from "./todos.js";
+import { nearLabel } from "./decide.js";
 import { actOnDecision, askOverdue } from "./decide-act.js";
 import { createUndoRegistry, type RestoreItem, type UndoRegistry } from "./undo.js";
 import { normalizeNextChecks } from "./watch-schedule.js";
@@ -556,15 +557,19 @@ export function createWorker(ctx: WorkerContext): Worker {
     return before;
   }
 
-  function resolveDateSuggestions(todoId: string, iso: string): void {
+  /** 返回改动前的卡片,撤销时放回去 */
+  function resolveDateSuggestions(todoId: string, iso: string): Suggestion[] {
     const file = ctx.store.read("suggestions", suggestionsFileSchema, { version: 1, items: [] });
+    const before: Suggestion[] = [];
     const items = file.items.map((item) => {
       if (item.userId !== ctx.userId || item.todoId !== todoId) return item;
       if (item.status !== "queued" && item.status !== "shown") return item;
       if (!DATE_KINDS.has(item.kind)) return item;
+      before.push(item);
       return { ...item, status: "resolved" as const, resolution: "changed" as const, resolvedAt: iso };
     });
     ctx.store.write("suggestions", suggestionsFileSchema, { version: 1, items });
+    return before;
   }
 
   function remember(undoId: string | null, text: string, restore: RestoreItem[], now: Date): void {
@@ -672,9 +677,15 @@ export function createWorker(ctx: WorkerContext): Worker {
     }
     if (event.type === "date_change") {
       if (event.payload.target.kind !== "todo") return false;
+      const { date, time, undoId = null } = event.payload;
       const { file, todo } = ownTodo(event.payload.target.id);
-      ctx.store.write("todos", todosFileSchema, setTodoDate(file, todo.id, event.payload.date, event.payload.time, now));
-      resolveDateSuggestions(todo.id, iso);
+      const beforeTodo = structuredClone(todo);
+      ctx.store.write("todos", todosFileSchema, setTodoDate(file, todo.id, date, time, now));
+      const cards = resolveDateSuggestions(todo.id, iso);
+      if (undoId !== null) remember(undoId, `「${todo.title}」改到${nearLabel(date, time, now)}`, [
+        { store: "todos", id: todo.id, before: beforeTodo },
+        ...cards.map((card) => ({ store: "suggestions" as const, id: card.id, before: card })),
+      ], now);
       succeed(event.id);
       return true;
     }

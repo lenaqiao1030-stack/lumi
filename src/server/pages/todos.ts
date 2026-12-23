@@ -22,6 +22,7 @@ import {
 import type { Store } from "../../store/index.js";
 import { COPY, dateLabel, dateWeekLabel } from "../copy.js";
 import { renderPage } from "./layout.js";
+import { renderDateLink } from "./date-link.js";
 import { dialog, hint, postForm, type FormButton } from "./parts.js";
 import { recordHtml } from "./watch-records.js";
 
@@ -250,9 +251,12 @@ function formButton(label: string, role: FormButton["role"], ariaLabel?: string,
   return ariaLabel === undefined ? { label, role } : { label, role, ariaLabel, pressed };
 }
 
-function menu(row: TodoRow, csrf: string, ret: string, place: "board" | "detail"): string {
+function menu(row: TodoRow, csrf: string, ret: string, place: "board" | "detail", now: Date): string {
   const links: string[] = [];
   links.push(`<a class="menu-item" href="?dialog=edit:${row.id}">${escapeHtml(COPY.todoEditLink)}</a>`);
+  if (row.kind === "once" && row.status === "open") {
+    links.push(renderDateLink({ todo: row, date: row.date, time: row.time, now, csrf, ret, className: "menu-item" }));
+  }
   if (place === "board" && !row.first) {
     links.push(postForm({
       action: `/todos/${row.id}/reorder`,
@@ -273,7 +277,7 @@ function menu(row: TodoRow, csrf: string, ret: string, place: "board" | "detail"
   return `<details class="menu"><summary aria-label="${escapeHtml(COPY.todoMore)}">···</summary>${links.join("")}</details>`;
 }
 
-function rowHtml(row: TodoRow, csrf: string, ret: string): string {
+function rowHtml(row: TodoRow, csrf: string, ret: string, now: Date): string {
   const lead = row.kind === "once"
     ? postForm({
         action: `/todos/${row.id}/done`,
@@ -289,23 +293,24 @@ function rowHtml(row: TodoRow, csrf: string, ret: string): string {
     : "";
   const label = row.label === null ? "" : `<span class="label-${row.label.tone}">${escapeHtml(row.label.text)}</span>`;
   const title = `<a href="/todos/${row.id}">${escapeHtml(row.title)}</a>${achieved}${off}`;
-  return `<li class="todo-row" id="todo-${row.id}">${lead}${title}${dot}${label}${menu(row, csrf, ret, "board")}</li>`;
+  return `<li class="todo-row" id="todo-${row.id}">${lead}${title}${dot}${label}${menu(row, csrf, ret, "board", now)}</li>`;
 }
 
 export function renderTodoList(
   rows: readonly TodoRow[],
   csrf: string,
   ret: string,
+  now: Date,
   cards: ReadonlyMap<string, string> = new Map(),
 ): string {
   if (rows.length === 0) return "";
-  return `<ul>${rows.map((row) => rowHtml(row, csrf, ret) + (cards.get(row.id) ?? "")).join("")}</ul>`;
+  return `<ul>${rows.map((row) => rowHtml(row, csrf, ret, now) + (cards.get(row.id) ?? "")).join("")}</ul>`;
 }
 
-export function renderTodoBlock(data: TodoPageData, csrf: string, cards?: ReadonlyMap<string, string>): string {
+export function renderTodoBlock(data: TodoPageData, csrf: string, now: Date, cards?: ReadonlyMap<string, string>): string {
   const open = data.open.length === 0
     ? `<p>${escapeHtml(COPY.todoEmpty)}</p>`
-    : renderTodoList(data.open, csrf, "/", cards);
+    : renderTodoList(data.open, csrf, "/", now, cards);
   const done = data.doneToday.length === 0
     ? ""
     : `<details><summary>${escapeHtml(COPY.todoDoneSummary(data.doneToday.length))}</summary><ul>${data.doneToday
@@ -595,7 +600,7 @@ export function renderTodoDetailPage(input: {
   const row = input.row;
   const body = [
     `<p><a href="/">${escapeHtml(COPY.backBoard)}</a></p>`,
-    `<header class="todo-head"><h1>${escapeHtml(row.title)}</h1>${menu(row, input.csrf, `/todos/${row.id}`, "detail")}</header>`,
+    `<header class="todo-head"><h1>${escapeHtml(row.title)}</h1>${menu(row, input.csrf, `/todos/${row.id}`, "detail", input.now)}</header>`,
     metaLine(row),
     renderTodoMaterials({
       todoId: row.id,

@@ -31,9 +31,9 @@ async function press(visitor: Visitor, path: string, fields: Record<string, stri
   return main(await visitor.get(done.location ?? "/"));
 }
 async function decideAll(visitor: Visitor): Promise<string> {
-  await press(visitor, "/suggestions/s_signup000001/change", { date: "2026-12-23", undoId: "u_aaaaaaaaaaaa" });
-  await press(visitor, "/suggestions/s_sharing00001/replay", { undoId: "u_bbbbbbbbbbbb" });
-  return press(visitor, "/suggestions/s_interview001/change", { date: "2026-12-21", undoId: "u_cccccccccccc" });
+  await press(visitor, "/todos/t_signup000001/date", { date: "2026-12-23", time: "" });
+  await press(visitor, "/suggestions/s_sharing00001/replay");
+  return press(visitor, "/todos/t_interview001/date", { date: "2026-12-21", time: "" });
 }
 /** 从周一早上快进到周四早上;每一步的看板 */
 async function quiet(visitor: Visitor): Promise<string[]> {
@@ -78,9 +78,18 @@ describe("P-46 演示剧情和开场", () => {
     expect(titles(await press(visitor, "/demo-topic", { topic: "竞品动态" }))).toEqual(titles(before));
   });
 
-  it("AC-3: 三件事点一下就改好,看板不再有要定的", async () => {
+  it("AC-3: 三件事当场改好,看板不再有要定的;全站的按钮文字里没有日期和时间", async () => {
     const visitor = await visit();
+    const labels: string[] = [];
+    const collect = (page: string): void => {
+      for (const [, label = ""] of page.matchAll(/<(?:button|summary|a(?= [^>]*(?:class="(?:btn-|menu-item)|data-pick)))[^>]*>([^<]*)</g)) labels.push(label);
+    };
+    collect(await visitor.get("/"));
     const board = await decideAll(visitor);
+    await visitor.say("帮我盯着 Anthropic 的新论文");
+    for (const path of ["/", "/demo", "/chat", "/watches", `/todos/${REVIEW}`, `/todos/${TALK}`, "/goals/g_memory000001"]) collect(await visitor.get(path));
+    for (const label of ["改日期", "改看回放", "保持不变", "标记完成", "删除"]) expect(labels).toContain(label);
+    expect(labels.filter((label) => /\d[:月日]|周[一二三四五六日]|今天|明天|昨天/.test(label))).toEqual([]);
     expect(kinds(board)).toEqual([]);
     expect(text(board)).toContain("没有要你定的事。");
     expect(row(board, TALK)).toContain("看线上分享（回放）");
@@ -162,6 +171,30 @@ describe("P-46 演示剧情和开场", () => {
     for (const word of ["再看一遍", "自己来一遍", "问了一句「怎么样了？」，你跳过了"]) expect(js).toContain(word);
     expect(js).not.toMatch(/type = "range"|type="range"|我来点，帮我填好字/);
     expect(js).not.toMatch(/new Audio|\.mp3/);
+  });
+
+  it("AC-11: 指针点完就在原处淡出,下一次要点之前才再出现", () => {
+    const js = guide();
+    const tap = js.slice(js.indexOf("async function tap("), js.indexOf("async function tap(") + 1100);
+    const at = (part: string): number => {
+      expect(tap).toContain(part);
+      return tap.indexOf(part);
+    };
+    expect(at("cursor.style.transform =")).toBeLessThan(at('cursor.classList.add("on")'));
+    expect(at('cursor.classList.add("tap")')).toBeLessThan(at('setTimeout(() => cursor.classList.remove("tap", "on"), 160)'));
+    expect(js.match(/cursor\.classList\.add\("on"\)/g)).toHaveLength(1);
+    // 快到位了才显出来,不从旧地方带着影子滑过去
+    expect(js).toMatch(/\.lg-c\.on\{transition:[^}]*opacity \.3s \.4s\}/);
+  });
+
+  it("AC-12: 心跳只在开屏出现,安静三天只加记录", () => {
+    const js = guide();
+    const lumi = readFileSync(join(process.cwd(), "public/lumi.js"), "utf8");
+    expect(js + lumi).not.toMatch(/lumi:beat|tell\("beat"\)/);
+    const intro = lumi.slice(lumi.indexOf('phase = "beat";'), lumi.indexOf('phase = "beat";') + 900);
+    expect(lumi.match(/(?<!function )thump\(/g)?.length).toBe(intro.match(/thump\(/g)?.length);
+    expect(lumi.match(/play\("beat"/g)).toHaveLength(1);
+    expect(js).toContain('const CHANGE = "改日期"');
   });
 
   it("AC-9: 「真实和模拟」写明哪些是真的、模拟的、只在演示里有的", async () => {

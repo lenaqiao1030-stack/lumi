@@ -20,7 +20,7 @@ const FILE_SHA256: Record<string, string> = {
   "src/demo/model.ts": "56fd130d7fa59545acd1c68f4d02d4d21421109478277713a286ec3317ba5494",
   "src/demo/session.ts": "adb1029f070f6e3a3db5d2d3eb5f1e0f57e71c302872f08afa92bd322cc19971",
   "src/demo/http.ts": "032b49277f84f0d14f99cdf20c03bf4fa3f4597f7d907140d9489495249df2f7",
-  "src/demo/bar.ts": "8da8d2341c1d7cccbf7841462af0e8a38a4fa2c31705982e0826193fcc6c7e80",
+  "src/demo/bar.ts": "62571e901ec12340531b5d2625c7ec06913f170dada8346ace312c0ef3c0f07d",
   "src/demo/local.ts": "28bf6fe6195c28591a31b1479440eb3d327605db394e81b39793d108ec0a0a3c",
   "api/index.js": "f0646ea1f4ac077433d931e39bdb91e638e5a9e2cff053e1f014751243dfddf3",
   "vercel.json": "a7cf6ad9b4afe3eaa6045191edad3803c6d22eab02c5814c4c77d3ab08e4c30a",

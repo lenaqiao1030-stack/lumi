@@ -12,6 +12,7 @@ import { DEFAULT_RULES } from "../../src/pa/rules.js";
 import { themeCss } from "../../src/server/theme.js";
 import { createMemoryStore, type Store } from "../../src/store/index.js";
 import { GOAL_A, makeGoal, makeTodo } from "../helpers/chat-harness.js";
+import { openPicker } from "../helpers/picker-page.js";
 import { DEFAULT_PORT, FIXED_CSRF, getRequest, postForm } from "./helpers/harness.js";
 
 const TALK = "t_talk00000001";
@@ -90,12 +91,11 @@ describe("P-45 泡泡一点即改", () => {
     const { store, handler } = boot();
     const page = (await handler(getRequest("/", {}))).body;
     expect(page).toContain('data-kind="clash"');
-    expect(page).toContain('data-moved="和记忆方案评审撞了"');
-    for (const label of ["改看回放", "改到周四 14:00", "保持不变", "改日期"]) expect(page).toContain(`>${label}<`);
+    expect(page).toContain('data-moved="周四 14:00" data-note="和记忆方案评审撞了"');
     const clash = /<article[^>]*data-kind="clash"[^>]*>((?:<p>[^<]*<\/p>)+)/.exec(page)?.[1] ?? "";
     expect([...clash.matchAll(/<p>([^<]*)<\/p>/g)].map((match) => match[1])).toEqual(["待确认 · 看线上分享", "周四 14:00，和「记忆方案评审」撞了", "会后有回放", "来源：活动页"]);
     expect(page).toContain("昨天到期，周四就是「记忆方案评审」。今天补上？");
-    const late = await handler(form(`/suggestions/${LATE_CARD}/change`, { date: "2026-12-21" }));
+    const late = await handler(form(`/todos/${LATE}/date`, { date: "2026-12-21", time: "" }));
     expect(late.status).toBe(303);
     expect(todoOf(store, LATE)?.date).toBe("2026-12-21");
     const after = (await handler(getRequest(late.headers.location ?? "/", {}))).body;
@@ -106,7 +106,8 @@ describe("P-45 泡泡一点即改", () => {
     expect(todoOf(store, TALK)?.date).toBe("2026-12-23");
     await handler(form(`/undo/${undoIn(kept.headers.location)}`));
     expect(cardOf(store, CARD)?.status).toBe("shown");
-    expect((await handler(form(`/suggestions/${CARD}/change`, { date: "2026-13-99" }))).status).toBe(400);
+    expect((await handler(form(`/todos/${TALK}/date`, { date: "2026-13-99", time: "" }))).status).toBe(400);
+    expect((await handler(form(`/suggestions/${CARD}/change`))).status).toBe(404);
   });
 
   it("AC-6: 改看回放后不再占具体时间;来源没写回放就没有这个按钮", async () => {
@@ -120,13 +121,13 @@ describe("P-45 泡泡一点即改", () => {
   it("AC-8: 撤销在另一个服务实例上也有效;超过 5 秒无效,快照会被清掉", async () => {
     const { store, time, handler } = boot();
     const other = instance(store, time);
-    const first = await handler(form(`/suggestions/${CARD}/change`));
+    const first = await handler(form(`/todos/${TALK}/date`, { date: "2026-12-24", time: "14:00" }));
     expect(todoOf(store, TALK)).toMatchObject({ date: "2026-12-24", time: "14:00" });
     expect((await other(getRequest(first.headers.location ?? "", {}))).body).toContain('class="toast"');
     await other(form(`/undo/${undoIn(first.headers.location)}`));
     expect(todoOf(store, TALK)).toMatchObject({ date: "2026-12-23", time: null });
     expect(cardOf(store, CARD)?.status).toBe("shown");
-    const second = await handler(form(`/suggestions/${CARD}/change`));
+    const second = await handler(form(`/todos/${TALK}/date`, { date: "2026-12-24", time: "14:00" }));
     time.now = new Date(time.now.getTime() + 6000);
     await other(form(`/undo/${undoIn(second.headers.location)}`));
     expect(todoOf(store, TALK)?.date).toBe("2026-12-24");
@@ -169,11 +170,135 @@ describe("P-45 泡泡一点即改", () => {
   it("AC-11: 按钮在没有脚本时也能完成同样的事;减少动态效果时撤销提示仍停留", async () => {
     const { handler } = boot();
     const page = (await handler(getRequest("/", {}))).body;
-    for (const action of ["change", "replay", "keep"]) expect(page).toContain(`<form method="post" action="/suggestions/${CARD}/${action}">`);
+    for (const action of ["replay", "keep"]) expect(page).toContain(`<form method="post" action="/suggestions/${CARD}/${action}">`);
     expect(page).toContain(`<form method="post" action="/todos/${LATE}/done">`);
     const reduced = themeCss().slice(themeCss().indexOf("@media (prefers-reduced-motion: reduce)"));
     expect(reduced).toContain(".toast { animation-delay: var(--undo-wait) !important; }");
     expect(reduced).not.toContain("--undo-wait: 0s");
     expect(readFileSync(join(process.cwd(), "public/lumi.js"), "utf8")).toContain("if (RM) return Promise.resolve();");
+  });
+
+  it("AC-16: 看板的卡片和「···」、待办详情、目标页的「改日期」是同一个入口;重复的和做完的没有", async () => {
+    const { store, handler } = boot();
+    const file = store.read("todos", todosFileSchema, NONE);
+    store.write("todos", todosFileSchema, {
+      ...file,
+      items: [...file.items, makeTodo({ id: "t_active000001", title: "起来活动", kind: "repeat", repeat: { everyMinutes: 60, from: "10:00", to: "18:00", days: "everyday" }, repeatLog: { date: "2026-12-21", count: 0 }, date: null, time: null, goalId: GOAL_A, order: 4 })],
+    });
+    const entries = async (path: string) => [...(await handler(getRequest(path, {}))).body.matchAll(/<a([^>]*)>改日期<\/a>/g)].map((match) => match[1] ?? "");
+    const board = await entries("/");
+    expect(board).toHaveLength(5);
+    for (const [path, count] of [[`/todos/${TALK}`, 1], [`/goals/${GOAL_A}`, 2], ["/todos/t_active000001", 0]] as const) {
+      const found = await entries(path);
+      expect(found, path).toHaveLength(count);
+      board.push(...found);
+    }
+    for (const attrs of board) expect(attrs).toMatch(/href="[^"]*\?dialog=date:t_[^"]*"[^>]* data-pick="t_\w+" data-title="[^"]+" data-old="[\d-]+" data-date="[\d-]+"/);
+    await handler(form(`/todos/${TALK}/done`));
+    expect(await entries(`/todos/${TALK}`)).toHaveLength(0);
+  });
+
+  it("AC-17: 日期选择能选别的日期、改时间、清空时间,5 秒内撤销后待办和卡片都回来", async () => {
+    const { store, handler } = boot();
+    let undo = "";
+    const submit = async (action: string, fields: Record<string, string>): Promise<void> => {
+      undo = undoIn((await handler(postForm(action, fields, {}, DEFAULT_PORT))).headers.location);
+    };
+    const page = openPicker((await handler(getRequest("/", {}))).body, "/todos", submit);
+    const card = page.links().find((link) => link.dataset.card === CARD);
+    if (card === undefined) throw new Error("卡片上没有「改日期」");
+    page.open(card);
+    expect(page.get("#lumi-pick-n").textContent).toBe("看线上分享");
+    expect(page.picked()).toEqual(["2026-12-24"]);
+    expect(page.day("2026-12-23").getAttribute("class")).toBe("old");
+    expect(page.day("2026-12-21").getAttribute("aria-current")).toBe("date");
+    expect(page.get('[name="time"]').value).toBe("14:00");
+    page.button("明天").fire("click");
+    expect(page.picked()).toEqual(["2026-12-22"]);
+    expect(todoOf(store, TALK)?.date).toBe("2026-12-23");
+    page.button("›").fire("click");
+    expect(page.get("#lumi-pick-m").textContent).toBe("2027年1月");
+    page.day("2027-01-05").fire("click");
+    page.type("25:00");
+    await page.ok();
+    expect(page.get("#lumi-pick-e").textContent).toBe("时间要写成 09:00 这样");
+    expect(todoOf(store, TALK)?.date).toBe("2026-12-23");
+    page.type("930");
+    await page.ok();
+    expect(todoOf(store, TALK)).toMatchObject({ date: "2027-01-05", time: "09:30" });
+    expect(cardOf(store, CARD)?.status).toBe("resolved");
+    expect((await handler(getRequest(`/?undo=${undo}`, {}))).body).toContain("「看线上分享」改到1月5日 09:30");
+    await handler(form(`/undo/${undo}`));
+    expect(todoOf(store, TALK)).toMatchObject({ date: "2026-12-23", time: null });
+    expect(cardOf(store, CARD)?.status).toBe("shown");
+    page.button("清空").fire("click");
+    page.get('[name="nonce"]').value = "tapclear0001";
+    await page.ok();
+    expect(todoOf(store, TALK)).toMatchObject({ date: "2027-01-05", time: null });
+  });
+
+  it("AC-18: 只用键盘能选好日期;Esc 关闭后焦点回到原来的按钮;读屏念完整日期", async () => {
+    const { store, handler } = boot();
+    const submit = (action: string, fields: Record<string, string>) => handler(postForm(action, fields, {}, DEFAULT_PORT));
+    const page = openPicker((await handler(getRequest(`/todos/${TALK}`, {}))).body, `/todos/${TALK}`, submit);
+    const link = page.links()[0];
+    if (link === undefined) throw new Error("待办详情没有「改日期」");
+    page.open(link);
+    expect(page.box()?.getAttribute("role")).toBe("dialog");
+    expect(page.active().dataset.day).toBe("2026-12-23");
+    expect(page.active().getAttribute("aria-label")).toBe("2026年12月23日，星期三，原来的日期");
+    page.key("ArrowDown");
+    page.key("ArrowRight");
+    page.key("ArrowRight");
+    expect(page.active().getAttribute("aria-label")).toBe("2027年1月1日，星期五");
+    page.key("PageUp");
+    page.key("End");
+    expect(page.active().dataset.day).toBe("2026-12-06");
+    page.key("Escape");
+    expect(page.box()).toBeNull();
+    expect(page.active().tag).toBe("summary");
+    expect(todoOf(store, TALK)?.date).toBe("2026-12-23");
+    page.open(link);
+    page.key("ArrowLeft");
+    page.key("ArrowLeft");
+    expect(page.active().getAttribute("aria-label")).toBe("2026年12月21日，星期一，今天");
+    page.key("Enter");
+    await page.done();
+    expect(todoOf(store, TALK)?.date).toBe("2026-12-21");
+  });
+
+  it("AC-19: 没有脚本时「改日期」打开弹窗,新日期已经填好,改完同样能撤销", async () => {
+    const { store, handler } = boot();
+    const board = (await handler(getRequest("/", {}))).body;
+    const href = new RegExp(`href="([^"]+)"[^>]*data-card="${CARD}"`).exec(board)?.[1]?.replaceAll("&amp;", "&") ?? "";
+    const dialog = /<div[^>]*role="dialog"[\s\S]*?<\/form>/.exec((await handler(getRequest(href, {}))).body)?.[0] ?? "";
+    expect(dialog).toContain(`action="/todos/${TALK}/date"`);
+    expect(dialog).toContain('value="2026-12-24"');
+    expect(dialog).toContain('value="14:00"');
+    const done = await handler(form(`/todos/${TALK}/date`, { date: "2026-12-25", time: "" }));
+    expect(todoOf(store, TALK)?.date).toBe("2026-12-25");
+    await handler(form(`/undo/${undoIn(done.headers.location)}`));
+    expect(todoOf(store, TALK)?.date).toBe("2026-12-23");
+    expect(themeCss()).toContain('[role="dialog"] > form > div:last-of-type { margin-bottom: var(--space-lg); }');
+  });
+
+  it("AC-20: 每张卡的按钮照产品文档:文字写死,最多 3 个,只有最左边一个主按钮,删除要再确认", async () => {
+    const { store, handler } = boot();
+    const buttons = (page: string, kind: string): [string, string][] => {
+      const card = new RegExp(`<article[^>]*data-kind="${kind}"[\\s\\S]*?</article>`).exec(page)?.[0] ?? "";
+      return [...card.matchAll(/<(?:a|button)[^>]*class="btn-(\w+)"[^>]*>([^<]*)</g)].map((match) => [match[2] ?? "", match[1] ?? ""]);
+    };
+    const board = (await handler(getRequest("/", {}))).body;
+    expect(buttons(board, "clash")).toEqual([["改看回放", "primary"], ["改日期", "secondary"], ["保持不变", "secondary"]]);
+    expect(buttons(board, "overdue")).toEqual([["改日期", "primary"], ["标记完成", "secondary"], ["删除", "secondary"]]);
+    expect(board.match(/<article[\s\S]*?<\/article>/g)?.join("")).not.toMatch(/<p><a[^>]*>改日期/);
+    expect(buttons((await boot("改到周四 14:00").handler(getRequest("/", {}))).body, "clash")).toEqual([["改日期", "primary"], ["保持不变", "secondary"]]);
+    expect((await handler(getRequest(`/?dialog=delete:${LATE}`, {}))).body).toContain(`action="/todos/${LATE}/delete"`);
+    expect(todoOf(store, LATE)).toBeDefined();
+    await handler(form(`/todos/${REVIEW}/date`, { date: "2026-12-30", time: "" }));
+    const change = (await handler(getRequest("/", {}))).body;
+    expect(change).toContain('data-kind="change"');
+    expect(change).toContain('data-moved="改到周四 14:00"');
+    expect(buttons(change, "change")).toEqual([["改日期", "primary"], ["保持不变", "secondary"]]);
   });
 });

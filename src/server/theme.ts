@@ -306,6 +306,46 @@ details:not(.menu):not(.hint)[open] > summary::before { transform: rotate(90deg)
   border-radius: var(--radius); padding: 1.4rem 1.6rem;
 }
 [role="dialog"] h2 { margin-bottom: var(--space-md); font-size: 1.15rem; }
+[role="dialog"] > form > div { margin-bottom: var(--space-md); }
+[role="dialog"] > form > div:last-of-type { margin-bottom: var(--space-lg); }
+[role="dialog"] > form > div > input:not([type="radio"]) { width: 100%; }
+
+/* the one date picker: next to its button on wide screens, in the bottom sheet on phones */
+.lumi-pick { z-index: 10; left: auto; top: auto; transform: none; width: 20.5rem; max-height: calc(100% - 1.5rem); padding: 1rem 1.25rem 1.1rem; background: rgba(255, 255, 255, 0.96); box-shadow: 0 24px 64px var(--color-shadow), 0 0 0 1px var(--color-line); animation: pick-in 0.2s ease-out; }
+@keyframes pick-in { from { opacity: 0; transform: translateY(0.4rem); } }
+.lumi-pick > form { display: block; margin: 0; }
+.lumi-pick > form > div, .lumi-pick > form > div:last-of-type { margin: 0; }
+.lumi-pick button:not(.btn-primary, .btn-secondary) { font: inherit; font-size: var(--font-size-small); border: 0; padding: 0; color: var(--color-text); background: transparent; border-radius: var(--radius-pill); cursor: pointer; }
+.lumi-pick button:focus-visible { outline: 2px solid var(--color-ai); outline-offset: 1px; }
+.pick-h h2 { margin: 0 !important; line-height: 1.4; }
+.pick-h p { margin: 0.1rem 0 0; color: var(--color-muted); font-size: var(--font-size-small); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pick-h button { display: none; }
+.pick-q { display: flex; gap: 0.4rem; padding: 0.8rem 0 0.7rem; }
+.lumi-pick .pick-q button { min-height: 2.25rem; padding: 0 0.9rem; background: var(--color-bg); }
+.lumi-pick .pick-q button[aria-pressed="true"] { background: var(--color-brand-soft); color: var(--color-ai); font-weight: 600; }
+.pick-m { display: flex; align-items: center; }
+.pick-m strong { flex: 1; font-size: var(--font-size); font-weight: 600; }
+.lumi-pick .pick-m button { width: 2.25rem; height: 2.25rem; font-size: 1.25rem; color: var(--color-muted); }
+.pick-g [role="row"] { display: grid; grid-template-columns: repeat(7, 1fr); justify-items: center; }
+.pick-g span { padding: 0.25rem 0; font-size: var(--font-size-tiny); color: var(--color-muted); }
+.lumi-pick .pick-g button { width: 2.25rem; height: 2.15rem; font-variant-numeric: tabular-nums; }
+@media (hover: hover) { .lumi-pick button:not(.btn-primary, .btn-secondary, [aria-selected="true"], [aria-pressed="true"]):hover { background: var(--color-brand-soft); } }
+.lumi-pick .pick-g button.out { color: var(--color-faint); }
+.lumi-pick .pick-g button[aria-current] { color: var(--color-ai); font-weight: 700; text-decoration: underline; text-underline-offset: 0.25rem; text-decoration-thickness: 2px; }
+.lumi-pick .pick-g button.old { box-shadow: inset 0 0 0 1.5px var(--color-line-strong); }
+.lumi-pick .pick-g button[aria-selected="true"] { background: var(--color-ai); color: var(--color-brand-ink); font-weight: 600; }
+.pick-t { display: flex; align-items: center; gap: 0.5rem; padding: 0.7rem 0 0; }
+.pick-t label { flex: 1; margin: 0; }
+.lumi-pick .pick-t input { width: 5.5rem !important; min-height: 2.5rem; padding: 0.4rem 0.75rem; text-align: center; background: var(--color-bg); font-variant-numeric: tabular-nums; }
+.pick-t input::placeholder { color: var(--color-faint); }
+.lumi-pick .pick-t input[aria-invalid="true"] { border-color: var(--color-danger); }
+.lumi-pick .pick-t button { min-height: 2.5rem; padding: 0 0.5rem; color: var(--color-link); }
+.pick-e { margin: 0.4rem 0 0; font-size: var(--font-size-small); color: var(--color-danger); }
+.pick-e:empty { display: none; }
+.pick-f { display: flex; gap: 0.5rem; padding-top: 0.9rem; }
+.pick-f button { flex: 1; }
+.lumi-pick .btn-secondary { background: var(--color-bg); }
+.lumi-sheet.picking > :not(.lumi-pick) { display: none; }
 .drawer {
   top: var(--space-sm); right: var(--space-sm); bottom: var(--space-sm); left: auto; transform: none; z-index: 8;
   width: min(30rem, calc(100% - 2 * var(--space-sm))); max-height: none; border-radius: var(--radius);
@@ -412,6 +452,8 @@ body[data-page="board"] main.has-cols { max-width: var(--board-width); }
 .lumi-bl.decide i { max-width: 6.6rem; font-size: var(--font-size-tiny); display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; text-wrap: balance; word-break: keep-all; }
 .lumi-bl.decide i.cut { overflow-wrap: anywhere; }
 .lumi-bl.decide b { color: var(--color-accent); font-size: var(--font-size); max-width: 6.8rem; margin-top: 0.1rem; text-wrap: balance; }
+.lumi-bl.decide span { max-width: 6.8rem; font-size: var(--font-size-tiny); white-space: normal; text-wrap: balance; color: var(--color-text); }
+.lumi-bl.decide span:empty { display: none; }
 .lumi-ask { position: absolute; left: 0; top: 0; display: flex; flex-wrap: wrap; justify-content: center; width: max-content; max-width: 24rem; gap: 0.4rem; white-space: nowrap; }
 .lumi-ask a, .lumi-ask button {
   display: inline-flex; align-items: center; min-height: 2.5rem; padding: 0 1rem; border-radius: var(--radius-pill); cursor: pointer;
@@ -491,6 +533,7 @@ body.lumi-pre > header, body.lumi-pre > main { transition: none; visibility: hid
 @media (max-width: 40rem) {
   .lumi-bl.decide i { font-size: 0.6875rem; max-width: 5.6rem; }
   .lumi-bl.decide b { font-size: 0.8125rem; max-width: 5.6rem; }
+  .lumi-bl.decide span { font-size: 0.6875rem; max-width: 5.6rem; }
   body > header { gap: var(--space-xs); padding: 0.6rem var(--space-md); }
   .brand { font-size: 1.1rem; margin-right: 0; }
   nav a { padding: 0.4rem 0.65rem; }
@@ -503,6 +546,11 @@ body.lumi-pre > header, body.lumi-pre > main { transition: none; visibility: hid
   .lumi-chat, .lumi-chat.focus { left: 0.5rem !important; right: 0.5rem; top: auto !important; bottom: 0.5rem; transform: none; width: auto; height: min(74vh, 40rem); }
   .lumi-chat-h { cursor: default; }
   .lumi-sheet { top: auto; bottom: 0.5rem; right: 0.5rem; left: 0.5rem; width: auto; max-height: 80vh; transform: translateY(1.5rem); }
+  .lumi-pick { left: 0.5rem; right: 0.5rem; bottom: 0.5rem; width: auto; max-height: 86vh; padding-bottom: 1.1rem; }
+  .lumi-pick .pick-g button { width: 2.5rem; }
+  .lumi-sheet .lumi-pick { position: static; padding: 0; max-height: none; background: none; box-shadow: none; border: 0; -webkit-backdrop-filter: none; backdrop-filter: none; }
+  .lumi-sheet .pick-h { display: grid; grid-template-columns: 2.5rem 1fr; }
+  .lumi-sheet .pick-h button { display: block; grid-row: 1 / 3; width: 2.5rem; height: 2.5rem; margin-left: -0.6rem; font-size: 1.5rem; }
 }
 @media (prefers-reduced-motion: reduce) {
   :root { --motion: 0s; }

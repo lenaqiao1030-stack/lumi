@@ -65,6 +65,7 @@
 .lg-e button{font:inherit;font-size:14px;min-height:42px;padding:0 20px;margin:0 8px 8px 0;border-radius:99px;border:1px solid var(--color-rim);background:var(--color-surface-2);color:var(--color-text);cursor:pointer}
 .lg-e button.m{background:var(--color-brand);color:var(--color-brand-ink)}
 .lg-c{position:fixed;z-index:31;left:0;top:0;width:22px;height:22px;pointer-events:none;opacity:0;transition:transform .7s cubic-bezier(.3,.7,.2,1),opacity .3s;filter:drop-shadow(0 2px 5px rgba(20,26,46,.45))}
+.lg-c.on{transition:transform .7s cubic-bezier(.3,.7,.2,1),opacity .3s .4s}
 .lg-c.on{opacity:1}
 .lg-c.tap>*{transform:scale(.82)}.lg-c>*{display:block;transition:transform .12s}
 .lg-c i{width:36px;height:36px;margin:-18px 0 0 -18px;border-radius:99px;background:rgba(20,26,46,.3);border:2px solid rgba(255,255,255,.9);box-sizing:border-box}
@@ -78,9 +79,9 @@ html{scroll-padding:84px 0 84px}
 .lg-s{top:auto;bottom:0;left:0;right:0;transform:none;text-align:center;font-size:.9375rem}
 .lg-r{width:49%;height:52%;bottom:30px;font-size:12px;line-height:22px}.lg-r p{gap:6px}.lg-r p span:first-child{display:none}.lg-r p.ok span,.lg-r p.said span{display:inline;white-space:normal}
 .lg-e{width:52%}.lg-e strong{font-size:1.5rem}.lg-e p{font-size:.875rem;margin:6px 0 12px}
-.lumi-chat{bottom:64px!important;height:min(68vh,38rem)!important}.lumi-sheet{bottom:64px!important}
+.lumi-chat{bottom:64px!important;height:min(68vh,38rem)!important}.lumi-sheet,body>.lumi-pick{bottom:64px!important}
 .lg-v{position:fixed;z-index:5;left:0;right:0;bottom:0;height:96px;background:linear-gradient(transparent,var(--color-bg) 70%);pointer-events:none}}
-@media (prefers-reduced-motion:reduce){.lg-c{transition:none}}`;
+@media (prefers-reduced-motion:reduce){.lg-c,.lg-c.on{transition:none}}`;
   doc.head.append(style);
   const el = (tag, cls, text) => {
     const node = doc.createElement(tag);
@@ -209,7 +210,8 @@ html{scroll-padding:84px 0 84px}
     await hold(RM ? 200 : 900, my);
     if (!node.isConnected) return false;
     cursor.classList.add("tap");
-    setTimeout(() => cursor.classList.remove("tap"), 160);
+    // 点完在原处淡出，不停在新出来的字上
+    setTimeout(() => cursor.classList.remove("tap", "on"), 160);
     node.click();
     return true;
   }
@@ -278,6 +280,7 @@ html{scroll-padding:84px 0 84px}
   const card = (todo, kind) => doc.querySelector(`.suggestion[data-todo="${todo}"][data-kind="${kind}"]`);
   const byText = (selector, text) => Array.from(doc.querySelectorAll(selector)).find((node) => shown(node) && (node.textContent || "").trim().startsWith(text));
   const row = (id) => doc.getElementById("todo-" + id);
+  const CHANGE = "改日期";
   /** 点一个泡泡上的按钮。已经被你点掉了就跳过 */
   async function decide(todo, kind, label, my, read = 1500) {
     const art = card(todo, kind);
@@ -287,7 +290,7 @@ html{scroll-padding:84px 0 84px}
       window.scrollTo({ top: 0, behavior: RM ? "auto" : "smooth" });
       await hold(RM ? 60 : 700, my);
     }
-    const find = () => byText(".lumi-ask button, .lumi-sheet button, .suggestion:not(.in-bubble) button", label);
+    const find = () => byText(":is(.lumi-ask, .lumi-sheet, .suggestion:not(.in-bubble)) :is(button, a)", label);
     const bubble = () => Array.from(doc.querySelectorAll(".lumi-bl")).find((node) => shown(node) && (node.textContent || "").includes(name));
     let target = null;
     for (let tries = 0; tries < 3 && !target; tries++) {
@@ -302,10 +305,19 @@ html{scroll-padding:84px 0 84px}
     await hold(read, my);
     target = find();
     if (!target) return false;
-    const done = heard("acted");
+    let done = heard("acted");
     await tap(target, my);
+    if (label === CHANGE) {
+      // 新日期已经选好：停一下让人看清，再点「确定」
+      const ok = await waitFor(() => doc.querySelector('.lumi-pick button[type="submit"]'), my, 3000);
+      if (!ok) return false;
+      await hold(1700, my);
+      // 你中途关掉了，就再打开一次
+      if (!ok.isConnected) return decide(todo, kind, label, my, 300);
+      done = heard("acted");
+      await tap(ok, my);
+    }
     await done;
-    cursor.classList.remove("on");
     return true;
   }
   const inner = () => {
@@ -383,13 +395,13 @@ html{scroll-padding:84px 0 84px}
     }],
     [1, (my) => until(14.5, my)],
     [2, async (my) => {
-      if (await decide(SIGNUP, "change", "改到周三", my)) await until(23.5, my);
+      if (await decide(SIGNUP, "change", CHANGE, my, 1300)) await until(24.5, my);
     }],
     [2, async (my) => {
-      if (await decide(TALK, "clash", "改看回放", my, 2600)) await until(32.5, my);
+      if (await decide(TALK, "clash", "改看回放", my, 2200)) await until(32, my);
     }],
     [2, async (my) => {
-      if (await decide(INTERVIEW, "overdue", "改到今天", my, 2000)) await until(40.5, my);
+      if (await decide(INTERVIEW, "overdue", CHANGE, my, 1300)) await until(41.5, my);
     }],
     [3, async (my) => {
       const news = doc.querySelector(".news");
@@ -400,16 +412,15 @@ html{scroll-padding:84px 0 84px}
         li.classList.add("glow");
         await hold(700, my);
       }
-      await until(45, my);
+      await until(46, my);
       const chip = byText('form[action="/demo-topic"] button:not([aria-pressed="true"])', "竞品动态");
       if (chip) {
         const done = heard("acted");
         await tap(chip, my);
         await done;
-        cursor.classList.remove("on");
         doc.querySelectorAll(".news-list li.mine").forEach((li) => li.classList.add("glow"));
       }
-      await until(51, my);
+      await until(52, my);
       doc.querySelectorAll(".news-list li.glow").forEach((li) => li.classList.remove("glow"));
     }],
     [4, async (my) => {
@@ -429,7 +440,7 @@ html{scroll-padding:84px 0 84px}
       }
       await confirmCard(my, ".steps");
       await hold(600, my);
-      await until(64, my);
+      await until(65, my);
       await endChat();
     }],
     [5, async (my) => {
@@ -440,7 +451,11 @@ html{scroll-padding:84px 0 84px}
         const night = n % 2 === 0;
         await refresh(await take(await post("/clock", { action: "next_due" })));
         check(my);
-        tell("beat");
+        // 周四早上「资料变了」的泡泡要冒出来，记录先让开
+        if (facts().now >= THURSDAY) {
+          clearSide();
+          break;
+        }
         for (const add of record(seen)) {
           add();
           await hold(150, my);
@@ -448,7 +463,7 @@ html{scroll-padding:84px 0 84px}
         seen = facts().checks;
         if (night && n === 0) await finish([INTERVIEW, DRAFT], my);
         if (night && n === 4) await finish([SIGNUP], my);
-        await until(66.2 + n * 1.65, my);
+        await until(67.2 + n * 1.6, my);
       }
       await until(77.5, my);
     }],

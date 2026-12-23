@@ -3,13 +3,13 @@ import { buildContext } from "./harness/context.js";
 import { runAssistant, type CallDeps } from "./harness/call.js";
 import type { ChatJobInput } from "../pa/chat.js";
 import { chatOutputSchema, type ChatOutput } from "../schemas/chat.js";
-import { isModelBusy } from "../model/busy.js";
+import { isModelBusy, isModelDown } from "../model/busy.js";
 import type { QuotaGate, QuotaStop } from "./quota.js";
 
 export type ChatResult =
   | { ok: true; output: ChatOutput; tokens: number }
-  /** busy：模型那边太忙，没接这一句；blocked：被自己的额度拦下 */
-  | { ok: false; error: string; tokens: number; busy?: true; blocked?: QuotaStop };
+  /** busy：模型那边太忙，没接这一句；down：模型那边用不了；blocked：被自己的额度拦下 */
+  | { ok: false; error: string; tokens: number; busy?: true; down?: true; blocked?: QuotaStop };
 
 const ROLE_PROMPT = [
   "你是 Lumi，用户的私人助理。回复用中文，简短，不用感叹号和 emoji。",
@@ -123,5 +123,6 @@ export async function runChat(input: ChatJobInput, deps: CallDeps & { quota?: Pi
   const detail = result.detail.length === 0 ? "" : ` ${result.detail}`;
   const failed = { ok: false as const, error: `${result.reason}${detail}`, tokens };
   if (deps.quota?.blocked(last) === true) return { ...failed, blocked: await deps.quota.why(last) };
-  return isModelBusy(last) ? { ...failed, busy: true } : failed;
+  if (isModelBusy(last)) return { ...failed, busy: true };
+  return result.reason === "timeout" || isModelDown(last) ? { ...failed, down: true } : failed;
 }

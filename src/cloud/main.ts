@@ -10,7 +10,9 @@ import { readDemoAsset } from "../demo/session.js";
 import {
   createProviderClient,
   createTaskModelRouter,
+  measureLatency,
   type ModelAttemptAudit,
+  type ModelTask,
   type RoutedProvider,
 } from "../model/index.js";
 import { createKimiSearchProvider } from "../tools/index.js";
@@ -19,6 +21,7 @@ import { createBriefingSchedule } from "./briefing-schedule.js";
 import { DEFAULT_OUTPUT_TOKENS } from "./briefing.js";
 import { BudgetError, createBudget } from "./budget.js";
 import { parseCloudContextCompaction } from "./context-compaction.js";
+import { createFastChat, createFastLane, parseChatModel } from "./fast-chat.js";
 import { createPatientFetch } from "./patient-fetch.js";
 import { createSupabaseDb } from "./db.js";
 import { createCloudHandler, type CloudHandler } from "./http.js";
@@ -135,6 +138,9 @@ function buildCloud(): CloudHandler | null {
     env.LUMI_ORIGINAL_CACHED_INPUT_MICROS_PER_MILLION,
     env.LUMI_ORIGINAL_CACHE_WRITE_MICROS_PER_MILLION,
   ] as const;
+  const chat = parseChatModel(process.env, env.LUMI_LLM_PROVIDER === "kimi" ? "5m" : null);
+  if (chat.invalid.length > 0) log(`对话的快模型没有开，改用主模型；这些环境变量缺少或不合法：${chat.invalid.join("、")}`);
+  let chatRate = chat.rate;
   let moneyCostPolicy: MoneyCostPolicy | undefined;
   if (env.LUMI_COST_POLICY_ID !== undefined && env.LUMI_SEARCH_MAX_COST_MICROS !== undefined && originalRateValues.every((value) => value !== undefined)) {
     const original: ModelMoneyRate = {
@@ -158,9 +164,12 @@ function buildCloud(): CloudHandler | null {
         cacheWriteMicrosPerMillion: env.LUMI_CANDIDATE_CACHE_WRITE_MICROS_PER_MILLION ?? 0,
       };
     }
+    if (chatRate !== null) models.chat = chatRate;
     moneyCostPolicy = validateMoneyCostPolicy({ id: env.LUMI_COST_POLICY_ID, models, searchMaxMicros: env.LUMI_SEARCH_MAX_COST_MICROS });
   } else {
     log("金额价格表未完整配置；普通既有邀请仍可用，带金额上限的本人邀请会在外呼前拒绝");
+    if (chatRate !== null) log("对话的快模型没有开，改用主模型：主模型的价格表没配全");
+    chatRate = null;
   }
   let round: DailyRound | null = null;
   let budget: ReturnType<typeof createBudget>;
@@ -187,7 +196,7 @@ function buildCloud(): CloudHandler | null {
   }
   // 对方忙的时候等一下再试；只有真实版的模型和搜索走它
   const patientFetch = createPatientFetch({ fetchImpl: fetch, log });
-  const rawOriginal = createProviderClient({
+  const rawOriginal = measureLatency(createProviderClient({
     provider: env.LUMI_LLM_PROVIDER,
     baseUrl: env.LUMI_LLM_BASE_URL,
     apiKey: env.LUMI_LLM_API_KEY,
@@ -195,10 +204,21 @@ function buildCloud(): CloudHandler | null {
     fetchImpl: patientFetch,
     ...(reasoning === undefined ? {} : { reasoning }),
     ...(env.LUMI_LLM_PROVIDER === "kimi" ? { cache: { ttl: "5m" as const } } : {}),
-  });
+  }));
+  // 快的用不了就马上换主模型，所以不走等一下再试的那层
+  const rawChat = chatRate === null ? null : measureLatency(createProviderClient({
+    provider: env.LUMI_LLM_PROVIDER,
+    baseUrl: env.LUMI_LLM_BASE_URL,
+    apiKey: env.LUMI_LLM_API_KEY,
+    model: chatRate.modelId,
+    fetchImpl: fetch,
+    ...(reasoning === undefined ? {} : { reasoning }),
+    ...(chatRate.cacheTtl === "5m" ? { cache: { ttl: "5m" as const } } : {}),
+  }));
+  const chatLane = createFastLane({ now, log });
   const rawCandidate = env.LUMI_CANDIDATE_ENABLED !== "true"
     ? null
-    : createProviderClient({
+    : measureLatency(createProviderClient({
         provider: env.LUMI_CANDIDATE_PROVIDER ?? "kimi",
         baseUrl: env.LUMI_CANDIDATE_BASE_URL ?? env.LUMI_LLM_BASE_URL,
         apiKey: env.LUMI_CANDIDATE_API_KEY ?? "",
@@ -206,13 +226,13 @@ function buildCloud(): CloudHandler | null {
         fetchImpl: patientFetch,
         ...(env.LUMI_CANDIDATE_REASONING === undefined ? {} : { reasoning: env.LUMI_CANDIDATE_REASONING }),
         ...(env.LUMI_CANDIDATE_PROVIDER === "kimi" ? { cache: { ttl: "5m" as const } } : {}),
-      });
+      }));
   const rawSearch = createKimiSearchProvider({ baseUrl: env.LUMI_SEARCH_BASE_URL, apiKey: env.LUMI_SEARCH_API_KEY, fetchImpl: patientFetch });
   const evidenceStore = new InMemoryEvidenceStore(env.LUMI_EVIDENCE_CACHE_ENTRIES ?? 1_000);
   const attemptAudit = (attempt: ModelAttemptAudit): void => {
     const candidate = attempt.provider === "candidate";
     log(modelAttemptLog(attempt, {
-      modelId: candidate ? (env.LUMI_CANDIDATE_MODEL ?? null) : env.LUMI_LLM_MODEL,
+      modelId: candidate ? (env.LUMI_CANDIDATE_MODEL ?? null) : attempt.provider === "chat" ? (chatRate?.modelId ?? null) : env.LUMI_LLM_MODEL,
       cacheTtl: (candidate ? env.LUMI_CANDIDATE_PROVIDER : env.LUMI_LLM_PROVIDER) === "kimi" ? "5m" : null,
       pricingPolicy: moneyCostPolicy?.id ?? null,
     }));
@@ -256,7 +276,7 @@ function buildCloud(): CloudHandler | null {
         ),
       });
     }
-    return createTaskModelRouter({
+    const router = createTaskModelRouter({
       defaultProvider: "original",
       providers,
       routes: {
@@ -268,6 +288,16 @@ function buildCloud(): CloudHandler | null {
       },
       onAttempt: attemptAudit,
     });
+    if (rawChat === null || chatRate === null) return router;
+    const chatModel = createFastChat({
+      fast: budget.wrapModelAttempt(visitorId, scope, "chat", rawChat, {
+        modelId: chatRate.modelId, hasFallback: true, ...(chatRate.cacheTtl === null ? {} : { cacheTtl: chatRate.cacheTtl }),
+      }),
+      main: router.forTask("complex_reasoning"),
+      lane: chatLane,
+      onAttempt: attemptAudit,
+    });
+    return { ...router, forTask: (task: ModelTask) => (task === "complex_reasoning" ? chatModel : router.forTask(task)) };
   };
   const modelEnv = {
     LUMI_LLM_API_KEY: env.LUMI_LLM_API_KEY,
@@ -281,7 +311,7 @@ function buildCloud(): CloudHandler | null {
   // 早报单独一个客户端：思考档位只影响它自己；不换备用模型，一天最多问两次
   const briefingCacheTtl = env.LUMI_LLM_PROVIDER === "kimi" ? ("5m" as const) : undefined;
   const briefingMetadata = { modelId: env.LUMI_LLM_MODEL, ...(briefingCacheTtl === undefined ? {} : { cacheTtl: briefingCacheTtl }) };
-  const rawBriefing = createProviderClient({
+  const rawBriefing = measureLatency(createProviderClient({
     provider: env.LUMI_LLM_PROVIDER,
     baseUrl: env.LUMI_LLM_BASE_URL,
     apiKey: env.LUMI_LLM_API_KEY,
@@ -289,7 +319,7 @@ function buildCloud(): CloudHandler | null {
     fetchImpl: patientFetch,
     reasoning: env.LUMI_BRIEFING_REASONING_EFFORT,
     ...(briefingCacheTtl === undefined ? {} : { cache: { ttl: briefingCacheTtl } }),
-  });
+  }));
   const briefingModels = createTaskModelRouter({
     defaultProvider: "original",
     providers: [{ id: "original", role: "original", client: budget.wrapModelAttempt(null, "background", "original", rawBriefing, { ...briefingMetadata, maxOutputTokens: env.LUMI_BRIEFING_MAX_OUTPUT_TOKENS }) }],
@@ -392,6 +422,7 @@ function buildCloud(): CloudHandler | null {
       host: new URL(env.LUMI_CANDIDATE_BASE_URL ?? env.LUMI_LLM_BASE_URL).host,
       reasoning: env.LUMI_CANDIDATE_REASONING ?? null,
     },
+    chat_model: chatRate?.modelId ?? null,
     search_host: new URL(env.LUMI_SEARCH_BASE_URL).host,
     pricing_policy: moneyCostPolicy?.id ?? null,
     briefing: env.LUMI_BRIEFING_UTC_HOUR !== undefined,

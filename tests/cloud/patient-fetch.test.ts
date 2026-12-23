@@ -116,12 +116,13 @@ describe("P-57 对方拒绝时不记账，先等一下再试", () => {
     expect(await world.charged()).toBe(0);
   });
 
-  it.each([[400, { status: 400 }], [500, { status: 500 }], [504, { status: 504 }], ["断线", new Error("reset")]] as [string | number, Step][])("AC-9: %s 照旧按预留记账，算一句话，不重试", async (_name, step) => {
+  // P-60：对方出错、断线时这句没接住，钱照记，句数不扣
+  it.each([[400, { status: 400 }, 1], [500, { status: 500 }, 0], [504, { status: 504 }, 0], ["断线", new Error("reset"), 0]] as [string | number, Step, number][])("AC-9: %s 照旧按预留记账，不重试", async (_name, step, said) => {
     const world = await setup([step]);
     await world.ask();
     expect(world.times).toHaveLength(1);
     expect(await world.charged()).toBeGreaterThan(1_000);
-    expect(await world.messages()).toBe(1);
+    expect(await world.messages()).toBe(said);
   });
 
   it("AC-10: 等的时候取消或到时限就马上停，不再发，也不记账；共用同一个信号的别的调用不受影响", async () => {

@@ -1,4 +1,5 @@
 import type { ModelClient, ModelResponse } from "../agent/index.js";
+import { isModelDown } from "../model/busy.js";
 import { ModelHttpError } from "../model/openai-compatible.js";
 import { isCallNotSent, isCallRejected } from "../billing/call-boundary.js";
 import { actualModelMicros, ceilingModelMicros, hasCacheConflict, reserveInputTokens, reserveModelMicros, type MoneyCostPolicy } from "../billing/cost.js";
@@ -8,6 +9,8 @@ import type { CloudDb, UsageAudit, UsageBlockReason, UsageScope, UsageStatus } f
 
 /** 搜索接口不返回 token，用配置的等价内部单位预留；这不是供应商账单。 */
 export const SEARCH_TOKENS = 5_000;
+/** 「够不够再说一句」按这么大的请求估；线上真实的对话请求 11.5 KB 起，随历史变长 */
+const CHAT_REQUEST_BYTES = 16 * 1024;
 const RESERVATION_MS = 10 * 60 * 1000;
 
 export class BudgetError extends Error {
@@ -47,8 +50,11 @@ export interface Budget {
     scope: UsageScope,
     provider: string,
     model: ModelClient,
-    /** maxOutputTokens：这个客户端自己的输出上限，可以高过全站的；不传就用全站的 */
-    metadata?: { modelId?: string; cacheTtl?: "5m" | "1h"; maxOutputTokens?: number },
+    /**
+     * maxOutputTokens：这个客户端自己的输出上限，可以高过全站的；不传就用全站的。
+     * hasFallback：用不了时还有别的模型接着答，被拒绝也先占着这一句，不还。
+     */
+    metadata?: { modelId?: string; cacheTtl?: "5m" | "1h"; maxOutputTokens?: number; hasFallback?: boolean },
   ): ModelClient;
   wrapSearch(search: SearchProvider): SearchProvider;
   wrapSearch(visitorId: string | null, scope: UsageScope, search: SearchProvider): SearchProvider;
@@ -281,7 +287,7 @@ export function createBudget(options: BudgetOptions): Budget {
       if (normalized.costRemainingMicros !== undefined) {
         // 剩下的钱不够占一句对话，就是用完了；没有价格表时一句也发不出去
         const rate = options.moneyCostPolicy?.models.original;
-        const oneCall = reserveModelMicros(options.moneyCostPolicy, "original", rate?.modelId, rate?.cacheTtl ?? undefined, required - maxOutput, maxOutput);
+        const oneCall = reserveModelMicros(options.moneyCostPolicy, "original", rate?.modelId, rate?.cacheTtl ?? undefined, CHAT_REQUEST_BYTES, maxOutput);
         if (oneCall === null) return { ...normalized, state: "unknown" };
         if (normalized.costRemainingMicros < oneCall) return { ...normalized, state: "visitor" };
       }
@@ -438,13 +444,14 @@ export function createBudget(options: BudgetOptions): Budget {
             if (isCallNotSent(error)) {
               // 瞬时 HTTP 类错误可能由路由器回退；保留同一句的占位，
               // 成功回退只会幂等确认一次。真实本地预检错误会立即释放。
-              if (!(error instanceof ModelHttpError && [0, 408, 500, 502, 503, 504].includes(error.status))) {
+              if (metadata?.hasFallback !== true && !(error instanceof ModelHttpError && [0, 408, 500, 502, 503, 504].includes(error.status))) {
                 await releaseMessage(visitorId, request.auditTaskId);
               }
               await releaseNotSent(reservation, requestBytes, provider, error, false, metadata, reservedCostMicros);
               throw error;
             }
-            await commitMessage(visitorId, request.auditTaskId);
+            // 对方用不了，这句就没接住：钱照旧记，句数不扣。占位留给接着答的模型，问完还没确认就会还
+            if (!isModelDown(error)) await commitMessage(visitorId, request.auditTaskId);
             // 请求已经越过预算门后，供应商失败是否计费不可知；保守按预留量计费，
             // 让回退成为下一笔独立预留，避免失败重试把其他访客的保障静默吃掉。
             await settle(reservation, failureAudit({ amount, requestBytes, provider, error, search: false, reservedCostMicros, modelId: metadata?.modelId, cacheTtl: metadata?.cacheTtl, pricingPolicy: options.moneyCostPolicy?.id }), visitorId);

@@ -770,6 +770,7 @@ export function createHandler(ctx: HandlerContext): (req: AppRequest) => Promise
       csrf: ctx.csrfToken,
       undoActive: (undoId) => ctx.undoState?.isActive(undoId, now) != null,
       panel,
+      hosted: ctx.hosted,
     });
   }
 

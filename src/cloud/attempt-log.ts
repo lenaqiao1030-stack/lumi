@@ -13,6 +13,8 @@ export function modelAttemptLog(
     cache_ttl: config.cacheTtl,
     pricing_policy: config.pricingPolicy,
     status: attempt.status,
+    // 从发出到收完，不含预留和结算；没有发出去是 null
+    latency_ms: attempt.latencyMs ?? null,
     error_kind: attempt.errorKind ?? null,
     input_tokens: attempt.usage?.inputTokens ?? null,
     output_tokens: attempt.usage?.outputTokens ?? null,

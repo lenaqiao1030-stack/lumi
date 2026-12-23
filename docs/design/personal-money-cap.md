@@ -29,6 +29,16 @@ LUMI_SEARCH_MAX_COST_MICROS=<核对后的单次最坏微元>
 
 启用候选模型时还必须配置同一组 `LUMI_CANDIDATE_*` 价格；否则本人邀请不会发出候选调用，也不会静默回退消耗未知费用。
 
+对话可以单独用快的模型(可选,见 `specs/P-60-faster-chat.md`)。5 个变量要一起填,缺一个就不开快的,用主模型。以下是 2026-12-23 `kimi-k3.1-pro-highspeed` 的官方价格:
+
+```text
+LUMI_CHAT_MODEL=kimi-k3.1-pro-highspeed
+LUMI_CHAT_INPUT_MICROS_PER_MILLION=26000000
+LUMI_CHAT_OUTPUT_MICROS_PER_MILLION=136000000
+LUMI_CHAT_CACHED_INPUT_MICROS_PER_MILLION=1300000
+LUMI_CHAT_CACHE_WRITE_MICROS_PER_MILLION=26000000
+```
+
 ## 上线顺序（需另行批准）
 
 1. 备份 Supabase；确认当前没有在途调用。

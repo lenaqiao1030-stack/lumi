@@ -140,7 +140,7 @@
         else if (old) old.remove();
         else if (one && part === ".toast") doc.body.append(doc.importNode(one, true));
       }
-      return added.length > 0;
+      return added;
     }
     /** 服务器说几秒后再看一次（Lumi 还在想，或者第一次追踪还在跑） */
     function plan(from) {
@@ -149,14 +149,18 @@
       const seconds = tag ? Number(tag.getAttribute("content")) : 0;
       if (seconds > 0) timer = setTimeout(refresh, seconds * 1000);
     }
-    function show(res, html, sent) {
+    function show(res, html, sent, acted) {
       const next = parse(html);
       const url = new URL(res.url);
       if (!res.ok || url.pathname !== "/chat" || !next.querySelector("main")) return false;
       here = url.pathname + url.search;
       const low = innerHeight + scrollY > doc.body.scrollHeight - 80;
       // 你在往上翻旧的，定时刷新就不把你拽回来
-      if (swap(next, sent) && (low || sent !== null)) toBottom();
+      const added = swap(next, sent);
+      if (added.length > 0 && (low || sent !== null)) toBottom();
+      // 你点了卡片、移除、撤销，或者 Lumi 自己加了追踪（带「移除」的那条）：外面的看板也该变了
+      const auto = (node) => node.querySelector('form[action^="/watches/"]') !== null;
+      if (acted || added.some(auto)) tell("changed");
       history.replaceState(null, "", here);
       plan(next);
       return true;
@@ -167,7 +171,7 @@
         const res = await fetch(here);
         const html = await res.text();
         if (my !== turn) return;
-        if (show(res, html, null)) return;
+        if (show(res, html, null, false)) return;
       } catch {
         // 网断了：旧内容留着，过一会儿再看
         if (my === turn) timer = setTimeout(refresh, 4000);
@@ -224,9 +228,7 @@
           landed = ctx ? "/chat?ctx=" + encodeURIComponent(String(ctx)) : "/chat";
           res = await fetch(landed);
         }
-        if (!show(res, await res.text(), sent)) throw new Error("page");
-        // 点了卡片、移除、撤销：外面的看板也该变了
-        if (url !== "/chat") tell("changed");
+        if (!show(res, await res.text(), sent, url !== "/chat")) throw new Error("page");
       } catch {
         if (landed !== "") {
           stash(sent, false);

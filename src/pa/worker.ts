@@ -204,18 +204,20 @@ export interface WorkerRules {
 
 type ChatRun =
   | { ok: true; output: ChatOutput; tokens: number }
-  | { ok: false; error: string; tokens: number; busy?: true; blocked?: QuotaStop };
+  | { ok: false; error: string; tokens: number; busy?: true; down?: true; blocked?: QuotaStop };
 
 const CHAT_STUCK = "这句我没想明白，卡住了。";
 const CHAT_BUSY = "现在人有点多，我没排上。过一会儿再说一遍就好。";
+const CHAT_DOWN = "我这边暂时连不上，这句没接住。过一会儿再说一遍就好。";
 const CHAT_QUOTA_TRIAL = "这次试用聊到这里了。看板上的待办和资料照常能看、能改。";
 const CHAT_QUOTA_TODAY = "今天先聊到这里，明天可以接着说。看板上的待办和资料照常能看、能改。";
 
-/** 没答成时说什么：自己的额度不够、对方太忙，都不是没听懂 */
+/** 没答成时说什么：自己的额度不够、对方太忙或用不了，都不是没听懂 */
 function chatFailText(result: Record<string, unknown>): string {
   if (result.blocked === "trial") return CHAT_QUOTA_TRIAL;
   if (result.blocked === "today") return CHAT_QUOTA_TODAY;
-  return result.busy === true ? CHAT_BUSY : CHAT_STUCK;
+  if (result.busy === true) return CHAT_BUSY;
+  return result.down === true ? CHAT_DOWN : CHAT_STUCK;
 }
 const CHECK_UNCONFIGURED = "未配置追踪";
 const MATERIAL_UNCONFIGURED = "未配置资料";
@@ -2019,7 +2021,7 @@ export function createWorker(ctx: WorkerContext): Worker {
     const error = result.ok ? null : clip(result.error, ERROR_CHARS);
     const payload = result.ok
       ? { job: "chat" as const, jobId, ok: true, result: { output: result.output, tokens: result.tokens }, error }
-      : { job: "chat" as const, jobId, ok: false, result: { tokens: result.tokens, ...(result.busy === true ? { busy: true } : {}), ...(result.blocked === undefined ? {} : { blocked: result.blocked }) }, error };
+      : { job: "chat" as const, jobId, ok: false, result: { tokens: result.tokens, ...(result.busy === true ? { busy: true } : {}), ...(result.down === true ? { down: true } : {}), ...(result.blocked === undefined ? {} : { blocked: result.blocked }) }, error };
     appendEvent({ userId: ctx.userId, type: "job_done", payload });
   }
 

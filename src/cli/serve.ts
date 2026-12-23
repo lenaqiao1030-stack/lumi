@@ -386,12 +386,12 @@ export async function runServe(deps: CliDeps): Promise<number> {
 
   const runBriefingJob = async (): Promise<BriefingJobResult> => {
     if (deps.runBriefing !== undefined) return deps.runBriefing();
-    if (chatModel === undefined || chatSearch === undefined) return { reportId: null, error: "未配置晨会任务" };
+    if (writingModel === undefined || chatSearch === undefined) return { reportId: null, error: "未配置晨会任务" };
     const now = clock.now();
     try {
       await runDaily({
         deps: { ...deps, now: () => clock.now() },
-        model: chatModel,
+        model: writingModel,
         search: chatSearch,
         limits: limits.limits,
         secrets,

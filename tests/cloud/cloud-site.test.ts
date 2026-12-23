@@ -105,16 +105,25 @@ describe("P-37 真实版：邀请与多用户", () => {
   });
 
   it("AC-7: 全站当天额度用完后不能再说话，也不扣这个人的句数", async () => {
+    const db = memoryDb();
+    let visitorId = "";
+    const find = db.findVisitor.bind(db);
+    db.findVisitor = async (hash) => {
+      const found = await find(hash);
+      visitorId = found?.id ?? visitorId;
+      return found;
+    };
     await withCloud(async ({ visitor }) => {
       const client = visitor();
       await client.join();
       await client.say("帮我给 HR 发封邮件");
       await client.waitChat(/这个我做不到/);
+      await db.addUsage("2026-12-22", 1_000_000);
       const blocked = await client.say("再说一句");
       expect(blocked.status).toBe(429);
       expect(blocked.body).toContain("今天的体验额度用完了");
-      expect((await client.get("/")).body).toContain("还能说 4 句");
-    }, { dailyTokens: 10 });
+      expect(await db.useMessage(visitorId)).toBe(3);
+    }, { db });
   });
 
   it("AC-8: 删除后数据没了、cookie 失效，回到演示站；只能从本站提交", async () => {

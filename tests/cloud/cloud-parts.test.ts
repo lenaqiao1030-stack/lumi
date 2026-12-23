@@ -118,23 +118,35 @@ describe("P-37 真实版：数据库、额度、早报", () => {
   it("AC-16: 用量到上限后不再调用模型和搜索，第二天恢复；重启后接着算", async () => {
     let now = NOW;
     const db = memoryDb();
-    const complete = vi.fn(async () => ({ text: "好", toolCalls: [], usage: { inputTokens: 60, outputTokens: 50 } }));
+    // 假供应商也必须遵守下发的输出上限；总 usage 不得超过调用前的保守预留。
+    const complete = vi.fn(async () => ({ text: "好", toolCalls: [], usage: { inputTokens: 50, outputTokens: 11 } }));
     const request = { system: "", messages: [], tools: [], signal: new AbortController().signal };
-    const budget = createBudget({ db, dailyTokens: 100, now: () => now });
+    const budgetOptions = {
+      db,
+      dailyTokens: 100,
+      searchTokens: 50,
+      trialTotalTokens: 300,
+      interactiveTrialTokens: 200,
+      visitorTrialTokens: 200,
+      backgroundTrialTokens: 100,
+      now: () => now,
+    };
+    const budget = createBudget(budgetOptions);
     const model = budget.wrapModel({ complete });
     expect(await budget.open()).toBe(true);
     await model.complete(request);
     await expect(model.complete(request)).rejects.toThrow(BudgetError);
     expect(complete).toHaveBeenCalledTimes(1);
-    await vi.waitFor(async () => expect(await createBudget({ db, dailyTokens: 100, now: () => now }).open()).toBe(false));
+    await vi.waitFor(async () => expect(await createBudget(budgetOptions).open()).toBe(false));
     now = new Date(NOW.getTime() + 86_400_000);
     expect(await budget.open()).toBe(true);
 
     const search = budget.wrapSearch({ search: async () => [] });
     const opts = { maxResults: 1, signal: request.signal };
     await search.search("a", opts);
+    await search.search("b", opts);
     expect(SEARCH_TOKENS).toBeGreaterThan(100);
-    await expect(search.search("b", opts)).rejects.toThrow(BudgetError);
+    await expect(search.search("c", opts)).rejects.toThrow(BudgetError);
   });
 
   it("AC-17: 早报全站每天只生成一次，同时要也只生成一次，并放进每位访客的看板", async () => {

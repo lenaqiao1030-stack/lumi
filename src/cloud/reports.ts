@@ -4,18 +4,20 @@ import { CLI_LIMITS, type CliDeps } from "../cli/run.js";
 import { localDate } from "../pa/clock.js";
 import { reportSchema } from "../schemas/index.js";
 import type { SearchProvider } from "../tools/index.js";
-import type { CloudDb, SharedReport } from "./db.js";
+import type { CloudDb, SharedReport, SharedReportState } from "./db.js";
 
 /** 全站每天只真实生成一份早报，所有访客共用。 */
 
-const RETRY_MS = 30 * 60 * 1000;
-/** 开始生成前先占住当天这一行。一份早报约二十万 token，再试一次就会用光大家当天的额度，所以一天只试一次 */
+/** 旧数据库兼容标记。迁移后使用 claim_shared_report 原子领取。 */
 const TRIED = JSON.stringify({ tried: true });
+const LEASE_MS = 10 * 60 * 1000;
 
 export interface SharedReports {
   latest(): Promise<SharedReport | null>;
   /** 今天的早报：没有就生成，正在生成就等它。没生成成功返回 null，当天不再试 */
   today(): Promise<SharedReport | null>;
+  /** 供真实版明确区分：尚未执行、生成中、失败、成功。 */
+  todayState(): Promise<SharedReportState | null>;
 }
 
 export function reportIdOf(report: SharedReport): string {
@@ -50,7 +52,7 @@ function usable(content: string): boolean {
 }
 
 export function createSharedReports(options: {
-  db: Pick<CloudDb, "recentReports" | "saveReport">;
+  db: Pick<CloudDb, "recentReports" | "saveReport"> & Partial<Pick<CloudDb, "claimReport" | "finishReport" | "reportState">>;
   deps: Omit<CliDeps, "model" | "searchProvider" | "readFile" | "writeFile" | "listFiles" | "store" | "listen">;
   model: ModelClient;
   search: SearchProvider;
@@ -60,7 +62,6 @@ export function createSharedReports(options: {
   const log = options.log ?? ((): void => {});
   let cached: SharedReport | null = null;
   let running: Promise<SharedReport | null> | null = null;
-  let failedAt = Number.NEGATIVE_INFINITY;
 
   async function latest(): Promise<SharedReport | null> {
     const today = localDate(options.deps.now());
@@ -77,6 +78,9 @@ export function createSharedReports(options: {
   /** 先记下「今天试过了」再开始，中途重启也算数；记不上就不生成 */
   async function claim(day: string): Promise<boolean> {
     try {
+      if (options.db.claimReport !== undefined) {
+        return options.db.claimReport(day, new Date(options.deps.now().getTime() + LEASE_MS).toISOString());
+      }
       if ((await options.db.recentReports()).some((report) => report.day === day)) return false;
       await options.db.saveReport({ day, content: TRIED });
       return true;
@@ -106,17 +110,22 @@ export function createSharedReports(options: {
         userId: "me",
       });
     } catch (error) {
+      await options.db.finishReport?.(day, "failed", "", error instanceof Error ? error.name.slice(0, 80) : "run_error").catch(() => {});
       log(`早报没有生成：${error instanceof Error ? error.name : "未知错误"}`);
       return null;
     }
     const content = files.get(`reports/${day}-ai.json`);
     const usableContent = content !== undefined && usable(content);
     log(`早报${usableContent ? "已生成" : "没有生成"}：${describe(content)}`);
-    if (!usableContent) return null;
+    if (!usableContent) {
+      await options.db.finishReport?.(day, "failed", content ?? "", "model_error").catch(() => {});
+      return null;
+    }
     const report = { day, content };
     cached = report;
     try {
-      await options.db.saveReport(report);
+      if (options.db.finishReport !== undefined) await options.db.finishReport(day, "ready", content, null);
+      else await options.db.saveReport(report);
     } catch {
       /* 存不上也先给在线的访客看 */
     }
@@ -125,18 +134,19 @@ export function createSharedReports(options: {
 
   return {
     latest,
+    async todayState() {
+      const day = localDate(options.deps.now());
+      if (options.db.reportState !== undefined) return options.db.reportState(day);
+      const found = (await options.db.recentReports()).find((report) => report.day === day);
+      if (found === undefined) return null;
+      return { day, status: usable(found.content) ? "ready" : "failed", content: found.content, errorCode: usable(found.content) ? null : "unknown", attempt: 1 };
+    },
     async today() {
       const day = localDate(options.deps.now());
       const found = await latest();
       if (found !== null && found.day === day) return found;
       if (running !== null) return running;
-      const at = options.deps.now().getTime();
-      if (at - failedAt < RETRY_MS) return null;
       running = generate(day)
-        .then((report) => {
-          if (report === null) failedAt = at;
-          return report;
-        })
         .finally(() => {
           running = null;
         });

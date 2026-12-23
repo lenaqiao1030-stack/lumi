@@ -12,7 +12,7 @@ import { localDate } from "../../src/pa/clock.js";
 export const CODE = "invite-code-for-tests";
 export const NOW = new Date(2026, 11, 22, 10, 0, 0);
 
-export const NO_REPORTS: SharedReports = { latest: async () => null, today: async () => null };
+export const NO_REPORTS: SharedReports = { latest: async () => null, today: async () => null, todayState: async () => null };
 
 export function memoryDb(maxVisitors = 5, messagesPerVisitor = 5): CloudDb {
   return createMemoryDb([{ code: CODE, maxVisitors, messagesPerVisitor }]);

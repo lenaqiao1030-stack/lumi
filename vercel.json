@@ -4,6 +4,7 @@
   "installCommand": "npx --yes pnpm@12.23.0 install --frozen-lockfile",
   "buildCommand": "node_modules/.bin/tsc -p tsconfig.build.json",
   "outputDirectory": "public",
+  "regions": ["hkg1"],
   "functions": {
     "api/index.js": {
       "includeFiles": "{dist,public}/**",

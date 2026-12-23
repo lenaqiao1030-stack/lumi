@@ -8,6 +8,7 @@ coverage/
 runs/
 reports/
 site/
+demo-static/
 evals/results/
 profile.md
 data/

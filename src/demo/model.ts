@@ -33,6 +33,12 @@ function endOfMonth(date: string, plusMonths = 0): string {
   return last.toISOString().slice(0, 10);
 }
 
+function deadlineOf(sentence: string, today: string): string | null {
+  if (/下个月/.test(sentence)) return endOfMonth(today, 1);
+  if (/这个月|本月|月底/.test(sentence)) return endOfMonth(today);
+  return /年底|今年/.test(sentence) ? `${today.slice(0, 4)}-12-31` : null;
+}
+
 /** 从一句话里认出日期;认不出返回 null */
 export function parseDate(sentence: string, today: string): string | null {
   const md = /(\d{1,2})月(\d{1,2})[日号]?/.exec(sentence);
@@ -138,6 +144,12 @@ function todoTitle(said: string): string {
   return clip(cleaned.length > 0 ? cleaned : said, 60);
 }
 
+/** 「报名 AI 开发者大会」里的「AI 开发者大会」 */
+function eventOf(sentence: string): string | null {
+  const name = /报名(?:参加)?\s*([^，。,.!！?？]+)/.exec(sentence)?.[1]?.trim() ?? "";
+  return name.length === 0 || /^(成功|好了|完成|了)/.test(name) ? null : clip(name, 40);
+}
+
 function chatReply(view: ChatView): unknown {
   const said = view.said;
   const goalId = view.goals[0]?.id ?? null;
@@ -184,21 +196,53 @@ function chatReply(view: ChatView): unknown {
       },
     };
   }
-  if (view.hasEntry && view.todos.length > 0) {
-    const todo = view.todos.find((item) => /面/.test(item.title)) ?? view.todos[0];
+  if (/报名(成功|好了|完成|了)|报上名/.test(said) && goalId !== null) {
+    const names = [...view.content.matchAll(/报名 ([^「」\n，。]+?大会)/g)].map((match) => match[1] ?? "");
+    const event = names[names.length - 1] ?? "这次活动";
+    const date = parseDate(said, view.today);
+    const title = clip(`参加 ${event}`, 60);
     return {
-      reply: `有用。确认后我把它写进「${todo?.title ?? ""}」的速览，面试前一起看。`,
+      reply: "好。确认后我把这条进展记到目标里" + (date === null ? "。" : `，并加上「${title}」。`),
+      intent: "progress",
+      card: {
+        kind: "progress",
+        goalId,
+        contextAdd: { label: "进展", text: clip(`已报名 ${event}`, 60) },
+        youDo: date === null ? [] : [{ title, date, time: parseTime(said), remind: "same_day_0800" }],
+      },
+    };
+  }
+  if (view.hasEntry && /待办|记一件|记下来/.test(said)) {
+    return {
+      reply: "能。新闻里的问题是代理替人做了决定，人却看不见。放到记忆功能上，就是让用户看得见、改得掉每条记忆。确认后我记成待办。",
+      intent: "todo",
+      card: {
+        kind: "todo",
+        title: "让用户看得见、改得掉每条记忆",
+        date: null,
+        time: null,
+        remind: "none",
+        goalId,
+        watchQuery: null,
+      },
+    };
+  }
+  if (view.hasEntry && view.todos.length > 0) {
+    const todo = view.todos.find((item) => item.date !== null) ?? view.todos[0];
+    return {
+      reply: `有用。确认后我把它写进「${todo?.title ?? ""}」的速览，到时一起看。`,
       intent: "note",
       card: {
         kind: "note",
         todoId: todo?.id ?? "",
-        text: "聊代理产品时可以举这个例子：代理替人做的决定，要能看见、能确认、能追溯",
+        text: "代理替人做的决定，要能看见、能确认、能追溯",
       },
     };
   }
   if (/告诉我|通知我|盯着|帮我盯|帮我看着|有消息|有变化/.test(said)) {
     const query = clip(
       said
+        .replace(/^(.+?)\s*有(关于.+?论文)就?(告诉|通知)我.*$/, "$1 $2")
         .replace(/(定了|有了|出了)?(日期|消息)?就?(告诉|通知)我.*$/, "日期")
         .replace(/^(帮我)?(盯着|看着)/, "")
         .replace(/[，。,.\s]+$/g, ""),
@@ -210,15 +254,26 @@ function chatReply(view: ChatView): unknown {
       card: { kind: "watch", query: query.length > 0 ? query : clip(said, 80), until: null },
     };
   }
+  const feature = /给(.+?)加上(.+?)(?:[，,。；;]|$)/.exec(said);
+  if (feature !== null) {
+    const product = (feature[1] ?? "").replace(/^我的\s*/, "").trim();
+    const name = (feature[2] ?? "").trim();
+    const worry = /担心(.+?)[。；;]?$/.exec(said)?.[1];
+    return {
+      reply: `确认后我就把这个目标记下，之后帮你留意${name}的论文和做法。`,
+      intent: "goal",
+      card: {
+        kind: "goal",
+        title: clip(`给${/^[A-Za-z]/.test(product) ? " " : ""}${product}加上${name}`, 40),
+        deadline: deadlineOf(said, view.today),
+        context: worry === undefined ? [] : [{ label: "用户担心", text: clip(worry, 60) }],
+        withGoalWatch: clip(`${name}的论文和做法`, 80),
+      },
+    };
+  }
   if (/(想|要|希望|打算).{0,12}(拿到|找到|考上|完成|offer|跳槽)|在找工作/i.test(said)) {
     const role = /拿到\s*(.+?)\s*的?\s*offer/i.exec(said)?.[1] ?? /找(.+?)的?工作/.exec(said)?.[1] ?? "新工作";
-    const deadline = /这个月|本月|月底/.test(said)
-      ? endOfMonth(view.today)
-      : /下个月/.test(said)
-        ? endOfMonth(view.today, 1)
-        : /年底|今年/.test(said)
-          ? `${view.today.slice(0, 4)}-12-31`
-          : null;
+    const deadline = deadlineOf(said, view.today);
     const context: { label: string; text: string }[] = [];
     const direction = /偏(?:向|好)?\s*(.+?)[，,。；;]/.exec(said)?.[1];
     if (direction !== undefined) context.push({ label: "方向", text: clip(direction, 60) });
@@ -239,7 +294,24 @@ function chatReply(view: ChatView): unknown {
   }
   const date = parseDate(said, view.today);
   const time = parseTime(said);
-  if (date !== null || time !== null || /面试|开会|拜访|考试|交/.test(said)) {
+  if (date !== null || time !== null || /面试|开会|拜访|考试|报名|交/.test(said)) {
+    const event = eventOf(said);
+    if (event !== null) {
+      const title = clip(`报名 ${event}`, 60);
+      return {
+        reply: `确认后我就记下「${title}」，当天 08:00 提醒你，也会盯着报名时间有没有变。`,
+        intent: "todo",
+        card: {
+          kind: "todo",
+          title,
+          date,
+          time,
+          remind: date === null ? "none" : "same_day_0800",
+          goalId,
+          watchQuery: clip(`${event} 报名时间`, 80),
+        },
+      };
+    }
     const title = todoTitle(said);
     const company = companyOf(said);
     const external = company !== null && /面试|拜访|开会|考试|交/.test(said);
@@ -292,6 +364,7 @@ export interface DemoModelOptions {
 export function createDemoModel(options: DemoModelOptions): ModelClient & { inflight(): number } {
   let busy = 0;
   const checks = new Map<string, number>();
+  const moved = new Set<string>();
 
   function researcher(system: string, messages: Message[]): ModelResponse {
     const daily = system.includes("日报研究员");
@@ -316,7 +389,6 @@ export function createDemoModel(options: DemoModelOptions): ModelClient & { infl
     const pages = materials(content);
     const task = /要盯的是:(.+?)。(?:关联的(待办|目标):(.+?),时间 (.+))?$/m.exec(content);
     const query = task?.[1] ?? "";
-    const targetTitle = task?.[3] ?? "";
     const when = task?.[4] ?? "未定";
     const count = (checks.get(query) ?? 0) + 1;
     checks.set(query, count);
@@ -324,14 +396,15 @@ export function createDemoModel(options: DemoModelOptions): ModelClient & { infl
     const time = /(\d{2}:\d{2})/.exec(when)?.[1] ?? null;
     const none = { outcome: "no_change", timeChange: null, body: null };
 
-    if (/面试|一面/.test(query + targetTitle) && date !== null && time !== null && time < "12:00") {
+    if (/报名/.test(query) && date !== null && !moved.has(query)) {
       const days = (Date.parse(date) - Date.parse(options.today())) / 86_400_000;
-      const id = cite(pages, URLS.moved);
-      if (days >= 0 && days <= 2 && id !== null) {
+      const id = cite(pages, URLS.signup);
+      if (days >= 3 && days <= 4 && id !== null) {
+        moved.add(query);
         return {
           outcome: "relevant",
-          timeChange: { date, time: "14:00" },
-          body: `演示设定（模拟）：一面改到当天 14:00[${id}]`,
+          timeChange: { date: addDays(date, -2), time },
+          body: `演示设定（模拟）：报名截止提前两天[${id}]`,
         };
       }
     }
@@ -340,6 +413,14 @@ export function createDemoModel(options: DemoModelOptions): ModelClient & { infl
       const id = cite(pages, url);
       return id === null ? none : { outcome: "weak", timeChange: null, body: `${body}[${id}]` };
     };
+    if (/报名/.test(query)) return weak(URLS.signup, "演示设定（模拟）：报名页开着，截止日期和你记的一样");
+    if (/论文/.test(query) && /Anthropic/i.test(query)) {
+      const id = cite(pages, URLS.agentMemory);
+      return id === null
+        ? none
+        : { outcome: "relevant", timeChange: null, body: `11月6日 有一篇《智能体记忆的组成》，讲记忆怎么写、怎么整理[${id}]` };
+    }
+    if (/记忆/.test(query)) return weak(URLS.longMemEval, "LongMemEval 用 500 道题考助手的长期记忆，其中一项是信息变了会不会更新");
     if (/竞品|竞争|对手/.test(query)) return weak(URLS.opus, "Anthropic 宣布下一版 Opus 不协助大模型预训练研究，业内对动机有争议");
     if (/DevDay|发布会|大会/i.test(query)) return weak(URLS.devday, "DevDay 2026 的回顾里没有提到下一届日期，还没有公布");
     if (/面试/.test(query)) return weak(URLS.guide, "官方面试指南说，初次沟通聊经历、动机和目标，并建议先读和目标团队有关的近期博客");
@@ -349,8 +430,9 @@ export function createDemoModel(options: DemoModelOptions): ModelClient & { infl
 
   function brief(content: string): unknown {
     const pages = materials(content);
+    const signup = cite(pages, URLS.signup) !== null;
     const rows: { url: string; text: string; needsDecision: boolean }[] = [
-      { url: URLS.moved, text: "演示设定（模拟）：一面改到当天 14:00", needsDecision: false },
+      { url: URLS.signup, text: "演示设定（模拟）：报名截止提前两天", needsDecision: false },
       { url: URLS.oversight, text: "OpenAI 发现研究员常常说不清 Codex 替自己做了哪些决定", needsDecision: false },
       { url: URLS.guide, text: "官方指南：初次沟通聊经历、动机和目标，先读近期博客", needsDecision: false },
     ];
@@ -365,7 +447,11 @@ export function createDemoModel(options: DemoModelOptions): ModelClient & { infl
     }
     return {
       recent,
-      questions: [
+      questions: signup ? [
+        { text: "一句话介绍你在做的产品" },
+        { text: "这次最想弄清楚的一个问题" },
+        { text: "想认识哪类人" },
+      ] : [
         { text: "介绍你的经历，以及为什么想来 OpenAI" },
         { text: "代理替人做了决定，产品上怎么让人看得见、改得了" },
         { text: "什么事代理可以自己做，什么事必须先问人" },
@@ -378,6 +464,9 @@ export function createDemoModel(options: DemoModelOptions): ModelClient & { infl
   function list(content: string): unknown {
     const pages = materials(content);
     const rows = [
+      { url: URLS.agentMemory, title: "智能体记忆的组成", meta: "Anthropic · 记什么、什么时候整理" },
+      { url: URLS.longMemEval, title: "LongMemEval", meta: "怎么测记忆，含「旧信息要更新」" },
+      { url: URLS.memGpt, title: "MemGPT", meta: "记忆分快慢两层，需要时再调用" },
       { url: URLS.apiAgents, title: "OpenAI · 产品经理，API Agents", meta: "旧金山 · 提供搬迁支持" },
       { url: URLS.apiInfra, title: "OpenAI · 产品经理，API Infrastructure", meta: "旧金山 · 每周到岗 3 天" },
       { url: URLS.claudeScience, title: "Anthropic · 产品经理，Claude Science", meta: "地点以官网为准" },
@@ -416,7 +505,7 @@ export function createDemoModel(options: DemoModelOptions): ModelClient & { infl
           "为什么现在值得知道：代理能做的事越来越多，难点正在变成让人看得见、能确认、能追溯。",
         ].join("\n"),
         attribution: "confirmed",
-        forYou: "和你要面的公司、你找的 Agent 方向都直接相关，适合准备成一个产品案例。",
+        forYou: "你在做的产品也会替用户做决定，比如记住什么。要让用户看得见、改得了。",
         suggestedTasks: [{ kind: "track", label: "盯 OpenAI 代理监督的后续" }],
       });
     }

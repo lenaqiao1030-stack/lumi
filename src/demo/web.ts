@@ -2,7 +2,7 @@ import type { SearchHit, SearchProvider } from "../tools/index.js";
 
 /**
  * 演示版用的网页。公司、新闻、岗位和网址都是真实的，正文是按原文写的中文摘要，不是原文；
- * 核对日期 2026-12-22。唯一编的是「改期通知」，标题和正文都写明是演示设定，网址用保留域名 .example。
+ * 核对日期 2026-12-22。唯一编的是「大会报名页」，标题和正文都写明是演示设定，网址用保留域名 .example。
  */
 export interface DemoPage {
   url: string;
@@ -14,7 +14,7 @@ export interface DemoPage {
   topics: readonly Topic[];
 }
 
-export type Topic = "openai" | "interview" | "competitor" | "devday" | "jobs" | "daily";
+export type Topic = "openai" | "interview" | "competitor" | "devday" | "jobs" | "daily" | "memory" | "signup";
 
 export const DEMO_IP = "93.184.215.14";
 
@@ -29,7 +29,10 @@ export const URLS = {
   opus: "https://techcrunch.com/2026/12/19/is-anthropic-restricting-ai-research-for-safety-or-to-kneecap-its-competitors",
   pew: "https://www.pewresearch.org/short-reads/2026/12/18/what-we-learned-about-ai-in-2026",
   devday: "https://www.infoq.com/news/2026/10/openai-devday-2026",
-  moved: "https://demo.example/interview-moved",
+  agentMemory: "https://www.anthropic.com/research/components-of-agent-memory",
+  longMemEval: "https://arxiv.org/abs/2410.10813",
+  memGpt: "https://arxiv.org/abs/2310.08560",
+  signup: "https://demo.example/conference-signup",
 } as const;
 
 export const PAGES: readonly DemoPage[] = [
@@ -130,12 +133,43 @@ export const PAGES: readonly DemoPage[] = [
     topics: ["devday"],
   },
   {
-    url: URLS.moved,
-    title: "演示设定：模拟的改期通知（不是 OpenAI 的消息）",
-    snippet: "为了演示「时间变了」这一步编的通知：一面改到当天 14:00。",
-    body: ["这是演示用的模拟通知，不是真实消息，也和 OpenAI 无关：原定上午的一面改到同一天 14:00。"],
+    url: URLS.agentMemory,
+    title: "Anthropic：智能体记忆的组成",
+    snippet: "记忆什么时候写、写什么、怎么整理；更强的模型用更少的文件记得更好。",
+    body: [
+      "Anthropic 11 月 6 日发布。文中让 Claude 在任务之外回看自己的记录，改正错误、整理笔记，并决定哪些内容预先放进下一次对话。",
+      "在 CL-Bench 的数据库任务上，加上记忆后 Opus 5 的平均得分从 0.564 升到 0.828。",
+      "规则写得太死会拖累更强的模型：要求只记失败时，Opus 5 从记忆得到的提升少了 0.234。",
+    ],
+    publishedAt: "2026-11-06",
+    topics: ["memory"],
+  },
+  {
+    url: URLS.longMemEval,
+    title: "LongMemEval：给聊天助手的长期记忆出考题",
+    snippet: "500 道题，考五种能力，包括信息变了会不会更新、不知道时会不会直说。",
+    body: [
+      "论文用 500 道题考五种长期记忆能力：找信息、跨多次对话推理、按时间推理、更新旧信息、不知道时拒答。",
+      "商用聊天助手和长上下文模型在持续对话里记信息时，准确率下降约 30%。",
+    ],
+    publishedAt: "2025-03-04",
+    topics: ["memory"],
+  },
+  {
+    url: URLS.memGpt,
+    title: "MemGPT：像操作系统一样管理模型的记忆",
+    snippet: "把记忆分成快慢两层，需要时再调进上下文。",
+    body: ["论文借用操作系统分层存储的做法，把记忆分成快慢两层，在两层之间搬动内容，让模型处理超出上下文窗口的长文档和多次对话。"],
+    publishedAt: "2024-02-12",
+    topics: ["memory"],
+  },
+  {
+    url: URLS.signup,
+    title: "演示设定：模拟的大会报名页（不是真实活动）",
+    snippet: "为了演示「时间变了」这一步编的通知：报名截止提前两天。",
+    body: ["这是演示用的模拟通知，不是真实活动：AI 开发者大会的报名截止提前两天。"],
     publishedAt: "2026-12-22",
-    topics: ["interview"],
+    topics: ["signup"],
   },
 ];
 
@@ -146,6 +180,8 @@ export function addDays(date: string, days: number): string {
 }
 
 export function topicsOf(query: string): Topic[] {
+  if (/报名/.test(query)) return ["signup"];
+  if (/记忆/.test(query)) return ["memory"];
   const found: Topic[] = [];
   if (/日报|今日|今天.*AI|AI 领域/.test(query)) found.push("daily");
   if (/竞品|竞争|对手/.test(query)) found.push("competitor");

@@ -1,3 +1,4 @@
+import type { RecheckOptions } from "../assistant/recheck/index.js";
 import {
   createJsonlSink,
   LIMIT_CAPS,
@@ -236,6 +237,8 @@ export interface CliDeps {
     onChat: (auditTaskId: string, stage: "started" | "finished") => void;
     /** 今天的早报正在写 */
     newsWriting?: () => boolean;
+    /** 复查时先比对上次的网页，变了才问模型 */
+    recheck?: RecheckOptions;
   };
   /** 真实版传入全站共用的早报;不传时自己检索和写作 */
   runBriefing?: () => Promise<{ reportId: string | null; error?: string }>;

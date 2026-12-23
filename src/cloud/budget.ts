@@ -400,19 +400,19 @@ export function createBudget(options: BudgetOptions): Budget {
       return {
         async complete(request) {
           const requestBytes = measure(model, request);
-          // 单个任务可以要求更低的输出上限，不能调高
+          // 单个任务可以要求更低的输出上限，不能调高。访客这边说好了更低的，就只按那么多预留
           const outputLimit = Math.min(maxOutput, request.maxOutputTokens ?? maxOutput);
           // 交互为输入上下文留出输出余量；共享早报使用单独的后台池。
           // 完整请求 JSON 的 UTF-8 字节数是输入 token 的保守上界，包含工具 schema。
           const inputUpperBound = requestBytes;
           const amount = Math.max(
-            scope === "background" ? backgroundReservation : interactiveReservation,
+            scope === "background" ? backgroundReservation : outputLimit < maxOutput ? 0 : interactiveReservation,
             inputUpperBound + outputLimit,
           );
-          const reservedCostMicros = reserveModelMicros(options.moneyCostPolicy, provider, metadata?.modelId, metadata?.cacheTtl, requestBytes, Math.min(outputLimit, amount));
+          const reservedCostMicros = reserveModelMicros(options.moneyCostPolicy, provider, metadata?.modelId, metadata?.cacheTtl, requestBytes, outputLimit);
           const reservation = await reserve(visitorId, scope, "model", amount, request.auditTaskId, reservedCostMicros);
           try {
-            const response = await model.complete({ ...request, maxOutputTokens: Math.min(outputLimit, amount) });
+            const response = await model.complete({ ...request, maxOutputTokens: outputLimit });
             await commitMessage(visitorId, request.auditTaskId);
             const actualCostMicros = actualModelMicros(options.moneyCostPolicy, provider, metadata?.modelId, metadata?.cacheTtl, response);
             const settledCostMicros = actualCostMicros ?? reservedCostMicros;

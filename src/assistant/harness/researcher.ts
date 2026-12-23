@@ -3,7 +3,7 @@ import type { ModelClient, RunStatus, ToolCall, ToolDefinition, ToolOutput } fro
 import type { Rules } from "../../pa/rules.js";
 import { dateSchema } from "../../schemas/report.js";
 import type { SearchHit, SearchProvider } from "../../tools/index.js";
-import { createWebFetchTool, createWebSearchTool, type WebSearchInput } from "../../tools/index.js";
+import { createWebFetchTool, createWebSearchTool, type FetchDeps, type WebSearchInput } from "../../tools/index.js";
 import { z } from "zod";
 import type { ResearchPage } from "./context.js";
 import { canonicalEvidenceUrl, compactEvidencePages, substantiveEvidenceCount } from "./evidence.js";
@@ -48,6 +48,7 @@ export interface ResearchDeps {
   now: () => Date;
   onPage?: (pagesRead: number) => void;
   contextCompaction?: ToolContextCompactionPolicy;
+  onBody?: FetchDeps["onBody"];
 }
 
 const PAGE_CHARS = 3000;
@@ -190,6 +191,7 @@ export async function runResearcher(request: unknown, deps: ResearchDeps): Promi
     fetchImpl: deps.fetchImpl,
     resolveHost: deps.resolveHost,
     now: deps.now,
+    onBody: deps.onBody,
   });
   const fetchTool: typeof rawFetchTool = {
     ...rawFetchTool,

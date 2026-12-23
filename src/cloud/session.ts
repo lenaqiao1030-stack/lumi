@@ -3,6 +3,7 @@ import type { ModelClient } from "../agent/index.js";
 import type { EvidenceStore } from "../assistant/harness/evidence.js";
 import type { ResearchContextAggregate } from "../assistant/harness/pipeline.js";
 import type { ToolContextCompactionPolicy } from "../assistant/harness/tool-context.js";
+import type { RecheckOptions } from "../assistant/recheck/index.js";
 import type { CliDeps } from "../cli/run.js";
 import type { ModelTask } from "../model/index.js";
 import { runServe } from "../cli/serve.js";
@@ -55,6 +56,8 @@ export interface SessionOptions {
   evidenceStore?: EvidenceStore;
   researchContextCompaction?: ToolContextCompactionPolicy;
   onResearchContextStats?: (stats: ResearchContextAggregate) => void;
+  /** 传入才先比对再问模型 */
+  recheck?: RecheckOptions;
   reports: SharedReports;
   fetchImpl: typeof fetch;
   resolveHost: (host: string) => Promise<string[]>;
@@ -225,6 +228,7 @@ export async function openCloudSession(options: SessionOptions): Promise<CloudSe
     store,
     undo,
     hosted: {
+      recheck: options.recheck,
       csrfToken: options.csrfToken ?? randomBytes(16).toString("hex"),
       onChat(key, stage) {
         if (stage === "started") {

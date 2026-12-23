@@ -24,6 +24,8 @@ export interface FetchDeps {
   now(): Date;
   /** 把网页变成文字；不传时去掉标签、保留全部文字 */
   toText?: (html: string) => { text: string; truncated: boolean };
+  /** 读到正文时给出转换前的原文；只供前后比对，不进模型 */
+  onBody?(url: string, body: { text: string; html: boolean }): void;
 }
 
 const webFetchInputSchema = z.object({
@@ -250,6 +252,7 @@ async function fetchFollow(
     if (!body.ok) return failure("响应体超过 1 MB");
 
     const decoded = new TextDecoder("utf-8", { fatal: false }).decode(body.bytes);
+    deps.onBody?.(startUrl, { text: decoded, html: HTML_TYPES.has(type) });
     const converted = HTML_TYPES.has(type) ? (deps.toText ?? htmlToText)(decoded) : limitText(decoded);
     return {
       content: formatPage({

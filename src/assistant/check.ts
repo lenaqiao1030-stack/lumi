@@ -30,6 +30,7 @@ export type CheckOutput = z.infer<typeof checkOutputSchema>;
 
 export interface CheckJobInput {
   jobId: string;
+  watchId?: string;
   query: string;
   today: string;
   target: { kind: "todo" | "goal"; title: string; date: string | null; time: string | null } | null;
@@ -41,7 +42,7 @@ export type CheckRun =
   | { ok: true; output: CheckOutput; sources: { id: string; title: string; url: string }[]; tokens: number }
   | { ok: false; error: string; tokens: number };
 
-const ROLE_PROMPT = [
+export const CHECK_ROLE = [
   "判断查到的内容和这件事有没有关系。",
   "没有新信息填 no_change、body 填 null。",
   "有新信息但和这件事关系不大填 weak。",
@@ -64,6 +65,10 @@ export function checkTask(input: Pick<CheckJobInput, "query" | "target">): strin
   return `${head}关联的${kind}:${input.target.title},时间 ${scheduleText(input.target.date, input.target.time)}`;
 }
 
+export function checkFacts(value: CheckOutput): { facts: string[]; others: string[] } {
+  return { facts: value.body === null ? [] : [value.body], others: [] };
+}
+
 function tokenTotal(usage: { inputTokens: number; outputTokens: number }): number {
   const total = usage.inputTokens + usage.outputTokens;
   if (!Number.isFinite(total) || total < 0) return 0;
@@ -78,7 +83,7 @@ export async function runCheck(input: CheckJobInput, deps: PipelineDeps): Promis
       writerContext: (pages) =>
         buildContext({
           role: "writer",
-          rolePrompt: ROLE_PROMPT,
+          rolePrompt: CHECK_ROLE,
           aboutYou: null,
           memory: [],
           entry: null,
@@ -90,7 +95,7 @@ export async function runCheck(input: CheckJobInput, deps: PipelineDeps): Promis
           rules: deps.rules,
         }),
       schema: checkOutputSchema,
-      factFields: (value) => (value.body === null ? { facts: [], others: [] } : { facts: [value.body], others: [] }),
+      factFields: checkFacts,
       reuse: input.reuse,
     },
     deps,

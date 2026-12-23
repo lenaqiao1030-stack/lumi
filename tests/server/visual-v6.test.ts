@@ -38,7 +38,7 @@ const SKY = '<div class="sky" aria-hidden="true"><i></i><i></i><i></i><i></i><i>
 
 const ASSET_HASHES: Record<string, string> = {
   "src/server/theme.ts": "d1671fb615092441cd55e5b92f5b256c11527f9defdbdc42045e232d40432c19",
-  "public/lumi.js": "d72be66b0a85e3a92b1bbb4fcd4444de52362890553e7108b46914534b456154",
+  "public/lumi.js": "10b7a3b0ce61c4b433868a539c544a3dd2b28bc8ba125795a2b355fd6a4276cb",
   "tests/helpers/page-script.ts": "9c23dca618506be7c405cb7e967af5065ba2fb535a4cec0003ad04effc081b5f",
   "public/sfx/add.mp3": "9d696e6f4d7e3418fe804e70a68e70f59f8ff6e4a56d384a34b3b6cb22d5deb7",
   "public/sfx/ask.mp3": "b4ce4a95af861bac19c4ff3f5f4b67aa987f35ddecb7c822dfc8656dafd1b91b",

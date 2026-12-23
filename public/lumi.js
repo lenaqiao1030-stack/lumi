@@ -1873,6 +1873,7 @@ void main(){
     doc.body.classList.remove("lumi-focus");
     chatBox.querySelector('[data-a="focus"]').textContent = "专注";
     hush();
+    emit("chat-closed");
   }
   function toggleFocus() {
     const on = chatBox.classList.toggle("focus");
@@ -1911,6 +1912,42 @@ void main(){
       else openChat();
     }
   });
+  /* ---------- 真实版：说完话回到看板就是新的 ---------- */
+  if (onBoard && doc.querySelector("body > .lumi-cloud-bar")) {
+    let until = 0;
+    let later = 0;
+    // 第一次查资料要一两分钟：关上对话后的 3 分钟里，每 10 秒看一次有没有结果
+    const look = async () => {
+      clearTimeout(later);
+      const still = () => !doc.hidden && !chatOpen && !acting && sheet.hidden && pick === null && phase === "app";
+      if (still()) {
+        try {
+          const res = await fetch("/");
+          const html = res.ok ? await res.text() : "";
+          if (html !== "" && still()) {
+            const bar = new DOMParser().parseFromString(html, "text/html").querySelector("body > .lumi-cloud-bar");
+            if (bar) doc.querySelector("body > .lumi-cloud-bar").replaceWith(doc.importNode(bar, true));
+            syncBoard(html, "");
+          }
+        } catch {
+          /* 下次再看 */
+        }
+      }
+      if (performance.now() < until) later = setTimeout(look, 10000);
+    };
+    doc.addEventListener("lumi:chat-closed", () => {
+      until = performance.now() + 180000;
+      look();
+    });
+    doc.addEventListener("visibilitychange", () => {
+      if (!doc.hidden) look();
+    });
+    doc.addEventListener("click", (event) => {
+      if (!(event.target instanceof Element) || event.target.closest("a[data-talk]") === null) return;
+      event.preventDefault();
+      openChat();
+    });
+  }
   let drag = null;
   const head = chatBox.querySelector(".lumi-chat-h");
   head.addEventListener("pointerdown", (event) => {

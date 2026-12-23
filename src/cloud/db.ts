@@ -26,7 +26,8 @@ export interface CloudDb {
   deleteVisitor(visitorId: string): Promise<void>;
   purgeVisitors(days: number): Promise<number>;
   addUsage(day: string, tokens: number): Promise<number>;
-  latestReport(): Promise<SharedReport | null>;
+  /** 最近几天的早报，新的在前；没生成成功的那天只是个记号，不是早报 */
+  recentReports(): Promise<SharedReport[]>;
   saveReport(report: SharedReport): Promise<void>;
 }
 
@@ -152,9 +153,8 @@ export function createSupabaseDb(options: {
     async addUsage(day, tokens) {
       return call("记用量", z.number(), "POST", "rpc/add_usage", { p_day: day, p_tokens: tokens });
     },
-    async latestReport() {
-      const rows = await call("读早报", z.array(reportRow), "GET", "shared_reports?select=day,content&order=day.desc&limit=1");
-      return rows[0] ?? null;
+    async recentReports() {
+      return call("读早报", z.array(reportRow), "GET", "shared_reports?select=day,content&order=day.desc&limit=5");
     },
     async saveReport(report) {
       await call("存早报", NOTHING, "POST", "shared_reports?on_conflict=day", report, "resolution=merge-duplicates,return=minimal");
@@ -172,7 +172,7 @@ export function createMemoryDb(invites: readonly MemoryInvite[]): CloudDb {
   const visitors = new Map<string, { id: string; code: string; used: number }>();
   const files = new Map<string, Map<string, string>>();
   const usage = new Map<string, number>();
-  let report: SharedReport | null = null;
+  const reports = new Map<string, string>();
   const inviteOf = (code: string): MemoryInvite | undefined => invites.find((item) => item.code === code);
   const byId = (id: string): { id: string; code: string; used: number } | undefined => [...visitors.values()].find((item) => item.id === id);
   return {
@@ -220,11 +220,11 @@ export function createMemoryDb(invites: readonly MemoryInvite[]): CloudDb {
       usage.set(day, total);
       return total;
     },
-    async latestReport() {
-      return report;
+    async recentReports() {
+      return [...reports].map(([day, content]) => ({ day, content })).sort((a, b) => b.day.localeCompare(a.day)).slice(0, 5);
     },
     async saveReport(next) {
-      report = next;
+      reports.set(next.day, next.content);
     },
   };
 }

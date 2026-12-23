@@ -146,11 +146,13 @@ export interface DemoSiteFixture {
 
 export async function withDemoSite(
   run: (fixture: DemoSiteFixture) => Promise<void>,
-  options: { now?: () => Date; timeZone?: string } = {},
+  options: { now?: () => Date; timeZone?: string; seeded?: boolean } = {},
 ): Promise<void> {
   const handler = createDemoHttpHandler({
     now: options.now ?? demoNow(),
     timeZone: options.timeZone ?? DEMO_TIME_ZONE,
+    // 旧剧情的测试从空白开始;新剧情的测试传 seeded: true
+    seeded: options.seeded ?? false,
   });
   const server = createServer(handler);
   await new Promise<void>((resolve) => {

@@ -16,12 +16,13 @@ function read(path: string): string {
 }
 
 describe("P-38 演示换成真实内容", () => {
-  it("AC-1: 演示里没有虚构公司，网页都是真实网址，只有大会报名页是模拟的", () => {
+  it("AC-1: 演示里没有虚构公司，网页都是真实网址，模拟的页面都用保留域名", () => {
     for (const path of ["src/demo/web.ts", "src/demo/model.ts", "src/demo/bar.ts", "public/demo-guide.js"]) {
       expect(read(path), path).not.toMatch(FAKE);
     }
     const fake = PAGES.filter((page) => new URL(page.url).hostname.endsWith(".example"));
-    expect(fake.map((page) => page.url)).toEqual([URLS.signup]);
+    expect(fake.map((page) => page.url)).toEqual([URLS.signup, URLS.talk, URLS.survey]);
+    for (const page of fake) expect(page.title).toMatch(/模拟.*不是真实/);
     for (const page of PAGES) expect(new URL(page.url).protocol).toBe("https:");
   });
 
@@ -63,12 +64,14 @@ describe("P-38 演示换成真实内容", () => {
     const parsed = reportSchema.parse(JSON.parse(report?.content ?? "null"));
     expect(parsed.cards.map((card) => card.title)).toEqual([
       "OpenAI：研究员常说不清 Codex 做了什么决定",
-      "Anthropic 下一版 Opus 将限制预训练研究",
+      "论文：让 AI 忘掉一条来源，可能删多或删少",
       "皮尤：52% 的美国人预计 AI 会损害环境",
+      "Anthropic 下一版 Opus 将限制预训练研究",
+      "Google 推出新的 Gemini 智能体，重要操作先问你",
     ]);
-    for (const card of parsed.cards) expect(card.body).toMatch(/12月1[89]日/);
-    expect(parsed.cards[1]?.boundary).toContain("没有定论");
-    expect(parsed.sources.map((source) => source.url)).toEqual([URLS.oversight, URLS.oversightNews, URLS.opus, URLS.pew]);
+    for (const card of parsed.cards) expect(card.body).toMatch(/12月1[4789]日/);
+    expect(parsed.cards[3]?.boundary).toContain("没有定论");
+    expect(parsed.sources.map((source) => source.url)).toEqual([URLS.oversight, URLS.oversightNews, URLS.revocation, URLS.pew, URLS.opus, URLS.gemini]);
   });
 
   it("AC-5: 自动演示发现数据没了会从头来，最多自动两次", () => {

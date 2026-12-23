@@ -6,7 +6,9 @@ import { createStoreUndoRegistry } from "../pa/undo-store.js";
 import type { AppRequest, AppResponse } from "../server/handler.js";
 import { createFileStore, type FsLike } from "../store/index.js";
 import { createDemoModel } from "./model.js";
+import { SEED_RULES } from "./seed.js";
 import { collectDemoData, restoreFiles, type DemoData } from "./state.js";
+import { withStory } from "./story.js";
 import { createDemoFetch, createDemoSearch, resolveDemoHost } from "./web.js";
 
 /** 演示版里每个访客一份独立的数据,放在内存里;服务实例换了或回收后,用访客 cookie 里的进度接着来。 */
@@ -24,6 +26,8 @@ export interface DemoSession {
   start: string;
   /** 本实例的表单口令;每次启动都不同,不直接给访客 */
   csrf: string;
+  /** 演示时钟的现在 */
+  now(): Date;
   /** 换实例时要带走的数据 */
   snapshot(): DemoData;
 }
@@ -86,6 +90,8 @@ export async function createDemoSession(now: () => Date = () => new Date(), save
   const store = createFileStore("data", fs);
   const start = saved?.start ?? localDate(now());
   if (saved !== undefined) restoreFiles(saved, files);
+  const story = saved?.story === undefined ? undefined : structuredClone(saved.story);
+  if (story !== undefined) files.set("data/rules.json", SEED_RULES);
   // 模型用的「今天」要跟随演示时钟(快进后会变),从时钟文件里算
   const clockNow = (): Date => {
     const text = files.get("data/clock.json");
@@ -160,8 +166,9 @@ export async function createDemoSession(now: () => Date = () => new Date(), save
     lastSeen: Date.now(),
     start,
     csrf,
-    snapshot: () => collectDemoData(files, { start, ...model.memory() }),
-    handle: (req) => handler(req),
+    snapshot: () => collectDemoData(files, { start, ...model.memory(), ...(story === undefined ? {} : { story: structuredClone(story) }) }),
+    now: clockNow,
+    handle: story === undefined ? handler : withStory(handler, { store, story, now: clockNow, csrf }, `http://127.0.0.1:${String(DEMO_PORT)}`),
     async settle(maxMs) {
       const deadline = Date.now() + maxMs;
       let quiet = 0;

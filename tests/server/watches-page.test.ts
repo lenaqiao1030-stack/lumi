@@ -356,7 +356,7 @@ describe("watches page", () => {
     expect(page.body).toContain('href="/watches"');
     const active = page.body.slice(page.body.indexOf("正在追踪"), page.body.indexOf("追踪记录"));
     expect(active).toContain(query);
-    expect(active).toContain("12月10日：面试改到下周三上午。");
+    expect(active).toContain("12月10日 09:05 查过：面试改到下周三上午。");
     const records = page.body.slice(page.body.indexOf("追踪记录"));
     expect(records).toContain("追踪记录");
     expect(records).toContain(`12月10日 09:05 · ${prefix}`);

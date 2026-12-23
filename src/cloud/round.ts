@@ -1,0 +1,180 @@
+import { CATCH_UP_FILES, owedToday, readCatchUpData } from "../pa/catch-up.js";
+import { localDate } from "../pa/clock.js";
+import { parseRules } from "../pa/rules.js";
+import { slotToday } from "../pa/timers.js";
+import { createFileStore, type FsLike } from "../store/index.js";
+import type { CloudDb } from "./db.js";
+import type { CloudHandler } from "./http.js";
+import { CLAIM_FILE, SESSION_RULES, claimedByOther, type CloudSession } from "./session.js";
+
+/**
+ * 每天 09:00 以后，替没打开页面的访客把欠的追踪和备资料做完。
+ * 谁还欠着，每次都从访客的数据里现算：重启后只剩没做完的，做完的不会再做。
+ */
+
+const MINUTE = 60_000;
+const SEEN_WITHIN_DAYS = 14;
+const DEFAULT_CONCURRENCY = 2;
+/** 一位访客最多做这么久；做不完的下一趟接着做 */
+const VISITOR_MS = 10 * MINUTE;
+const POLL_MS = 200;
+/** 别的实例占着、备资料没做成：隔这么久再看一趟 */
+const SOON_MINUTES = 11;
+/** 一直出错时一天最多跑几趟 */
+const MAX_PASSES = 8;
+
+export interface RoundOptions {
+  db: Pick<CloudDb, "recentVisitors" | "loadVersionedFiles">;
+  lookAfter: CloudHandler["lookAfter"];
+  now: () => Date;
+  log: (text: string) => void;
+  concurrency?: number;
+  visitorMs?: number;
+  pollMs?: number;
+}
+
+export interface DailyRound {
+  /** 每分钟调一次；没到 09:00 或今天做完了就什么也不做 */
+  tick(): Promise<void>;
+  /** 预算那边每花一笔说一声；只算这一轮正在照看的访客 */
+  spent(spend: { visitorId: string | null; kind: "model" | "search"; costMicros: number }): void;
+  /** 不再照看下一位；正在做的由会话收起时停下 */
+  stop(): void;
+}
+
+function readOnly(files: ReadonlyMap<string, string>): FsLike {
+  return {
+    readFileSync(path) {
+      const text = files.get(path);
+      if (text === undefined) throw Object.assign(new Error("ENOENT"), { code: "ENOENT" });
+      return text;
+    },
+    writeFileSync() {},
+    renameSync() {},
+    mkdirSync() {},
+  };
+}
+
+export function createDailyRound(options: RoundOptions): DailyRound {
+  const rules = parseRules(SESSION_RULES).rules;
+  const nowMs = (): number => options.now().getTime();
+  const pause = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+  const caring = new Set<string>();
+  let day = "";
+  let passes = 0;
+  let nextPassMs = 0;
+  let running = false;
+  let stopped = false;
+  let sum = { visitors: 0, watches: 0, changed: 0, failed: 0, modelCalls: 0, searches: 0, costMicros: 0 };
+
+  function retryAt(minutes: number): void {
+    nextPassMs = Math.min(nextPassMs, nowMs() + minutes * MINUTE);
+  }
+
+  async function wait(session: CloudSession): Promise<boolean> {
+    const deadline = Date.now() + (options.visitorMs ?? VISITOR_MS);
+    while (session.busy()) {
+      if (Date.now() >= deadline) return false;
+      await pause(options.pollMs ?? POLL_MS);
+    }
+    return true;
+  }
+
+  async function care(visitorId: string): Promise<void> {
+    const read = async () => {
+      const { files } = await options.db.loadVersionedFiles(visitorId, [CLAIM_FILE, ...CATCH_UP_FILES.map((name) => `data/${name}.json`)]);
+      const data = readCatchUpData(createFileStore("data", readOnly(files)), "me");
+      return { claim: files.get(CLAIM_FILE), owed: (inMinutes: number) => owedToday(data, new Date(nowMs() + inMinutes * MINUTE), rules).length > 0 };
+    };
+    const before = await read();
+    if (before.owed(0)) {
+      if (stopped) return;
+      if (claimedByOther(before.claim, options.now(), null)) return retryAt(SOON_MINUTES);
+      caring.add(visitorId);
+      const since = options.now().toISOString();
+      try {
+        await options.lookAfter(visitorId, async (session) => {
+          if (!(await session.catchUp())) return retryAt(SOON_MINUTES);
+          const finished = await wait(session);
+          const done = session.tally(since);
+          sum.visitors += 1;
+          sum.watches += done.watches;
+          sum.changed += done.changed;
+          sum.failed += done.failed + (finished ? 0 : 1);
+        });
+      } finally {
+        caring.delete(visitorId);
+      }
+    }
+    const after = before.owed(0) ? await read() : before;
+    if (after.owed(SOON_MINUTES)) retryAt(SOON_MINUTES);
+    else if (after.owed(rules.watch.retryMinutes + 1)) retryAt(rules.watch.retryMinutes + 1);
+  }
+
+  async function pass(): Promise<void> {
+    const startedMs = Date.now();
+    sum = { visitors: 0, watches: 0, changed: 0, failed: 0, modelCalls: 0, searches: 0, costMicros: 0 };
+    nextPassMs = Number.POSITIVE_INFINITY;
+    const queue = await options.db.recentVisitors(new Date(nowMs() - SEEN_WITHIN_DAYS * 24 * 60 * MINUTE).toISOString());
+    const worker = async (): Promise<void> => {
+      for (let id = queue.shift(); id !== undefined && !stopped; id = queue.shift()) {
+        try {
+          await care(id);
+        } catch {
+          // 一位访客出错不影响下一位；过一会儿再试
+          sum.failed += 1;
+          retryAt(SOON_MINUTES);
+        }
+      }
+    };
+    await Promise.all(Array.from({ length: options.concurrency ?? DEFAULT_CONCURRENCY }, worker));
+    if (sum.visitors + sum.failed === 0 && passes > 1) return;
+    options.log(JSON.stringify({
+      event: "daily_round",
+      visitors: sum.visitors,
+      watches: sum.watches,
+      changed: sum.changed,
+      model_calls: sum.modelCalls,
+      searches: sum.searches,
+      cost_micros: sum.costMicros,
+      duration_ms: Date.now() - startedMs,
+      failed: sum.failed,
+      finished: !stopped && nextPassMs === Number.POSITIVE_INFINITY,
+    }));
+  }
+
+  return {
+    async tick() {
+      const now = options.now();
+      const slotMs = slotToday(now, rules.watch.checkAt);
+      if (running || stopped || slotMs === null || now.getTime() < slotMs) return;
+      if (day !== localDate(now)) {
+        day = localDate(now);
+        passes = 0;
+        nextPassMs = 0;
+      }
+      if (now.getTime() < nextPassMs || passes >= MAX_PASSES) return;
+      running = true;
+      passes += 1;
+      try {
+        await pass();
+      } catch {
+        // 名单没读到，这一趟不算
+        passes -= 1;
+        nextPassMs = nowMs() + 5 * MINUTE;
+        options.log(JSON.stringify({ event: "daily_round", visitors: 0, watches: 0, failed: 1, finished: false }));
+      } finally {
+        running = false;
+      }
+    },
+    spent({ visitorId, kind, costMicros }) {
+      if (visitorId === null || !caring.has(visitorId)) return;
+      if (kind === "model") sum.modelCalls += 1;
+      else sum.searches += 1;
+      sum.costMicros += costMicros;
+    },
+    stop() {
+      stopped = true;
+    },
+  };
+}

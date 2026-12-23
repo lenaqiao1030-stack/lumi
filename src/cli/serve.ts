@@ -18,6 +18,7 @@ import { createKimiSearchProvider } from "../tools/index.js";
 import { ModelConfigError } from "../model/index.js";
 import type { ModelClient } from "../agent/index.js";
 import type { SearchProvider } from "../tools/index.js";
+import { owedToday, readCatchUpData } from "../pa/catch-up.js";
 import { createAdjustableClock, createClockOffset, localDate } from "../pa/clock.js";
 import {
   briefingSource,
@@ -470,7 +471,9 @@ export async function runServe(deps: CliDeps): Promise<number> {
     },
   });
   const scanner = createScanner({
-    sources: [...TIMER_SOURCES, briefingSource].filter((source) => deps.hosted === undefined || source !== briefingSource),
+    // 真实版的早报由服务统一生成；追踪和备资料走 catchUp，两个实例不会重复做
+    sources: [...TIMER_SOURCES, briefingSource].filter((source) =>
+      deps.hosted === undefined || (source !== briefingSource && (deps.hosted.onStart === undefined || (source !== watchSource && source !== briefSource)))),
     readData: readTimerData,
     rules: parsedRules.rules,
     nowMs: () => clock.now().getTime(),
@@ -520,6 +523,12 @@ export async function runServe(deps: CliDeps): Promise<number> {
     for (const point of overdueSource.due(readTimerData(), at - 86_400_000, at, parsedRules.rules)) worker.enqueueTimer(point);
     worker.kick();
   }
+  deps.hosted?.onStart?.(() => {
+    const points = owedToday(readCatchUpData(store, user.userId), clock.now(), parsedRules.rules);
+    for (const point of points) worker.enqueueTimer(point);
+    worker.kick();
+    return points.length;
+  });
   scanner.start();
   try {
     await waitForAbort(deps.signal);

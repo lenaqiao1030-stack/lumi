@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { PAGE_CHANGED } from "../../src/assistant/recheck/index.js";
 import { latestLine } from "../../src/pa/watch-view.js";
 import type { Run, Watch } from "../../src/schemas/index.js";
 import { renderTodoWatchSection } from "../../src/server/pages/todos.js";
@@ -231,7 +232,7 @@ describe("watches records", () => {
       ],
     });
     expect(html).toContain("正在追踪");
-    expect(html).toContain("<li><p>OpenAI 发布会日期</p><p>12月10日：面试改到下周三上午。</p></li>");
+    expect(html).toContain("<li><p>OpenAI 发布会日期</p><p>12月10日 09:05 查过：面试改到下周三上午。</p></li>");
     expect(html).toContain(
       '<details><summary>追踪记录</summary><ul><li><p>12月10日 09:05 · OpenAI 发布会日期 <span>相关</span></p><p>面试改到下周三上午。</p><p>s1 · <a href="https://example.com/news" target="_blank" rel="noopener noreferrer">发布会页面</a></p></li></ul></details>',
     );
@@ -240,17 +241,34 @@ describe("watches records", () => {
   it("AC-14: 去掉 [sN] 后正文超过 40 字时 latestLine 返回前 40 字加省略号，正好 40 字或更短时不加", () => {
     const today = new Date(2026, 11, 12, 9, 0, 0, 0).toISOString();
     const line = (body: string): string => latestLine([run({ body, createdAt: today })], NOW);
-    expect(line("甲".repeat(41))).toBe("今天：" + "甲".repeat(40) + "…");
-    expect(line("甲".repeat(40))).toBe("今天：" + "甲".repeat(40));
-    expect(line("甲".repeat(40) + "[s1][s2]")).toBe("今天：" + "甲".repeat(40));
-    expect(line("有更新")).toBe("今天：有更新");
+    expect(line("甲".repeat(41))).toBe("今天 09:00 查过：" + "甲".repeat(40) + "…");
+    expect(line("甲".repeat(40))).toBe("今天 09:00 查过：" + "甲".repeat(40));
+    expect(line("甲".repeat(40) + "[s1][s2]")).toBe("今天 09:00 查过：" + "甲".repeat(40));
+    expect(line("有更新")).toBe("今天 09:00 查过：有更新");
     const html = page(
       [makeWatch({ query: "长摘要" })],
       [run({ body: "乙".repeat(41), createdAt: today })],
     );
     const summary = html.slice(html.indexOf("<p>长摘要</p>"), html.indexOf("追踪记录"));
-    expect(summary).toContain("今天：" + "乙".repeat(40) + "…");
+    expect(summary).toContain("今天 09:00 查过：" + "乙".repeat(40) + "…");
     expect(summary).not.toContain("乙".repeat(41));
     expect(html).toContain("<p>" + "乙".repeat(41) + "</p>");
+  });
+});
+
+describe("P-53 看板写明几点看的", () => {
+  it("AC-8: 写上次看的时间和结果，没查成也写；没判断过的变化能直接点开", () => {
+    const today = new Date(2026, 11, 12, 9, 0, 0, 0).toISOString();
+    const watch = makeWatch({ query: "报名时间" });
+    const line = (overrides: Partial<Run>): string => page([watch], [run({ watchId: watch.id, createdAt: today, ...overrides })]);
+    expect(line({ outcome: "no_change", body: null })).toContain("<p>今天 09:00 查过：翻了一圈，暂时没有新消息。</p>");
+    expect(line({ status: "failed", outcome: null, body: null })).toContain("<p>今天 09:00 没查成，晚点我再去翻翻。</p>");
+    const source = { id: "s1", url: "https://example.com/signup?a=1&b=2", title: "报名页" };
+    const link = '<p>今天 09:00 查过：<a href="https://example.com/signup?a=1&amp;b=2" target="_blank" rel="noopener noreferrer">页面有变化，点开看看</a></p>';
+    const changed = { outcome: "weak" as const, body: `${PAGE_CHANGED}[s1]`, sources: [source] };
+    expect(line(changed)).toContain(link);
+    const todo = renderTodoWatchSection({ watches: [{ ...watch, todoId: "t_todo00000001" }], runs: [run({ watchId: watch.id, createdAt: today, ...changed })], todoId: "t_todo00000001", userId: "me", now: NOW });
+    expect(todo).toContain(link);
+    expect(line({ ...changed, sources: [{ ...source, url: "javascript:alert(1)" }] })).not.toContain("href=\"javascript");
   });
 });

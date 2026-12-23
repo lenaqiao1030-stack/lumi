@@ -3,6 +3,7 @@ import {
   endReasonText,
   groupWatches,
   latestLine,
+  latestPage,
   listWatchRecords,
   relationLink,
 } from "../../pa/watch-view.js";
@@ -10,7 +11,7 @@ import type { Goal, Run, Todo, Watch } from "../../schemas/index.js";
 import { COPY } from "../copy.js";
 import { renderPage } from "./layout.js";
 import { hint, postForm } from "./parts.js";
-import { recordHtml } from "./watch-records.js";
+import { lookedHtml, recordHtml } from "./watch-records.js";
 
 export interface WatchesPageInput {
   watches: readonly Watch[];
@@ -53,9 +54,9 @@ function watchRow(watch: Watch, input: WatchesPageInput): string {
     : "";
   const link = relationLink(watch, input.todos, input.goals, input.userId);
   const runs = ownRuns(input.runs, watch.id, input.userId);
-  const line = latestLine(runs, input.now);
+  const line = lookedHtml(latestLine(runs, input.now), latestPage(runs));
   const linked = link === null ? "" : ` · <a href="${escapeHtml(link.href)}">${escapeHtml(link.title)}</a>`;
-  return `<li><p>${escapeHtml(watch.query)}${reason}</p><p>${escapeHtml(line)}${linked}</p>${watchMenu(watch, input.csrf)}${watchRecords(watch, input)}</li>`;
+  return `<li><p>${escapeHtml(watch.query)}${reason}</p><p>${line}${linked}</p>${watchMenu(watch, input.csrf)}${watchRecords(watch, input)}</li>`;
 }
 
 function groupSection(title: string, rows: readonly string[]): string {

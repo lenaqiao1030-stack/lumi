@@ -1,0 +1,44 @@
+name: wake-service
+
+# 服务十几分钟没人访问就会睡着，睡着就没人替大家看 09:00 的追踪。
+# 每天北京时间 09:00 前后来敲几次门，让那一轮能做完；10:20 再来一次，补第一次没查成的。
+# 只访问健康检查。地址放在仓库的 secret 里，没配就什么也不做。
+on:
+  schedule:
+    - cron: "52 0 * * *" # 北京时间 08:52
+    - cron: "22 2 * * *" # 北京时间 10:22
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: wake-service
+  cancel-in-progress: false
+
+jobs:
+  wake:
+    name: wake
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: knock
+        env:
+          WAKE_URL: ${{ secrets.LUMI_WAKE_URL }}
+        run: |
+          if [ -z "$WAKE_URL" ]; then
+            echo "没有配置 LUMI_WAKE_URL，这次不叫醒。"
+            exit 0
+          fi
+          ok=0
+          for n in 1 2 3 4 5 6; do
+            # 睡着时第一次要等它醒过来；不打印地址，也不打印返回内容
+            if curl --silent --fail --output /dev/null --max-time 60 "$WAKE_URL" 2> /dev/null; then
+              ok=$((ok + 1))
+              echo "第 $n 次：醒着"
+            else
+              echo "第 $n 次：没有回应"
+            fi
+            if [ "$n" -lt 6 ]; then sleep 150; fi
+          done
+          [ "$ok" -gt 0 ]

@@ -79,12 +79,20 @@ export function latestLine(runs: readonly Run[], now: Date): string {
   const latest = newestFirst(runs)[0];
   if (latest === undefined) return COPY.watchNoneYet;
   const day = calendarDay(latest.createdAt, now);
-  if (latest.status === "failed") return COPY.watchDayLine(day, COPY.watchMissedLine);
-  if (latest.outcome === "no_change") return COPY.watchDayLine(day, COPY.watchQuietLine);
+  const time = clock(new Date(latest.createdAt));
+  if (latest.status === "failed") return COPY.watchMissedAt(day, time);
+  if (latest.outcome === "no_change") return COPY.watchSeenLine(day, time, COPY.watchQuietLine);
   const plain = bodyWithoutSourceMarkers(latest.body ?? "");
   const clipped = takeChars(plain, BODY_LIMIT);
   const body = Array.from(plain).length > BODY_LIMIT ? clipped + "…" : clipped;
-  return COPY.watchDayLine(day, body);
+  return COPY.watchSeenLine(day, time, body);
+}
+
+/** 没有判断过的变化要自己点开看：给出那一页的网址 */
+export function latestPage(runs: readonly Run[]): string | null {
+  const latest = newestFirst(runs)[0];
+  if (latest === undefined || !unjudged(latest)) return null;
+  return latest.sources.find((source) => httpLink(source.url))?.url ?? null;
 }
 
 export function endReasonText(endReason: Watch["endReason"]): string {
@@ -140,10 +148,14 @@ export function runsForWatches(watches: readonly Watch[], runs: readonly Run[], 
   return runs.filter((run) => run.userId === userId && ids.has(run.watchId));
 }
 
+/** 额度用完时只比对、没有判断过，不能写「相关」或「弱相关」 */
+function unjudged(run: Run): boolean {
+  return run.status === "ok" && [PAGE_CHANGED, PAGE_ADDED].some((text) => run.body?.startsWith(text) === true);
+}
+
 function recordTag(run: Run): string {
   if (run.status === "failed") return COPY.watchMissed;
-  // 额度用完时只比对、没有判断过，不能写「相关」或「弱相关」
-  if ([PAGE_CHANGED, PAGE_ADDED].some((text) => run.body?.startsWith(text) === true)) return COPY.watchUnjudged;
+  if (unjudged(run)) return COPY.watchUnjudged;
   if (run.outcome === "relevant") return COPY.watchRelevant;
   if (run.outcome === "weak") return COPY.watchWeak;
   if (run.outcome === "no_change") return COPY.watchNoUpdate;

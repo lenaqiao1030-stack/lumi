@@ -6,6 +6,7 @@ import { sortedOpen, timeLabel } from "../../pa/todos.js";
 import {
   activeTodoWatches,
   latestLine,
+  latestPage,
   listWatchRecords,
   runsForWatches,
 } from "../../pa/watch-view.js";
@@ -24,7 +25,7 @@ import { COPY, dateLabel, dateWeekLabel } from "../copy.js";
 import { renderPage } from "./layout.js";
 import { renderDateLink } from "./date-link.js";
 import { dialog, hint, postForm, type FormButton } from "./parts.js";
-import { recordHtml } from "./watch-records.js";
+import { lookedHtml, recordHtml } from "./watch-records.js";
 
 export interface FieldErrors {
   title?: string;
@@ -471,8 +472,9 @@ export function renderTodoWatchSection(input: {
   if (active.length === 0 && runs.length === 0) return "";
   const rows = active.map((watch) => {
     const auto = watch.source === "auto" ? `<span>${escapeHtml(COPY.watchAuto)}</span>` : "";
-    const line = latestLine(runs.filter((run) => run.watchId === watch.id), input.now);
-    return `<li><p>${escapeHtml(watch.query)}${auto}</p><p>${escapeHtml(line)}</p></li>`;
+    const own = runs.filter((run) => run.watchId === watch.id);
+    const line = lookedHtml(latestLine(own, input.now), latestPage(own));
+    return `<li><p>${escapeHtml(watch.query)}${auto}</p><p>${line}</p></li>`;
   });
   const records = listWatchRecords(related, runs);
   const list = rows.length === 0 ? "" : `<ul>${rows.join("")}</ul>`;

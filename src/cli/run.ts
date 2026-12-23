@@ -28,6 +28,7 @@ import type { UndoRegistry } from "../pa/undo.js";
 import type { Store } from "../store/index.js";
 import type { EvidenceStore } from "../assistant/harness/evidence.js";
 import type { ResearchContextAggregate } from "../assistant/harness/pipeline.js";
+import type { ResearchLimits } from "../assistant/harness/researcher.js";
 import type { ToolContextCompactionPolicy } from "../assistant/harness/tool-context.js";
 import type { ModelTask } from "../model/index.js";
 import { runDaily } from "./daily.js";
@@ -219,6 +220,8 @@ export interface CliDeps {
   evidenceUserId?: string;
   /** 真实研究入口的显式 opt-in 工具历史裁剪；未传即保持原路径。 */
   researchContextCompaction?: ToolContextCompactionPolicy;
+  /** 一次研究的搜索次数和网页字数上限；未传就不另外限制。只有真实版传 */
+  researchLimits?: ResearchLimits;
   /** 仅接收数字聚合，不含 query、网页正文、用户或来源标识。 */
   onResearchContextStats?: (stats: ResearchContextAggregate) => void;
   // 已有测试直接构造 CliDeps。这三项在日报模式使用,提问模式不读取。

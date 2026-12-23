@@ -1,7 +1,7 @@
 import type { ModelClient, ModelResponse } from "../agent/index.js";
 import { ModelHttpError } from "../model/openai-compatible.js";
-import { isCallNotSent } from "../billing/call-boundary.js";
-import { actualModelMicros, hasCacheConflict, reserveModelMicros, type MoneyCostPolicy } from "../billing/cost.js";
+import { isCallNotSent, isCallRejected } from "../billing/call-boundary.js";
+import { actualModelMicros, ceilingModelMicros, hasCacheConflict, reserveInputTokens, reserveModelMicros, type MoneyCostPolicy } from "../billing/cost.js";
 import { localDate } from "../pa/clock.js";
 import type { SearchHit, SearchProvider } from "../tools/index.js";
 import type { CloudDb, UsageAudit, UsageBlockReason, UsageScope, UsageStatus } from "./db.js";
@@ -21,7 +21,7 @@ export class BudgetError extends Error {
         : reason === "idempotency"
           ? "这次调用的预算凭据已经结束，未再次发出请求"
           : reason === "guarded"
-            ? "用量记录超过预留，已暂停新的付费调用"
+            ? "用量记录超过上界，已暂停新的付费调用"
           : reason === "cost"
             ? "这份试用的三元总额度已不足，未发出请求"
           : reason === "pricing"
@@ -47,7 +47,8 @@ export interface Budget {
     scope: UsageScope,
     provider: string,
     model: ModelClient,
-    metadata?: { modelId?: string; cacheTtl?: "5m" | "1h" },
+    /** maxOutputTokens：这个客户端自己的输出上限，可以高过全站的；不传就用全站的 */
+    metadata?: { modelId?: string; cacheTtl?: "5m" | "1h"; maxOutputTokens?: number },
   ): ModelClient;
   wrapSearch(search: SearchProvider): SearchProvider;
   wrapSearch(visitorId: string | null, scope: UsageScope, search: SearchProvider): SearchProvider;
@@ -213,6 +214,8 @@ function failureAudit(input: {
  * 原子预算规则：
  * 1. 调用前在 Postgres 里预留；并发进程不能一起越过硬上限。
  * 2. 成功后用供应商 usage 结算并释放差额；搜索只记配置估算，不伪装成账单。
+ *    预留按 2 字节 1 个输入 token 算，另外交一个天花板（1 字节 1 个）：实际在两者之间按实记账，
+ *    超过天花板才全站停用。
  * 3. 调用已发出后抛错且供应商用量未知时，按预留量保守结算并记录去敏错误分类；
  *    这样重试/回退必须重新通过预算门，不能静默吃掉其他访客的保障。
  */
@@ -356,9 +359,9 @@ export function createBudget(options: BudgetOptions): Budget {
   async function releaseNotSent(id: string, requestBytes: number, provider: string, error: unknown, search: boolean, metadata?: { modelId?: string; cacheTtl?: "5m" | "1h" }, reservedCostMicros?: number | null): Promise<void> {
     if (id === "legacy") return;
     if (atomic(options.db)) {
-      await options.db.releaseUsage(id, "provider_not_sent", {
+      await options.db.releaseUsage(id, isCallRejected(error) ? "provider_rejected" : "provider_not_sent", {
         requestBytes,
-        billing: "not_sent",
+        billing: isCallRejected(error) ? "rejected" : "not_sent",
         provider,
         ...(metadata?.modelId === undefined ? {} : { providerModel: metadata.modelId }),
         ...(metadata?.cacheTtl === undefined ? {} : { providerCacheTtl: metadata.cacheTtl }),
@@ -403,15 +406,17 @@ export function createBudget(options: BudgetOptions): Budget {
       return {
         async complete(request) {
           const requestBytes = measure(model, request);
+          const outputCap = metadata?.maxOutputTokens ?? maxOutput;
           // 单个任务可以要求更低的输出上限，不能调高。访客这边说好了更低的，就只按那么多预留
-          const outputLimit = Math.min(maxOutput, request.maxOutputTokens ?? maxOutput);
+          const outputLimit = Math.min(outputCap, request.maxOutputTokens ?? outputCap);
           // 交互为输入上下文留出输出余量；共享早报使用单独的后台池。
-          // 完整请求 JSON 的 UTF-8 字节数是输入 token 的保守上界，包含工具 schema。
-          const inputUpperBound = requestBytes;
+          // 完整请求 JSON 的 UTF-8 字节数是输入 token 的天花板，包含工具 schema；预留只占一半。
           const amount = Math.max(
             scope === "background" ? backgroundReservation : outputLimit < maxOutput ? 0 : interactiveReservation,
-            inputUpperBound + outputLimit,
+            reserveInputTokens(requestBytes) + outputLimit,
           );
+          const ceilingTokens = Math.max(amount, requestBytes + outputLimit);
+          const ceilingCostMicros = ceilingModelMicros(options.moneyCostPolicy, provider, metadata?.modelId, metadata?.cacheTtl, requestBytes, outputLimit);
           const reservedCostMicros = reserveModelMicros(options.moneyCostPolicy, provider, metadata?.modelId, metadata?.cacheTtl, requestBytes, outputLimit);
           const reservation = await reserve(visitorId, scope, "model", amount, request.auditTaskId, reservedCostMicros);
           try {
@@ -419,7 +424,7 @@ export function createBudget(options: BudgetOptions): Budget {
             await commitMessage(visitorId, request.auditTaskId);
             const actualCostMicros = actualModelMicros(options.moneyCostPolicy, provider, metadata?.modelId, metadata?.cacheTtl, response);
             const settledCostMicros = actualCostMicros ?? reservedCostMicros;
-            await settle(reservation, modelAudit(
+            await settle(reservation, { ...modelAudit(
               response,
               requestBytes,
               provider,
@@ -427,7 +432,7 @@ export function createBudget(options: BudgetOptions): Budget {
               settledCostMicros,
               settledCostMicros === null ? null : actualCostMicros === null ? "reserved_upper_bound"
                 : hasCacheConflict(response.usage) ? "provider_usage_worst_input" : "provider_usage_categories",
-            ), visitorId);
+            ), ceilingTokens, ceilingCostMicros }, visitorId);
             return response;
           } catch (error) {
             if (isCallNotSent(error)) {

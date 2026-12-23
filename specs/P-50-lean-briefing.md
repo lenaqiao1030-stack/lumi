@@ -48,7 +48,7 @@
 | --- | --- | --- |
 | `LUMI_BRIEFING_UTC_HOUR` | 无 | 不配置就完全不写。含义从「只在这个钟点写」改成「过了这个钟点就写」 |
 | `LUMI_BRIEFING_REASONING_EFFORT` | `low` | `low`、`high`、`max`;只影响早报 |
-| `LUMI_BRIEFING_MAX_OUTPUT_TOKENS` | 6000 | 1000 到 6000,含思考;只能调低。同时受 `LUMI_MODEL_MAX_OUTPUT_TOKENS` 限制 |
+| `LUMI_BRIEFING_MAX_OUTPUT_TOKENS` | 6000 | 1000 到 6000,含思考;只能调低。不受 `LUMI_MODEL_MAX_OUTPUT_TOKENS` 影响(P-57) |
 
 ### 3.4 花费(元)
 

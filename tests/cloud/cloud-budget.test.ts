@@ -280,7 +280,7 @@ describe("P-43 原子预算、早报与用量证据", () => {
       models: { original: { modelId: "test-model", cacheTtl: "5m", inputMicrosPerMillion: 1_000_000, outputMicrosPerMillion: 1_000_000, cachedInputMicrosPerMillion: 1_000_000, cacheWriteMicrosPerMillion: 1_000_000 } },
       searchMaxMicros: 77,
     } });
-    await priced.wrapModelAttempt(ID, "interactive", "original", { complete: async () => { calls += 1; return fakeResponse; } }, { modelId: "test-model", cacheTtl: "5m" }).complete(request());
+    await priced.wrapModelAttempt(ID, "interactive", "original", { requestBytes: () => 80, complete: async () => { calls += 1; return fakeResponse; } }, { modelId: "test-model", cacheTtl: "5m" }).complete(request());
     await priced.wrapSearch(ID, "interactive", { search: async () => [] }).search("q", { maxResults: 1, signal: request().signal });
     expect(reserved.at(-2)).toMatchObject({ reservedCostMicros: expect.any(Number), pricingPolicy: "official-test-v1" });
     expect(reserved.at(-1)).toMatchObject({ reservedCostMicros: 77, pricingPolicy: "official-test-v1" });
@@ -306,7 +306,7 @@ describe("P-43 原子预算、早报与用量证据", () => {
     const budget = createBudget({ ...base, moneyCostPolicy: { id: "official-test-v1", models: { original: rate }, searchMaxMicros: 77 } });
     const model = { requestBytes: () => 60_000, complete: async () => ({ text: "ok", toolCalls: [], usage: { inputTokens: 10, outputTokens: 1 } }) };
     await budget.wrapModelAttempt(ID, "interactive", "original", model, { modelId: "test-model" }).complete(request());
-    expect(reserved.at(-1)).toMatchObject({ reservedTokens: 61_000, reservedCostMicros: 61_000 });
+    expect(reserved.at(-1)).toMatchObject({ reservedTokens: 31_000, reservedCostMicros: 31_000 });
     expect((await budget.status(ID, "interactive")).state).toBe("available");
     costRemainingMicros = 1_000;
     expect((await budget.status(ID, "interactive")).state).toBe("visitor");

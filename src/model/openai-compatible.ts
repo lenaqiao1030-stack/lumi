@@ -1,5 +1,5 @@
 import type { Message, ModelClient, ModelResponse, ToolCall, ToolDefinition } from "../agent/types.js";
-import { markCallNotSent } from "../billing/call-boundary.js";
+import { markCallNotSent, markIfRejected } from "../billing/call-boundary.js";
 import { z } from "zod";
 
 const REASONING_EFFORTS = ["low", "high", "max"] as const;
@@ -430,7 +430,7 @@ export function createOpenAICompatibleClient(config: OpenAICompatibleConfig): Mo
       }
 
       if (!response.ok) {
-        throw httpError(response.status, raw, secret);
+        throw markIfRejected(httpError(response.status, raw, secret));
       }
       return parseCompletion(raw, secret);
     },

@@ -3,6 +3,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { runChat } from "../assistant/chat.js";
 import { decideChatTask } from "../model/index.js";
+import { withQuota } from "../assistant/quota.js";
 import { createRecheckNotes, runRecheck } from "../assistant/recheck/index.js";
 import { runCheck as runCheckJob, type CheckJobInput, type CheckRun } from "../assistant/check.js";
 import {
@@ -71,6 +72,7 @@ function readInjectedRunBrief(deps: CliDeps): ((input: BriefJobInput) => Promise
 
 type CheckProgressHooks = {
   onProgress?: (progress: { stage: "search" | "write" | "verify"; pagesRead: number }) => void;
+  signal?: AbortSignal;
 };
 
 export function forwardRunCheck(
@@ -247,6 +249,7 @@ export async function runServe(deps: CliDeps): Promise<number> {
   const researchModel = deps.modelForTask?.("research") ?? model;
   const writingModel = deps.modelForTask?.("final_writing") ?? model;
   const chatSearch = search;
+  const quota = deps.hosted?.quota;
 
   function appendTrace(jobId: string, line: string): void {
     if (!JOB_TRACE.test(jobId)) return;
@@ -269,11 +272,9 @@ export async function runServe(deps: CliDeps): Promise<number> {
       : async (input: ListJobInput): Promise<ListRun> => {
           const execute =
             injectedList ??
-            ((item: ListJobInput) =>
+            ((item: ListJobInput) => withQuota(quota, { model: researchModel, writerModel: writingModel, search: chatSearch }, (clients) =>
               runListJob(item, {
-                model: researchModel,
-                writerModel: writingModel,
-                search: chatSearch,
+                ...clients,
                 evidenceStore: deps.evidenceStore,
                 fetchImpl: deps.fetchImpl,
                 resolveHost: deps.resolveHost,
@@ -283,8 +284,9 @@ export async function runServe(deps: CliDeps): Promise<number> {
                 now: () => clock.now(),
                 secrets,
                 contextCompaction: deps.researchContextCompaction,
+                limits: deps.researchLimits,
                 onResearchContextStats: deps.onResearchContextStats,
-              }));
+              })));
           const result = await execute(input);
           if (!traces.has(`data/traces/${input.jobId}.jsonl`)) {
             emitTrace(traceFor(input.jobId), () => clock.now(), {
@@ -308,11 +310,9 @@ export async function runServe(deps: CliDeps): Promise<number> {
       : async (input: BriefJobInput): Promise<BriefRun> => {
           const execute =
             injectedBrief ??
-            ((item: BriefJobInput) =>
+            ((item: BriefJobInput) => withQuota(quota, { model: researchModel, writerModel: writingModel, search: chatSearch }, (clients) =>
               runBriefJob(item, {
-                model: researchModel,
-                writerModel: writingModel,
-                search: chatSearch,
+                ...clients,
                 evidenceStore: deps.evidenceStore,
                 fetchImpl: deps.fetchImpl,
                 resolveHost: deps.resolveHost,
@@ -322,8 +322,9 @@ export async function runServe(deps: CliDeps): Promise<number> {
                 now: () => clock.now(),
                 secrets,
                 contextCompaction: deps.researchContextCompaction,
+                limits: deps.researchLimits,
                 onResearchContextStats: deps.onResearchContextStats,
-              }));
+              })));
           const result = await execute(input);
           if (!traces.has(`data/traces/${input.jobId}.jsonl`)) {
             emitTrace(traceFor(input.jobId), () => clock.now(), {
@@ -347,25 +348,24 @@ export async function runServe(deps: CliDeps): Promise<number> {
       : async (input: CheckJobInput, hooks?: CheckProgressHooks): Promise<CheckRun> => {
           const result = await forwardRunCheck(
             injectedCheck,
-            (item, next) => {
+            (item, next) => withQuota(quota, { model: researchModel, writerModel: writingModel, search: chatSearch }, (clients) => {
               const checkDeps = {
-                model: researchModel,
-                writerModel: writingModel,
-                search: chatSearch,
+                ...clients,
                 evidenceStore: deps.evidenceStore,
                 fetchImpl: deps.fetchImpl,
                 resolveHost: deps.resolveHost,
                 rules: parsedRules.rules,
                 trace: traceFor(item.jobId),
-                signal: deps.signal,
+                signal: next?.signal === undefined ? deps.signal : AbortSignal.any([deps.signal, next.signal]),
                 now: () => clock.now(),
                 secrets,
                 onProgress: next?.onProgress,
                 contextCompaction: deps.researchContextCompaction,
+                limits: deps.researchLimits,
                 onResearchContextStats: deps.onResearchContextStats,
               };
               return recheck === undefined ? runCheckJob(item, checkDeps) : runRecheck(item, checkDeps, recheckNotes, recheck);
-            },
+            }),
             input,
             hooks,
           );
@@ -492,9 +492,11 @@ export async function runServe(deps: CliDeps): Promise<number> {
     userId: user.userId,
     port,
     csrfToken,
+    hosted: deps.hosted !== undefined,
     guideStart: deps.hosted !== undefined,
     newsForYou: deps.hosted !== undefined,
     newsWriting: deps.hosted?.newsWriting,
+    newsOff: deps.hosted?.newsOff,
     rules: parsedRules.rules,
     worker,
     undoState: {

@@ -4,7 +4,8 @@ import { createBudget } from "../../src/cloud/budget.js";
 import type { RecheckOptions } from "../../src/assistant/recheck/index.js";
 import type { EvidenceStore } from "../../src/assistant/harness/evidence.js";
 import type { ToolContextCompactionPolicy } from "../../src/assistant/harness/tool-context.js";
-import { createMemoryDb, type CloudDb } from "../../src/cloud/db.js";
+import { createMemoryDb, type CloudDb, type UsageStatus } from "../../src/cloud/db.js";
+import { createQuotaGate } from "../../src/cloud/quota.js";
 import { createDailyRound, type DailyRound } from "../../src/cloud/round.js";
 import { createCloudHandler, type CloudHandler } from "../../src/cloud/http.js";
 import type { SharedReports } from "../../src/cloud/reports.js";
@@ -131,6 +132,8 @@ export async function withCloud(
     /** 换掉假网页，用来模拟网页改了 */
     fetchImpl?: typeof fetch;
     recheck?: RecheckOptions;
+    /** 传入才先看额度；可以改成任何剩余额度 */
+    quota?: (found: UsageStatus) => UsageStatus;
   } = {},
 ): Promise<void> {
   const db = options.db ?? memoryDb();
@@ -174,6 +177,9 @@ export async function withCloud(
         reports: options.reports ?? NO_REPORTS,
         fetchImpl: options.fetchImpl ?? createDemoFetch(),
         recheck: options.recheck,
+        ...(options.quota === undefined
+          ? {}
+          : { quota: createQuotaGate({ status: async () => (options.quota ?? ((found) => found))(await budget.status(visitorId, "interactive")) }) }),
         resolveHost: resolveDemoHost,
         readAsset: () => null,
         now,

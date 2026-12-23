@@ -12,7 +12,7 @@
     "test": "vitest run --passWithNoTests",
     "lumi": "tsc -p tsconfig.build.json && node dist/cli/main.js",
     "demo": "tsc -p tsconfig.build.json && node dist/demo/local.js",
-    "demo:static": "node --experimental-strip-types scripts/build-demo-static.ts"
+    "demo:static": "node scripts/build-demo-static.ts"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",

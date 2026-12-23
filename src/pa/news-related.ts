@@ -53,6 +53,12 @@ function mentions(text: string, words: ReadonlySet<string>, name: string): boole
   return words.has(name);
 }
 
+/** 连着的两个以上的词，加上只有一个词的整段 */
+function phrasesOf(parts: readonly string[]): string[][] {
+  if (parts.length === 1) return [[...parts]];
+  return parts.flatMap((_, from) => parts.slice(from + 1).map((_word, more) => parts.slice(from, from + more + 2)));
+}
+
 /** 找出一段话里的名字：键是统一的编号，值是原文的写法 */
 function namesIn(text: string, mine: boolean): Map<string, string> {
   const found = new Map<string, string>();
@@ -75,9 +81,10 @@ function namesIn(text: string, mine: boolean): Map<string, string> {
   for (const [run] of text.matchAll(RUN)) {
     const parts = run.split(/ +/).map(trimWord).filter((word) => nameLike(word) && !isKnown(word.toLowerCase()));
     if (parts.length === 0) continue;
-    found.set(`word:${parts.join(" ").toLowerCase()}`, parts.join(" "));
-    // 新闻里的 Thinking Machines 要整个对上；Mem0、vLLM 这种写法单独一个就认得出
-    for (const word of parts) if (mine || DISTINCT.test(word)) found.set(`word:${word.toLowerCase()}`, word);
+    // 你写的 Thinking Machines 要整个对上；新闻里前后还跟着别的词也认得出，所以把连着的几个词都列出来
+    for (const phrase of mine ? [parts] : phrasesOf(parts)) found.set(`word:${phrase.join(" ").toLowerCase()}`, phrase.join(" "));
+    // Mem0、vLLM 这种写法单独一个就认得出
+    for (const word of parts) if (DISTINCT.test(word)) found.set(`word:${word.toLowerCase()}`, word);
   }
   for (const match of text.matchAll(QUOTED)) {
     const name = match[1] ?? "";

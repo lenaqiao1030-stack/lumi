@@ -292,3 +292,54 @@ describe("P-53 没开页面也会去看", () => {
     }, at.options);
   });
 });
+
+describe("P-56 每天那一行日志", () => {
+  const FIELDS = ["event", "visitors", "watches", "changed", "model_calls", "searches", "cost_micros", "duration_ms", "failed", "finished"];
+
+  function bare(recentVisitors: () => Promise<string[]>, loadVersionedFiles: CloudDb["loadVersionedFiles"]) {
+    const lines: Record<string, unknown>[] = [];
+    let now = NEXT_0905;
+    const round = createDailyRound({
+      db: { recentVisitors, loadVersionedFiles }, now: () => now, pollMs: 5,
+      lookAfter: async () => { throw new Error("不该照看"); },
+      log: (text) => void lines.push(JSON.parse(text) as Record<string, unknown>),
+    });
+    return { lines, round, later: (minutes: number) => { now = new Date(now.getTime() + minutes * 60_000); } };
+  }
+
+  it("AC-8: 前一趟没做完、后一趟没事可做时，补一行 finished:true；之后不再记", async () => {
+    let broken = true;
+    const at = bare(async () => ["one"], async () => {
+      if (broken) throw new Error("读不到");
+      return { files: new Map(), versions: new Map() };
+    });
+    await at.round.tick();
+    at.later(12);
+    await at.round.tick();
+    broken = false;
+    at.later(12);
+    await at.round.tick();
+    at.later(60);
+    await at.round.tick();
+    expect(at.lines.map((line) => [line.failed, line.finished])).toEqual([[1, false], [1, false], [0, true]]);
+  });
+
+  it("AC-8: 名单没读到时字段写全，也算一趟，一天最多 8 趟；第二天重新算", async () => {
+    const list = vi.fn(async (): Promise<string[]> => { throw new Error("不通"); });
+    const at = bare(list, async () => ({ files: new Map(), versions: new Map() }));
+    for (let count = 0; count < 12; count += 1) {
+      await at.round.tick();
+      at.later(6);
+    }
+    expect(list).toHaveBeenCalledTimes(8);
+    expect(at.lines).toHaveLength(8);
+    for (const line of at.lines) {
+      expect(Object.keys(line)).toEqual(FIELDS);
+      expect(line).toMatchObject({ visitors: 0, failed: 1, finished: false });
+    }
+    list.mockResolvedValue([]);
+    at.later(24 * 60);
+    await at.round.tick();
+    expect(at.lines.at(-1)).toMatchObject({ failed: 0, finished: true });
+  });
+});

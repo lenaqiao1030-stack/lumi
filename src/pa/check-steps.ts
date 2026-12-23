@@ -1,6 +1,6 @@
-import type { Job, Run, Watch } from "../schemas/index.js";
+import type { Job, Run, Stop, Watch } from "../schemas/index.js";
 import { COPY } from "../server/copy.js";
-import { latestLine } from "./watch-view.js";
+import { latestLine, stopLine } from "./watch-view.js";
 
 export type StepState = "done" | "doing";
 
@@ -62,6 +62,7 @@ export function firstCheckSteps(
   runs: readonly Run[],
   now: Date,
   waitMinutes: number,
+  stops: readonly Stop[] = [],
 ): CheckStepsView | null {
   const job = earliestCheck(watch, jobs);
   if (job === undefined) {
@@ -89,6 +90,12 @@ export function firstCheckSteps(
   const matched = runs.filter((run) => run.jobId === job.id);
   if (job.status === "done" && matched.length > 0) {
     return { steps: withSeen(pages, [{ state: "done", text: stepText(latestLine(matched, now)) }]), live: false };
+  }
+  if (job.status === "done") {
+    // 做完了却没有记录，就是额度拦下的；后来查成了，写后来的
+    const later = runs.filter((run) => run.watchId === watch.id);
+    const text = stopLine(stops, watch.id, now) ?? (later.length > 0 ? latestLine(later, now) : null);
+    if (text !== null) return { steps: withSeen(pages, [{ state: "done", text: stepText(text) }]), live: false };
   }
   if (job.status === "failed" || job.status === "done") {
     return { steps: withSeen(pages, [{ state: "done", text: stepText(missedLine(job, watch, now)) }]), live: false };

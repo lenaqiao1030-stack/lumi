@@ -147,16 +147,21 @@ export function renderNewsBlock(body: string): string {
   ].join("");
 }
 
+/** 早报没开：不说「还没生成」，有往期才留一个入口 */
+function renderNewsPast(): string {
+  return `<section class="news"><div class="news-head"><h2>${escapeHtml(COPY.newsTitle)}</h2><a href="/news">${escapeHtml(COPY.newsArchive)}</a></div></section>`;
+}
+
 /** 真实版第一次打开、什么都还没有时，先告诉你怎么开始 */
 function startSection(): string {
   return `<section class="start"><h2>${escapeHtml(COPY.boardStartTitle)}</h2><p>${escapeHtml(COPY.boardStartText)}</p><p><a class="btn-primary" data-talk href="/chat">${escapeHtml(COPY.boardStartTalk)}</a></p></section>`;
 }
 
-export function renderBoardPage(input: Frame & { newsBody: string; drawer?: string; todos?: string; reminders?: string; goals?: string; suggestions?: string; bubble?: Bubble; greeting?: { hour: number; ready: number; decide: number; watching: number }; start?: boolean }): string {
+export function renderBoardPage(input: Frame & { newsBody: string | null; newsPast?: boolean; drawer?: string; todos?: string; reminders?: string; goals?: string; suggestions?: string; bubble?: Bubble; greeting?: { hour: number; ready: number; decide: number; watching: number; everReady: boolean }; start?: boolean; /** 有正在查的 */ checking?: boolean }): string {
   const g = input.greeting;
   const head = g === undefined
     ? `<h1>${escapeHtml(COPY.boardTitle)}</h1>`
-    : `<h1 class="board-hello">${escapeHtml(COPY.boardGreeting(g.hour))}，<em>${escapeHtml(COPY.boardGreetingTail)}</em></h1><p class="board-status">${escapeHtml(input.start === true ? COPY.boardStart : COPY.boardStatus(g.ready, g.decide, g.watching))}</p>`;
+    : `<h1 class="board-hello">${escapeHtml(COPY.boardGreeting(g.hour))}，<em>${escapeHtml(COPY.boardGreetingTail)}</em></h1><p class="board-status">${escapeHtml(input.start === true ? COPY.boardStart : COPY.boardStatus(g.ready, g.decide, g.watching, g.everReady) + (input.checking === true ? COPY.watchChecking : ""))}</p>`;
   const body = [
     head,
     input.start === true ? startSection() : "",
@@ -164,10 +169,11 @@ export function renderBoardPage(input: Frame & { newsBody: string; drawer?: stri
     renderSuggestions(input.suggestions ?? ""),
     renderGoals(input.goals ?? ""),
     renderTodos(input.todos ?? ""),
-    renderNewsBlock(input.newsBody),
+    input.newsBody !== null ? renderNewsBlock(input.newsBody) : input.newsPast === true ? renderNewsPast() : "",
     input.drawer ?? "",
   ].join("");
   return renderPage({
+    live: input.checking,
     title: COPY.boardTitle,
     nav: "board",
     page: "board",

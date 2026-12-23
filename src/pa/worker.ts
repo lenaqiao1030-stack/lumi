@@ -20,6 +20,7 @@ import {
   reportSchema,
   sourceSchema,
   suggestionSchema,
+  stopsFileSchema,
   suggestionsFileSchema,
   timerDedupeKey,
   todoSchema,
@@ -48,6 +49,7 @@ import {
   type Watch,
 } from "../schemas/index.js";
 import type { CheckJobInput, CheckRun } from "../assistant/check.js";
+import type { QuotaStop } from "../assistant/quota.js";
 import {
   briefOutputSchema,
   listOutputSchema,
@@ -251,7 +253,11 @@ export interface WorkerContext {
   runChat?: (input: ChatJobInput) => Promise<ChatRun>;
   runCheck?: (
     input: CheckJobInput,
-    hooks?: { onProgress?: (progress: { stage: "search" | "write" | "verify"; pagesRead: number }) => void },
+    hooks?: {
+      onProgress?: (progress: { stage: "search" | "write" | "verify"; pagesRead: number }) => void;
+      /** 查到一半用户把这条追踪停掉或移除了 */
+      signal?: AbortSignal;
+    },
   ) => Promise<CheckRun>;
   runBrief?: (input: BriefJobInput) => Promise<BriefRun>;
   runList?: (input: ListJobInput) => Promise<ListRun>;
@@ -270,6 +276,8 @@ export interface Worker {
   runOnce(): Promise<boolean>;
   kick(): void;
   waitFor(eventId: string, timeoutMs: number): Promise<void>;
+  /** 排着队还没开始的检查、备资料：是哪几条追踪、待办或目标 */
+  queued(): string[];
   start(): void;
   stop(): void;
   briefingJobState(): BriefingJobState;
@@ -951,6 +959,23 @@ export function createWorker(ctx: WorkerContext): Worker {
     return clipped.length === 0 ? "检查失败" : clipped;
   }
 
+  function blockedOf(result: CheckRun | BriefRun | ListRun): { blocked?: QuotaStop } {
+    return result.ok || result.blocked === undefined ? {} : { blocked: result.blocked };
+  }
+
+  /** 额度不够停下的记一条，页面照它说明；没被拦下就把旧的去掉 */
+  function noteStop(targetId: string, raw: Record<string, unknown>, at: string): boolean {
+    const reason = raw.blocked === "trial" || raw.blocked === "today" ? raw.blocked : null;
+    const file = ctx.store.read("stops", stopsFileSchema, { version: 1, items: [] });
+    const others = file.items.filter((item) => item.userId !== ctx.userId || item.targetId !== targetId);
+    if (reason !== null) {
+      ctx.store.write("stops", stopsFileSchema, { version: 1, items: [...others, { userId: ctx.userId, targetId, reason, at }] });
+    } else if (others.length !== file.items.length) {
+      ctx.store.write("stops", stopsFileSchema, { version: 1, items: others });
+    }
+    return reason !== null;
+  }
+
   function commitCheckDone(jobId: string, retryOf: string | null, result: CheckRun): void {
     const error = result.ok ? null : checkErrorText(result.error);
     const payload = {
@@ -962,6 +987,7 @@ export function createWorker(ctx: WorkerContext): Worker {
         sources: result.ok ? result.sources : [],
         tokens: result.tokens,
         retryOf,
+        ...blockedOf(result),
       },
       error,
     };
@@ -1006,8 +1032,18 @@ export function createWorker(ctx: WorkerContext): Worker {
       });
   }
 
+  /** 正在查的那几次；停掉或移除追踪时用它叫停，不再往下花钱 */
+  const checking = new Map<string, { watchId: string; controller: AbortController }>();
+
+  function stopChecking(watchId: string): void {
+    for (const item of checking.values()) if (item.watchId === watchId) item.controller.abort();
+  }
+
   function launchCheck(jobId: string, retryOf: string | null, input: CheckJobInput): void {
+    const controller = new AbortController();
+    checking.set(jobId, { watchId: input.watchId ?? "", controller });
     const hooks = {
+      signal: controller.signal,
       onProgress(progress: { stage: "search" | "write" | "verify"; pagesRead: number }): void {
         try {
           appendEvent({
@@ -1248,6 +1284,7 @@ export function createWorker(ctx: WorkerContext): Worker {
           output: result.ok ? result.output : null,
           sources: result.ok ? result.sources : [],
           tokens: result.tokens,
+          ...blockedOf(result),
         },
         error,
       },
@@ -1360,6 +1397,7 @@ export function createWorker(ctx: WorkerContext): Worker {
           output: result.ok ? result.output : null,
           sources: result.ok ? result.sources : [],
           tokens: result.tokens,
+          ...blockedOf(result),
         },
         error,
       },
@@ -1535,11 +1573,27 @@ export function createWorker(ctx: WorkerContext): Worker {
     if (event.type !== "job_done" || event.payload.job !== "check") return;
     const payload = event.payload;
     const job = readJobs().items.find((item) => item.id === payload.jobId && item.userId === ctx.userId);
+    const stopped = checking.get(payload.jobId)?.controller.signal.aborted === true;
+    checking.delete(payload.jobId);
     if (job !== undefined && job.kind === "check" && job.status === "running" && job.targetId !== null) {
       const now = ctx.clock.now();
       const iso = now.toISOString();
       const raw = isRecord(payload.result) ? payload.result : {};
       const tokens = tokenCount(raw.tokens);
+      if (stopped && !payload.ok) {
+        // 用户叫停的，不是没查成：不留失败记录
+        replaceJob(finishJob(job, false, tokens, iso));
+        succeed(event.id);
+        pumpQueue();
+        return;
+      }
+      if (noteStop(job.targetId, raw, iso)) {
+        // 额度拦下的不是没查成：不留失败记录，也不重试
+        replaceJob(finishJob(job, true, tokens, iso));
+        succeed(event.id);
+        pumpQueue();
+        return;
+      }
       const retryOf = readRetryOf(raw.retryOf);
       const runs = readRuns();
       const run = materializeCheckRun({
@@ -1648,6 +1702,14 @@ export function createWorker(ctx: WorkerContext): Worker {
     const payload = event.payload;
     const job = readJobs().items.find((item) => item.id === payload.jobId && item.userId === ctx.userId);
     if (job !== undefined && job.kind === "material" && job.status === "running" && job.targetId !== null) {
+      const at = ctx.clock.now().toISOString();
+      const facts = isRecord(payload.result) ? payload.result : {};
+      if (noteStop(job.targetId, facts, at)) {
+        replaceJob(finishJob(job, true, tokenCount(facts.tokens), at));
+        succeed(event.id);
+        pumpQueue();
+        return;
+      }
       if (job.targetId.startsWith("g_")) {
         finishListJob(job, payload);
         succeed(event.id);
@@ -2218,6 +2280,7 @@ export function createWorker(ctx: WorkerContext): Worker {
       data: { query: auto.query, reason: auto.reason },
       resultIds: [created.watch.id],
     }, iso));
+    enqueueConfirmedWatch(watchesFile.items, created.watches.items, now);
   }
 
   function pendingCard(messageId: string): Message | null {
@@ -2418,6 +2481,7 @@ export function createWorker(ctx: WorkerContext): Worker {
       items: file.items.map((item) => (item.id === next.data.id ? next.data : item)),
     });
     remember(event.payload.undoId, text, [{ store: "watches", id: watch.id, before }], now);
+    stopChecking(watch.id);
     succeed(event.id);
     return true;
   }
@@ -2630,6 +2694,7 @@ export function createWorker(ctx: WorkerContext): Worker {
     runOnce,
     kick,
     waitFor,
+    queued: () => workQueue.map((item) => item.targetId),
     start,
     stop,
     briefingJobState: () => ({ ...jobState }),

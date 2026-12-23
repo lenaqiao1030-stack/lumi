@@ -13,6 +13,14 @@ export function dateWeekLabel(date: Date): string {
   return dateLabel(date) + " 周" + week;
 }
 
+/** 日期；不是今年的把年份也写上 */
+export function dayLabel(iso: string, now: Date): string {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso);
+  if (match === null) return iso;
+  const year = Number(match[1]);
+  return (year === now.getFullYear() ? "" : String(year) + "年") + String(Number(match[2])) + "月" + String(Number(match[3])) + "日";
+}
+
 export function clock(time: Date): string {
   return pad(time.getHours()) + ":" + pad(time.getMinutes());
 }
@@ -45,10 +53,12 @@ export const COPY = {
   boardTitle: "看板",
   boardGreeting: (hour: number): string => (hour < 5 ? "晚上好" : hour < 11 ? "早上好" : hour < 18 ? "下午好" : "晚上好"),
   boardGreetingTail: "交给我吧。",
-  boardStatus: (ready: number, decide: number, watching: number): string =>
-    (ready > 0 ? `我做好了 ${ready} 件，放在看板上。` : "做好的你都看过了。") +
-    (decide > 0 ? `有 ${decide} 件要你定。` : "没有要你定的事。") +
-    `我在盯 ${watching} 件。`,
+  boardStatus: (ready: number, decide: number, watching: number, everReady = true): string =>
+    ready === 0 && !everReady && decide === 0 && watching === 0
+      ? "都记下了，有变化我来找你。"
+      : (ready > 0 ? `我做好了 ${ready} 件，放在看板上。` : everReady ? "做好的你都看过了。" : "") +
+        (decide > 0 ? `有 ${decide} 件要你定。` : "没有要你定的事。") +
+        (watching > 0 ? `我在盯 ${watching} 件。` : ""),
   boardStart: "还没有开始。告诉我一件你想做成的事就行。",
   boardStartTitle: "从一句话开始",
   boardStartText: "比如「我在给 AI 助手加记忆功能，帮我盯着相关的新论文」，或者「周四报名 AI 开发者大会，帮我看看报名时间有没有变」。说完我先给你看，你点了确认才算数。",
@@ -96,6 +106,7 @@ export const COPY = {
   principle3: "只读公开网页，每条信息都标来源",
   principle4: "不会替你发消息、下单或做决定；看不到你的邮件和日历",
   principle5: "只在你的电脑上运行",
+  principle5Hosted: "内容存在云端，别的访客看不到，开发者维护时可能看到；你可以随时全部删除",
   version: "版本 0.1",
   demoTitle: "演示工具",
   demoPlusDay: "快进 1 天",
@@ -268,6 +279,10 @@ export const COPY = {
   watchRemove: "移除",
   watchStopped: (query: string) => "已停止「" + query + "」",
   watchNoneYet: "还没查过",
+  watchChecking: "正在查…",
+  quotaTrial: "试用额度用完了，这条先停在这里。",
+  quotaToday: "今天的额度用完了，明天接着查。",
+  quotaAgain: "之前的额度用完了，今天接着查。",
   watchToday: "今天",
   watchYesterday: "昨天",
   watchActive: "正在追踪",

@@ -3,7 +3,9 @@ import { z } from "zod";
 import type { ModelClient } from "../agent/index.js";
 import type { EvidenceStore } from "../assistant/harness/evidence.js";
 import type { ResearchContextAggregate } from "../assistant/harness/pipeline.js";
+import type { ResearchLimits } from "../assistant/harness/researcher.js";
 import type { ToolContextCompactionPolicy } from "../assistant/harness/tool-context.js";
+import type { QuotaGate } from "../assistant/quota.js";
 import type { RecheckOptions } from "../assistant/recheck/index.js";
 import type { CliDeps } from "../cli/run.js";
 import type { ModelTask } from "../model/index.js";
@@ -28,7 +30,9 @@ const SAVE_RETRY_MS = 5_000;
 const NOT_SAVED = /^data\/traces\//;
 
 /** 真实模型比代码默认值慢，按本机实测放宽 */
-export const SESSION_RULES = JSON.stringify({ researcher: { maxTurns: 8, maxToolCalls: 16, maxDurationSec: 300 }, assistant: { timeoutSec: 90 } });
+export const SESSION_RULES = JSON.stringify({ researcher: { maxTurns: 6, maxToolCalls: 10, maxDurationSec: 300 }, assistant: { timeoutSec: 90 } });
+/** 一次研究最多搜几次、每个网页最多放多少字进上下文 */
+export const SESSION_RESEARCH_LIMITS: ResearchLimits = { maxSearches: 4, pageChars: 8_000 };
 
 /** 谁在替这位访客做今天的事。存在访客自己的数据里，靠版本号保证同一时间只有一个实例在做 */
 export const CLAIM_FILE = "data/round.json";
@@ -89,7 +93,11 @@ export interface SessionOptions {
   onResearchContextStats?: (stats: ResearchContextAggregate) => void;
   /** 传入才先比对再问模型 */
   recheck?: RecheckOptions;
+  /** 传入才先看额度再开始检查、备资料和目标研究 */
+  quota?: QuotaGate;
   reports: SharedReports;
+  /** 没配早报钟点 */
+  newsOff?: boolean;
   fetchImpl: typeof fetch;
   resolveHost: (host: string) => Promise<string[]>;
   readAsset: (name: string) => Uint8Array | null;
@@ -261,6 +269,7 @@ export async function openCloudSession(options: SessionOptions): Promise<CloudSe
     evidenceUserId: options.visitorId,
     researchContextCompaction: options.researchContextCompaction,
     onResearchContextStats: options.onResearchContextStats,
+    researchLimits: SESSION_RESEARCH_LIMITS,
     readFile: (path) => (normalize(path) === "data/rules.json" ? SESSION_RULES : (files.get(normalize(path)) ?? null)),
     writeFile: put,
     listFiles: () => [],
@@ -269,6 +278,7 @@ export async function openCloudSession(options: SessionOptions): Promise<CloudSe
     undo,
     hosted: {
       recheck: options.recheck,
+      quota: options.quota,
       onStart(run) {
         owe = run;
         markStarted();
@@ -284,6 +294,7 @@ export async function openCloudSession(options: SessionOptions): Promise<CloudSe
         void options.db.releaseMessage?.(options.visitorId, key).catch(() => {});
       },
       newsWriting: () => newsWriting,
+      newsOff: options.newsOff,
     },
     listen: async ({ handler }) => {
       resolveHandler(handler);

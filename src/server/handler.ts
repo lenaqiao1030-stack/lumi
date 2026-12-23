@@ -3,6 +3,7 @@ import { localDate } from "../pa/clock.js";
 import { EMPTY_MEMORY_MD } from "../pa/memory-md.js";
 import { readNewsCard } from "../pa/chat.js";
 import { enqueue, latestListMaterial, newId, type EnqueueInput } from "../pa/index.js";
+import type { LiveWork } from "../pa/watch-view.js";
 import { relateNews, type NewsRelation } from "../pa/news-related.js";
 import type { Rules } from "../pa/rules.js";
 import {
@@ -10,6 +11,8 @@ import {
   eventsFileSchema,
   goalsFileSchema,
   jobsFileSchema,
+  stopsFileSchema,
+  type Stop,
   materialsFileSchema,
   messagesFileSchema,
   noticesFileSchema,
@@ -82,14 +85,18 @@ export interface HandlerContext {
   userId: string;
   port: number;
   csrfToken: string;
+  /** 真实版传 true:内容存在云端;看板也说「正在查…」 */
+  hosted?: boolean;
   /** 真实版传 true:什么都还没有时,看板先说怎么开始 */
   guideStart?: boolean;
   /** 真实版传入:今天的早报是不是正在写 */
   newsWriting?: () => boolean;
+  /** 真实版没开早报时传 true:看板不放早报这张卡;有往期才留一个入口 */
+  newsOff?: boolean;
   /** 真实版传 true:早报里和你的目标、待办、追踪有关的排最前并标出来 */
   newsForYou?: boolean;
   rules: Rules;
-  worker: { kick(): void; waitFor(eventId: string, timeoutMs: number): Promise<void> };
+  worker: { kick(): void; waitFor(eventId: string, timeoutMs: number): Promise<void>; queued?(): string[] };
   readReport: (reportId: string) => Report | null;
   briefingJobState: () => { running: boolean; startedAt: string | null };
   undoState?: UndoState;
@@ -392,7 +399,10 @@ export function createHandler(ctx: HandlerContext): (req: AppRequest) => Promise
     return { body: newsParagraph(COPY.newsWriting), drawer: "", bubble: true };
   }
 
-  function boardNews(query: URLSearchParams): { body: string; drawer: string; bubble: true | { label: string; ctx: string } } {
+  function boardNews(query: URLSearchParams): { body: string | null; drawer: string; bubble: true | { label: string; ctx: string }; past?: boolean } {
+    if (ctx.newsOff === true) {
+      return { body: null, drawer: "", bubble: true, past: readBriefings().some((item) => loadReport(item.reportId) !== null) };
+    }
     if (ctx.newsWriting?.() === true) return writingNews(query);
     const latest = readBriefings()[0];
     if (latest === undefined) return { body: newsParagraph(COPY.newsEmpty), drawer: "", bubble: true };
@@ -478,6 +488,23 @@ export function createHandler(ctx: HandlerContext): (req: AppRequest) => Promise
     });
   }
 
+  /** 正在查的、排着队的、到点了还没轮到的，加上额度停下的 */
+  function liveWork(): LiveWork {
+    const checking = new Set(ctx.worker.queued?.() ?? []);
+    for (const job of ctx.store.read("jobs", jobsFileSchema, { version: 1, items: [] }).items) {
+      if (job.userId === ctx.userId && job.status === "running" && (job.kind === "check" || job.kind === "material") && job.targetId !== null) checking.add(job.targetId);
+    }
+    for (const event of ctx.store.read("events", eventsFileSchema, { version: 1, items: [] }).items) {
+      if (event.userId !== ctx.userId || event.status !== "pending" || event.type !== "timer_due" || event.payload.targetId === null) continue;
+      if (event.payload.kind === "watch" || event.payload.kind === "brief" || event.payload.kind === "list") checking.add(event.payload.targetId);
+    }
+    return { checking, stops: ownStops() };
+  }
+
+  function ownStops(): Stop[] {
+    return ctx.store.read("stops", stopsFileSchema, { version: 1, items: [] }).items.filter((item) => item.userId === ctx.userId);
+  }
+
   /** 一件事都还没交给 Lumi */
   function nothingYet(): boolean {
     const none = { version: 1 as const, items: [] };
@@ -486,13 +513,11 @@ export function createHandler(ctx: HandlerContext): (req: AppRequest) => Promise
       && ctx.store.read("watches", watchesFileSchema, none).items.length === 0;
   }
 
-  function boardGreeting(now: Date): { hour: number; ready: number; decide: number; watching: number } {
+  function boardGreeting(now: Date): { hour: number; ready: number; decide: number; watching: number; everReady: boolean } {
     const todos = ctx.store.read("todos", todosFileSchema, { version: 1, items: [] }).items;
     const goals = ctx.store.read("goals", goalsFileSchema, { version: 1, items: [] }).items;
-    const cards = visibleSuggestions(
-      ctx.store.read("suggestions", suggestionsFileSchema, { version: 1, items: [] }).items,
-      todos, ctx.userId, localDate(now), now, goals,
-    );
+    const suggestions = ctx.store.read("suggestions", suggestionsFileSchema, { version: 1, items: [] }).items;
+    const cards = visibleSuggestions(suggestions, todos, ctx.userId, localDate(now), now, goals);
     const watching = ctx.store.read("watches", watchesFileSchema, { version: 1, items: [] }).items
       .filter((item) => item.userId === ctx.userId && item.status === "active").length;
     return {
@@ -500,6 +525,7 @@ export function createHandler(ctx: HandlerContext): (req: AppRequest) => Promise
       ready: cards.filter((card) => card.kind === "ready").length,
       decide: cards.filter((card) => card.kind !== "ready" && card.kind !== "trim").length,
       watching,
+      everReady: suggestions.some((item) => item.userId === ctx.userId && item.kind === "ready"),
     };
   }
 
@@ -519,6 +545,7 @@ export function createHandler(ctx: HandlerContext): (req: AppRequest) => Promise
     const cards = renderAttachedCards(suggestions);
     return html(status, renderBoardPage({
       newsBody: news.body,
+      newsPast: news.past,
       drawer: news.drawer,
       bubble: news.bubble,
       todos: renderTodoBlock(data, ctx.csrfToken, now, cards),
@@ -526,6 +553,7 @@ export function createHandler(ctx: HandlerContext): (req: AppRequest) => Promise
       goals: renderGoalBlock(loadGoals(ctx.store, ctx.userId, now), cards),
       suggestions: renderSuggestionSection(suggestions, boardAsk(query)),
       greeting: boardGreeting(now),
+      checking: ctx.hosted === true && liveWork().checking.size > 0,
       start: ctx.guideStart === true && nothingYet(),
       dialog: todoDialog ?? goals ?? frame.dialog,
       toast: frame.toast,
@@ -561,6 +589,7 @@ export function createHandler(ctx: HandlerContext): (req: AppRequest) => Promise
       todoHtml: renderGoalTodoSection(data, id, ctx.csrfToken, path, now),
       csrf: ctx.csrfToken,
       listMaterial: listMaterial ?? null,
+      live: liveWork(),
       now,
       dialog: picked,
       toast: frame.toast,
@@ -587,6 +616,7 @@ export function createHandler(ctx: HandlerContext): (req: AppRequest) => Promise
       watches,
       runs,
       materials,
+      live: liveWork(),
       dialog: custom ?? frame.dialog,
       toast: frame.toast,
       top: frame.top,
@@ -730,6 +760,7 @@ export function createHandler(ctx: HandlerContext): (req: AppRequest) => Promise
       watches,
       jobs,
       runs,
+      stops: ownStops(),
       context: resolved === null ? null : { title: resolved.title, value: `${resolved.kind}:${resolved.id}` },
       newsTitle: (newsId) => readNewsCard(newsId, (reportId) => loadReport(reportId))?.card.title ?? null,
       defaultDays: ctx.rules.watch.defaultDays,
@@ -946,6 +977,7 @@ export function createHandler(ctx: HandlerContext): (req: AppRequest) => Promise
         todos: ctx.store.read("todos", todosFileSchema, { version: 1, items: [] }).items,
         goals: ctx.store.read("goals", goalsFileSchema, { version: 1, items: [] }).items,
         runs: ctx.store.read("runs", runsFileSchema, { version: 1, items: [] }).items,
+        live: liveWork(),
         userId: ctx.userId,
         now: ctx.clock.now(),
         csrf: ctx.csrfToken,
@@ -964,6 +996,7 @@ export function createHandler(ctx: HandlerContext): (req: AppRequest) => Promise
           loadLines: ctx.rules.memory.loadLines,
           dailyMax: ctx.rules.decide.dailyMax,
           csrf: ctx.csrfToken,
+          hosted: ctx.hosted,
         }),
       );
     }

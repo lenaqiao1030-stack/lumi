@@ -1,0 +1,90 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>%TITLE%</title>
+%META%
+%ICON%
+<style>
+html{background:%BG%}
+body{margin:0;min-height:100vh;display:grid;place-content:center;justify-items:center;font:16px/1.7 system-ui,-apple-system,"PingFang SC",sans-serif;color:%TEXT%;text-align:center}
+#lumi-wait{margin:0;padding:0 24px}
+button{font:inherit;margin-top:16px;min-height:44px;padding:0 24px;border:0;border-radius:99px;background:%TEXT%;color:#fff}
+</style>
+%PRELOAD%
+<script>
+(function () {
+  "use strict";
+  var host = null;
+  try {
+    host = window.parent !== window && window.parent.lumiStatic;
+  } catch (error) { /* 被别的网站嵌进去:当成单独打开 */ }
+  // 要在这一页自己的定时器里打开文档:由外层页面直接打开,小窗的网址会变成外层的
+  window.lumiWrite = function (html, install) {
+    setTimeout(function () {
+      document.open();
+      install();
+      document.write(html);
+      document.close();
+    }, 0);
+  };
+  window.lumiFail = function (text) {
+    var box = document.getElementById("lumi-wait");
+    if (!box) {
+      if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", function () { window.lumiFail(text); });
+      return;
+    }
+    box.hidden = false;
+    box.textContent = text;
+    if (document.querySelector("button")) return;
+    var again = document.createElement("button");
+    again.type = "button";
+    again.textContent = "重新打开";
+    again.onclick = function () { location.reload(); };
+    document.body.appendChild(again);
+  };
+  if (host) {
+    host.open(window);
+    return;
+  }
+  // 上一页已经算好了这一页:直接写出来
+  var next = null;
+  try {
+    next = JSON.parse(sessionStorage.getItem("lumi-demo-next"));
+    sessionStorage.removeItem("lumi-demo-next");
+  } catch (error) { /* 没有就现算 */ }
+  if (next && next.search === location.search && Date.now() - next.at < 10000) {
+    window.lumiReady = true;
+    // 接管之前点了不算,不然会跳到不存在的地址
+    ["click", "auxclick", "submit"].forEach(function (name) {
+      addEventListener(name, function (event) {
+        if (!window.lumiStatic) { event.preventDefault(); event.stopImmediatePropagation(); }
+      }, true);
+    });
+    addEventListener("error", function (event) { if (event.target.src && !window.lumiStatic) location.reload(); }, true);
+    while (document.head.firstChild) document.head.removeChild(document.head.firstChild);
+    // 最后开一个注释,把这个文件剩下的部分盖住
+    document.write(next.html.replace("<head>", '<head><script src="%APP%" defer><\/script>') + "<!--");
+    return;
+  }
+  var slow = "网络不太稳，演示没加载出来。";
+  var app = document.createElement("script");
+  app.src = "%APP%";
+  app.onerror = function () { window.lumiFail(slow); };
+  app.onload = function () { if (!window.lumiStatic) window.lumiFail("这个浏览器版本太旧，打不开演示。换一个浏览器试试。"); };
+  document.head.appendChild(app);
+  // 平时换页很快:这一页什么都不画,浏览器就会留着上一页,中间不闪
+  setTimeout(function () {
+    var box = document.getElementById("lumi-wait");
+    if (box && !window.lumiReady) box.hidden = false;
+  }, 1200);
+  setTimeout(function () { if (!window.lumiReady) window.lumiFail(slow); }, 20000);
+})();
+</script>
+</head>
+<body>
+<p id="lumi-wait" role="status" hidden>正在打开 Lumi…</p>
+<noscript><p>这个演示要用 JavaScript 才能运行。请在浏览器设置里打开它，再刷新一次。</p></noscript>
+</body>
+</html>

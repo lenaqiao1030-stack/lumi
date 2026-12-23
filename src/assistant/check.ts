@@ -3,6 +3,7 @@ import { buildContext } from "./harness/context.js";
 import type { EvidenceReusePolicy } from "./harness/evidence.js";
 import { runResearchPipeline, type PipelineDeps } from "./harness/pipeline.js";
 import { dateSchema } from "../schemas/report.js";
+import type { QuotaStop } from "./quota.js";
 
 const clockTimeSchema = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, "必须是 HH:MM");
 
@@ -40,7 +41,7 @@ export interface CheckJobInput {
 
 export type CheckRun =
   | { ok: true; output: CheckOutput; sources: { id: string; title: string; url: string }[]; tokens: number }
-  | { ok: false; error: string; tokens: number };
+  | { ok: false; error: string; tokens: number; blocked?: QuotaStop };
 
 export const CHECK_ROLE = [
   "判断查到的内容和这件事有没有关系。",

@@ -9,6 +9,8 @@ export function renderAboutPage(
     loadLines: number;
     dailyMax: number;
     csrf: string;
+    /** 真实版：内容存在云端，不在你的电脑上 */
+    hosted?: boolean;
   },
 ): string {
   const principles = [
@@ -16,7 +18,7 @@ export function renderAboutPage(
     COPY.principle2(input.dailyMax),
     COPY.principle3,
     COPY.principle4,
-    COPY.principle5,
+    input.hosted === true ? COPY.principle5Hosted : COPY.principle5,
   ]
     .map((line) => `<li>${escapeHtml(line)}</li>`)
     .join("");
@@ -29,8 +31,7 @@ export function renderAboutPage(
   });
   const body = [
     `<h1>${escapeHtml(COPY.aboutTitle)}</h1>`,
-    `<h2>${escapeHtml(COPY.memoryTitle)}</h2>`,
-    hint(COPY.memoryFileHint(input.loadLines)),
+    `<h2>${escapeHtml(COPY.memoryTitle)}${hint(COPY.memoryFileHint(input.loadLines))}</h2>`,
     form,
     `<h2>${escapeHtml(COPY.principlesTitle)}</h2>`,
     `<ol>${principles}</ol>`,

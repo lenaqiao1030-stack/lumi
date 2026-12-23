@@ -26,7 +26,7 @@ export function invitePage(): string {
   return page("Lumi 邀请", [
     "<h1>你收到了 Lumi 的邀请</h1>",
     "<p>说出你想做成的事。Lumi 替你查资料、盯变化，要你决定时才来找你。</p>",
-    "<p>它会真的去查网页：答一句话大约半分钟，第一次查资料要一两分钟。</p>",
+    "<p>它会真的去查网页：答一句话大约十秒，第一次查资料不到一分钟。</p>",
     '<form method="post"><button class="btn-primary" type="submit">开始使用</button></form>',
     '<p><a href="/">先看演示</a>（约 95 秒）</p>',
     "<h2>会存下什么</h2>",
@@ -93,8 +93,8 @@ const BAR_STYLE = [
   "html.embed .lumi-cloud-bar{display:none}",
   "body{padding-bottom:64px}",
   ".news-list li>p.news-for{width:fit-content;max-width:100%;margin:0 0 .3rem;padding:.05rem .55rem;border-radius:999px;background:#eeebff;color:#4a37c0}",
-  // 窄屏不浮着：跟在正文最后，不挡看板；宽度和主题里的手机样式一致
-  "@media (max-width:54rem){body{padding-bottom:0}.lumi-cloud-bar{position:static;max-width:none;margin:0 1rem 1.5rem;justify-content:center;background:none;box-shadow:none}}",
+  // 窄屏不浮着：跟在正文最后，不挡看板；宽度和主题里的手机样式一致。右边留给光泡，不然最后一行点不到
+  "@media (max-width:54rem){body{padding-bottom:0}.lumi-cloud-bar{position:static;max-width:none;margin:0 8.5rem 1.5rem 1rem;background:none;box-shadow:none}}",
 ].join("");
 
 export function cloudBar(left: number, status: Availability, storage: "saved" | "saving" | "conflict"): string {

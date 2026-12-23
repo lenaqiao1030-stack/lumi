@@ -14,7 +14,6 @@ const KEEP_MS = 30 * 60 * 1000;
 const namedSchema = z.record(z.string(), z.string());
 const lastSchema = z.object({ at: z.number(), text: z.string() });
 const postedSchema = z.object({ path: z.string(), body: z.string() });
-const nextSchema = z.object({ search: z.string(), html: z.string(), at: z.number() });
 
 export interface TabStore extends SiteStore {
   /** 提交后直接返回的页面(比如填错了):跳到新的一页再显示,刷新还在 */
@@ -22,7 +21,6 @@ export interface TabStore extends SiteStore {
   posted(path: string): string | null;
   /** search: 下一页真实地址里问号开始的那段 */
   keepNext(search: string, html: string): void;
-  takeNext(search: string): string | null;
   clear(): void;
 }
 
@@ -103,16 +101,6 @@ export function createTabStore(win: Tab, resume: boolean, now: () => number = Da
         win.sessionStorage.setItem(NEXT, JSON.stringify({ search, html, at: now() }));
       } catch {
         // 存不了就等打开后再算
-      }
-    },
-    takeNext(search) {
-      try {
-        const raw = win.sessionStorage.getItem(NEXT);
-        win.sessionStorage.removeItem(NEXT);
-        const next = readJson(nextSchema, raw);
-        return next !== null && next.search === search && now() - next.at < 60_000 ? next.html : null;
-      } catch {
-        return null;
       }
     },
     clear() {

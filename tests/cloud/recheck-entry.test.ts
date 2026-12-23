@@ -88,7 +88,7 @@ describe("P-52 真实入口", () => {
     await model.complete({ ...request, maxOutputTokens: 99_999 });
     await model.complete(request);
     expect(caps).toEqual([2_000, 8_192, 8_192]);
-    expect(held.map((item) => item.reservedTokens)).toEqual([9_000, 24_577, 24_577]);
-    expect(held.map((item) => item.reservedCostMicros)).toEqual([227_000, 648_056, 648_056]);
+    expect(held.map((item) => item.reservedTokens)).toEqual([5_500, 24_577, 24_577]);
+    expect(held.map((item) => item.reservedCostMicros)).toEqual([181_500, 602_556, 602_556]);
   });
 });

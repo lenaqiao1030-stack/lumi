@@ -1,3 +1,4 @@
+import type { QuotaGate } from "../assistant/quota.js";
 import type { RecheckOptions } from "../assistant/recheck/index.js";
 import {
   createJsonlSink,
@@ -28,6 +29,7 @@ import type { UndoRegistry } from "../pa/undo.js";
 import type { Store } from "../store/index.js";
 import type { EvidenceStore } from "../assistant/harness/evidence.js";
 import type { ResearchContextAggregate } from "../assistant/harness/pipeline.js";
+import type { ResearchLimits } from "../assistant/harness/researcher.js";
 import type { ToolContextCompactionPolicy } from "../assistant/harness/tool-context.js";
 import type { ModelTask } from "../model/index.js";
 import { runDaily } from "./daily.js";
@@ -219,6 +221,8 @@ export interface CliDeps {
   evidenceUserId?: string;
   /** 真实研究入口的显式 opt-in 工具历史裁剪；未传即保持原路径。 */
   researchContextCompaction?: ToolContextCompactionPolicy;
+  /** 一次研究的搜索次数和网页字数上限；未传就不另外限制。只有真实版传 */
+  researchLimits?: ResearchLimits;
   /** 仅接收数字聚合，不含 query、网页正文、用户或来源标识。 */
   onResearchContextStats?: (stats: ResearchContextAggregate) => void;
   // 已有测试直接构造 CliDeps。这三项在日报模式使用,提问模式不读取。
@@ -237,10 +241,14 @@ export interface CliDeps {
     onChat: (auditTaskId: string, stage: "started" | "finished") => void;
     /** 今天的早报正在写 */
     newsWriting?: () => boolean;
+    /** 没配早报钟点：看板不放早报这张卡，只留往期入口 */
+    newsOff?: boolean;
     /** 每天 09:00 的追踪和事前备资料由真实版自己安排：交给它一个「把今天欠的补上」，返回补了几件 */
     onStart?: (catchUp: () => number) => void;
     /** 复查时先比对上次的网页，变了才问模型 */
     recheck?: RecheckOptions;
+    /** 检查、备资料、目标研究开始前先看额度；不够就不开始 */
+    quota?: QuotaGate;
   };
   /** 真实版传入全站共用的早报;不传时自己检索和写作 */
   runBriefing?: () => Promise<{ reportId: string | null; error?: string }>;

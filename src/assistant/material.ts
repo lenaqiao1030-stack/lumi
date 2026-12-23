@@ -2,6 +2,7 @@ import { z } from "zod";
 import { buildContext } from "./harness/context.js";
 import type { EvidenceReusePolicy } from "./harness/evidence.js";
 import { runResearchPipeline, type PipelineDeps } from "./harness/pipeline.js";
+import type { QuotaStop } from "./quota.js";
 
 export const briefOutputSchema = z.strictObject({
   recent: z
@@ -45,7 +46,7 @@ export interface BriefJobInput {
 
 export type BriefRun =
   | { ok: true; output: BriefOutput; sources: { id: string; title: string; url: string }[]; tokens: number }
-  | { ok: false; error: string; tokens: number };
+  | { ok: false; error: string; tokens: number; blocked?: QuotaStop };
 
 export interface ListJobInput {
   jobId: string;
@@ -58,7 +59,7 @@ export interface ListJobInput {
 
 export type ListRun =
   | { ok: true; output: ListOutput; sources: { id: string; title: string; url: string }[]; tokens: number }
-  | { ok: false; error: string; tokens: number };
+  | { ok: false; error: string; tokens: number; blocked?: QuotaStop };
 
 const LIST_ROLE_PROMPT = [
   "这是替用户整理的清单，只列和目标情况(方向、城市等)匹配的条目。",

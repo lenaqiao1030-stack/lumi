@@ -37,8 +37,8 @@ const CSP =
 const SKY = '<div class="sky" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></div>';
 
 const ASSET_HASHES: Record<string, string> = {
-  "src/server/theme.ts": "ad461c5158df02849c0d48fc8a1ec58b29c4859c4ccb747fd2a07da9b12e3228",
-  "public/lumi.js": "a6aa92b7553c831aba1c159bf6f02600979e63c522ea622e27598f107da46d26",
+  "src/server/theme.ts": "623d70786ac4b7b1710f7d0c8af8bfcfe86f1a751127b39d6476cc02d1fc3921",
+  "public/lumi.js": "8735bc7877d82f0df974c3cbbb47b11e88b731406081a5d95a5c804560580372",
   "tests/helpers/page-script.ts": "9c23dca618506be7c405cb7e967af5065ba2fb535a4cec0003ad04effc081b5f",
   "public/sfx/add.mp3": "9d696e6f4d7e3418fe804e70a68e70f59f8ff6e4a56d384a34b3b6cb22d5deb7",
   "public/sfx/ask.mp3": "b4ce4a95af861bac19c4ff3f5f4b67aa987f35ddecb7c822dfc8656dafd1b91b",
@@ -431,7 +431,7 @@ describe("P-30 v6 视觉", () => {
 
   it("AC-8: boardStatus 固定文案", () => {
     expect(COPY.boardStatus(0, 0, 2)).toBe("做好的你都看过了。没有要你定的事。我在盯 2 件。");
-    expect(COPY.boardStatus(1, 3, 0)).toBe("我做好了 1 件，放在看板上。有 3 件要你定。我在盯 0 件。");
+    expect(COPY.boardStatus(1, 3, 0)).toBe("我做好了 1 件，放在看板上。有 3 件要你定。");
   });
 
   it("AC-9: 静态资源文件哈希与表一致", () => {
@@ -448,5 +448,16 @@ describe("P-30 v6 视觉", () => {
     expect(css).not.toContain("url(");
     expect(css).not.toContain("@import");
     expect(css).not.toContain("@font-face");
+  });
+});
+
+describe("P-56 看板那句状态", () => {
+  it("AC-3: 从来没做好过不说「都看过了」，盯 0 件不说「在盯」，都没得说时换一句；其余和原来一样", () => {
+    expect(COPY.boardStatus(0, 0, 0, false)).toBe("都记下了，有变化我来找你。");
+    expect(COPY.boardStatus(0, 0, 2, false)).toBe("没有要你定的事。我在盯 2 件。");
+    expect(COPY.boardStatus(0, 1, 0, false)).toBe("有 1 件要你定。");
+    expect(COPY.boardStatus(0, 0, 0, true)).toBe("做好的你都看过了。没有要你定的事。");
+    expect(COPY.boardStatus(0, 0, 2, true)).toBe("做好的你都看过了。没有要你定的事。我在盯 2 件。");
+    expect(COPY.boardStatus(1, 0, 2, true)).toBe("我做好了 1 件，放在看板上。没有要你定的事。我在盯 2 件。");
   });
 });

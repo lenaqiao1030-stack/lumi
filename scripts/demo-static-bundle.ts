@@ -39,7 +39,7 @@ export function appConfig(entry: string, format: "iife" | "es", define: Record<s
         if (!id.endsWith("/src/demo/session.ts")) return null;
         // 服务器版从磁盘读脚本和声音;浏览器版的脚本和声音是单独的文件,这里只要一个合法的地址
         if (!code.includes("import.meta.url")) throw new Error("session.ts 读静态文件的写法变了");
-        return { code: code.replaceAll("import.meta.url", '"http://local.invalid/src/demo/session.js"'), map: null };
+        return { code: code.replaceAll("import.meta.url", '"file:///src/demo/session.js"'), map: null };
       },
     }],
     build: {

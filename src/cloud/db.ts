@@ -87,12 +87,15 @@ export interface UsageAudit {
   actualCostMicros?: number | null;
   providerModel?: string | null;
   pricingPolicy?: string | null;
+  /** 实际超过预留、没超过天花板：按实记账，不停用。不传时预留就是天花板 */
+  ceilingTokens?: number;
+  ceilingCostMicros?: number | null;
   costBasis?: "provider_usage_categories" | "provider_usage_worst_input" | "reserved_upper_bound" | "configured_search_max" | null;
 }
 
 export interface UsageFailureAudit {
   requestBytes: number;
-  billing: "unknown_on_failure" | "not_sent";
+  billing: "unknown_on_failure" | "not_sent" | "rejected";
   provider?: string;
   failureCode?: string;
   searchRequests?: number;
@@ -704,10 +707,11 @@ export function createMemoryDb(invites: readonly MemoryInvite[], now: () => Date
       if (item === undefined || item.state !== "reserved") return;
       item.state = "settled";
       item.audit = { ...audit, actualTokens: Math.max(0, audit.actualTokens) };
-      if (item.audit.actualTokens > item.input.reservedTokens) {
-        item.errorCode = "usage_overrun";
-        usageGuarded = true;
-      }
+      const { reservedTokens, reservedCostMicros } = item.input;
+      const costCeiling = Math.max(reservedCostMicros ?? 0, audit.ceilingCostMicros ?? 0);
+      if (reservedCostMicros !== null && reservedCostMicros !== undefined && (audit.actualCostMicros ?? 0) > costCeiling) item.errorCode = "cost_overrun";
+      else if (item.audit.actualTokens > Math.max(reservedTokens, audit.ceilingTokens ?? 0)) item.errorCode = "usage_overrun";
+      if (item.errorCode !== null) usageGuarded = true;
     },
     async releaseUsage(reservationId, errorCode) {
       const item = reservations.get(reservationId);

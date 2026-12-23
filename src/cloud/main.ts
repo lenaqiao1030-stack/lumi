@@ -4,7 +4,7 @@ import { createServer } from "node:http";
 import { z } from "zod";
 import { InMemoryEvidenceStore } from "../assistant/harness/evidence.js";
 import type { RecheckOptions } from "../assistant/recheck/index.js";
-import { actualModelMicros, reserveModelMicros, validateMoneyCostPolicy, type ModelMoneyRate, type MoneyCostPolicy } from "../billing/cost.js";
+import { actualModelMicros, ceilingModelMicros, validateMoneyCostPolicy, type ModelMoneyRate, type MoneyCostPolicy } from "../billing/cost.js";
 import { createDemoHttpHandler } from "../demo/http.js";
 import { readDemoAsset } from "../demo/session.js";
 import {
@@ -19,8 +19,10 @@ import { createBriefingSchedule } from "./briefing-schedule.js";
 import { DEFAULT_OUTPUT_TOKENS } from "./briefing.js";
 import { BudgetError, createBudget } from "./budget.js";
 import { parseCloudContextCompaction } from "./context-compaction.js";
+import { createPatientFetch } from "./patient-fetch.js";
 import { createSupabaseDb } from "./db.js";
 import { createCloudHandler, type CloudHandler } from "./http.js";
+import { CHECK_MIN_COST_MICROS, createQuotaGate } from "./quota.js";
 import { createSharedReports } from "./reports.js";
 import { createDailyRound, type DailyRound } from "./round.js";
 import { openCloudSession } from "./session.js";
@@ -80,6 +82,8 @@ const envSchema = z.object({
   LUMI_RECHECK_MAX_OUTPUT_TOKENS: z.coerce.number().int().min(200).max(8_192).default(2_000),
   /** 每天 09:00 后替没打开页面的访客看一遍；出问题时填 false，只在打开页面时补 */
   LUMI_DAILY_ROUND_ENABLED: z.enum(["true", "false"]).default("true"),
+  /** 剩下的钱少于这么多，就不开始检查、备资料和目标研究 */
+  LUMI_CHECK_MIN_COST_MICROS: z.coerce.number().int().nonnegative().default(CHECK_MIN_COST_MICROS),
   LUMI_SEARCH_MAX_COST_MICROS: z.coerce.number().int().positive().optional(),
 }).superRefine((value, ctx) => {
   if (value.LUMI_SIMPLE_TASK_ROUTING_ENABLED === "true" && value.LUMI_CANDIDATE_ENABLED !== "true") {
@@ -112,6 +116,8 @@ function buildCloud(): CloudHandler | null {
     return null;
   }
   const env = parsed.data;
+  // Kimi 不说档位就按最高档想，又慢又贵；别家没填就不传
+  const reasoning = env.LUMI_LLM_REASONING_EFFORT ?? (env.LUMI_LLM_PROVIDER === "kimi" ? "low" : undefined);
   const contextCompaction = parseCloudContextCompaction(process.env);
   if (!contextCompaction.ok) {
     log(`真实版没有开启，研究上下文配置不合法：${contextCompaction.invalidKeys.join("、")}`);
@@ -169,7 +175,7 @@ function buildCloud(): CloudHandler | null {
       visitorTrialTokens: env.LUMI_VISITOR_TRIAL_TOKENS ?? Math.min(144_508, interactiveTrial),
       backgroundTrialTokens: backgroundTrial,
       trialUserCapacity: env.LUMI_TRIAL_USER_CAPACITY ?? 1,
-      modelMaxOutputTokens: env.LUMI_MODEL_MAX_OUTPUT_TOKENS ?? 8_192,
+      modelMaxOutputTokens: env.LUMI_MODEL_MAX_OUTPUT_TOKENS ?? 4_096,
       searchTokens: env.LUMI_SEARCH_TOKENS,
       ...(moneyCostPolicy === undefined ? {} : { moneyCostPolicy }),
       onSpend: (spend) => round?.spent(spend),
@@ -179,13 +185,15 @@ function buildCloud(): CloudHandler | null {
     log("真实版没有开启：试用全周期预算配置不能保证声明的用户数");
     return null;
   }
+  // 对方忙的时候等一下再试；只有真实版的模型和搜索走它
+  const patientFetch = createPatientFetch({ fetchImpl: fetch, log });
   const rawOriginal = createProviderClient({
     provider: env.LUMI_LLM_PROVIDER,
     baseUrl: env.LUMI_LLM_BASE_URL,
     apiKey: env.LUMI_LLM_API_KEY,
     model: env.LUMI_LLM_MODEL,
-    fetchImpl: fetch,
-    ...(env.LUMI_LLM_REASONING_EFFORT === undefined ? {} : { reasoning: env.LUMI_LLM_REASONING_EFFORT }),
+    fetchImpl: patientFetch,
+    ...(reasoning === undefined ? {} : { reasoning }),
     ...(env.LUMI_LLM_PROVIDER === "kimi" ? { cache: { ttl: "5m" as const } } : {}),
   });
   const rawCandidate = env.LUMI_CANDIDATE_ENABLED !== "true"
@@ -195,11 +203,11 @@ function buildCloud(): CloudHandler | null {
         baseUrl: env.LUMI_CANDIDATE_BASE_URL ?? env.LUMI_LLM_BASE_URL,
         apiKey: env.LUMI_CANDIDATE_API_KEY ?? "",
         model: env.LUMI_CANDIDATE_MODEL ?? "",
-        fetchImpl: fetch,
+        fetchImpl: patientFetch,
         ...(env.LUMI_CANDIDATE_REASONING === undefined ? {} : { reasoning: env.LUMI_CANDIDATE_REASONING }),
         ...(env.LUMI_CANDIDATE_PROVIDER === "kimi" ? { cache: { ttl: "5m" as const } } : {}),
       });
-  const rawSearch = createKimiSearchProvider({ baseUrl: env.LUMI_SEARCH_BASE_URL, apiKey: env.LUMI_SEARCH_API_KEY, fetchImpl: fetch });
+  const rawSearch = createKimiSearchProvider({ baseUrl: env.LUMI_SEARCH_BASE_URL, apiKey: env.LUMI_SEARCH_API_KEY, fetchImpl: patientFetch });
   const evidenceStore = new InMemoryEvidenceStore(env.LUMI_EVIDENCE_CACHE_ENTRIES ?? 1_000);
   const attemptAudit = (attempt: ModelAttemptAudit): void => {
     const candidate = attempt.provider === "candidate";
@@ -278,13 +286,13 @@ function buildCloud(): CloudHandler | null {
     baseUrl: env.LUMI_LLM_BASE_URL,
     apiKey: env.LUMI_LLM_API_KEY,
     model: env.LUMI_LLM_MODEL,
-    fetchImpl: fetch,
+    fetchImpl: patientFetch,
     reasoning: env.LUMI_BRIEFING_REASONING_EFFORT,
     ...(briefingCacheTtl === undefined ? {} : { cache: { ttl: briefingCacheTtl } }),
   });
   const briefingModels = createTaskModelRouter({
     defaultProvider: "original",
-    providers: [{ id: "original", role: "original", client: budget.wrapModelAttempt(null, "background", "original", rawBriefing, briefingMetadata) }],
+    providers: [{ id: "original", role: "original", client: budget.wrapModelAttempt(null, "background", "original", rawBriefing, { ...briefingMetadata, maxOutputTokens: env.LUMI_BRIEFING_MAX_OUTPUT_TOKENS }) }],
     onAttempt: attemptAudit,
   });
   const briefingPolicy = moneyCostPolicy;
@@ -298,7 +306,7 @@ function buildCloud(): CloudHandler | null {
     ...(briefingPolicy === undefined ? {} : {
       price: {
         actual: (response) => actualModelMicros(briefingPolicy, "original", briefingMetadata.modelId, briefingCacheTtl, response),
-        upperBound: (requestBytes, maxOutputTokens) => reserveModelMicros(briefingPolicy, "original", briefingMetadata.modelId, briefingCacheTtl, requestBytes, maxOutputTokens),
+        upperBound: (requestBytes, maxOutputTokens) => ceilingModelMicros(briefingPolicy, "original", briefingMetadata.modelId, briefingCacheTtl, requestBytes, maxOutputTokens),
         searchMicros: briefingPolicy.searchMaxMicros,
       },
     }),
@@ -341,7 +349,9 @@ function buildCloud(): CloudHandler | null {
         researchContextCompaction: contextCompaction.policy,
         onResearchContextStats: contextAudit,
         ...(env.LUMI_RECHECK_ENABLED === "false" ? {} : { recheck }),
+        quota: createQuotaGate({ status: () => budget.status(visitorId, "interactive"), minCostMicros: env.LUMI_CHECK_MIN_COST_MICROS }),
         reports,
+        newsOff: env.LUMI_BRIEFING_UTC_HOUR === undefined,
         fetchImpl: fetch,
         resolveHost,
         readAsset: readDemoAsset,
@@ -374,7 +384,7 @@ function buildCloud(): CloudHandler | null {
       provider: env.LUMI_LLM_PROVIDER,
       model_id: env.LUMI_LLM_MODEL,
       host: new URL(env.LUMI_LLM_BASE_URL).host,
-      reasoning: env.LUMI_LLM_REASONING_EFFORT ?? null,
+      reasoning: reasoning ?? null,
     },
     candidate: rawCandidate === null ? null : {
       provider: env.LUMI_CANDIDATE_PROVIDER ?? "kimi",

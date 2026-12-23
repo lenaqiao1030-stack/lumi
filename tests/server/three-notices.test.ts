@@ -150,7 +150,6 @@ describe("P-34 三种通知方式", () => {
   it("AC-6: 文案不再说做好的东西放在泡泡里", () => {
     expect(COPY.boardStatus(1, 0, 2)).toBe("我做好了 1 件，放在看板上。没有要你定的事。我在盯 2 件。");
     const js = script();
-    expect(js).toContain("做好了就放在看板上；只有需要你拍板的事，我才会冒泡泡来问你。");
     expect(js).toContain("做好了会放在看板上。");
     expect(js).not.toMatch(/放进泡泡|浮上来/);
     expect(demoSteps("2026-12-21")[5]).toContain("挂在面试待办下面");

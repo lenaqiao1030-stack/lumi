@@ -38,7 +38,7 @@ const SKY = '<div class="sky" aria-hidden="true"><i></i><i></i><i></i><i></i><i>
 
 const ASSET_HASHES: Record<string, string> = {
   "src/server/theme.ts": "03364b3c00430e635c483d13a2b96fe5df31e9edbd1f22b85c5e08898a7bc4f7",
-  "public/lumi.js": "7c4a10b6c8a3152a454eb63d629518087f366cd154a8d256a00e2dda5d18024e",
+  "public/lumi.js": "1e163e16ccad210f7d29ad9a1dda3cf47ea53a40189a357575da8d126e168de2",
   "tests/helpers/page-script.ts": "9c23dca618506be7c405cb7e967af5065ba2fb535a4cec0003ad04effc081b5f",
   "public/sfx/add.mp3": "9d696e6f4d7e3418fe804e70a68e70f59f8ff6e4a56d384a34b3b6cb22d5deb7",
   "public/sfx/ask.mp3": "b4ce4a95af861bac19c4ff3f5f4b67aa987f35ddecb7c822dfc8656dafd1b91b",
@@ -48,6 +48,7 @@ const ASSET_HASHES: Record<string, string> = {
   "public/sfx/decide.mp3": "34490e352184b3f0b3b336d35fd1442de03461187c9085b1d658217f3346e5a2",
   "public/sfx/deliver.mp3": "dae4e0cee963ac5e0f05cfcbf1ab1ce32deae1dbf521119f00fcaa70d3d205a5",
   "public/sfx/drawer.mp3": "9a9fd7f7335555a1e662625a39b68beb991a44a0fcb4d6424e1fdea9858a4aa5",
+  "public/sfx/hello.mp3": "073d4852f088217b2d157e8cf3a3ea034d2e34051e26b495cd92324c6e888584",
   "public/sfx/hover.mp3": "d81f336c6b08e18760ccec4442ef7a05083ed902961423525cf10d92f0534571",
   "public/sfx/nav.mp3": "1bef337a13fbda1c14b2cfbfd1cbb08f80dbe3e14012eff879559e178e3f318b",
   "public/sfx/open.mp3": "c5c789cf406c46dde0db6d42ad40ec2b5a5806f954a8fe7500dda302de1bb172",
@@ -217,6 +218,49 @@ describe("P-30 v6 视觉", () => {
     expect(res.headers["cache-control"]).toBe("no-cache");
     expect(readAsset).toHaveBeenCalledWith("lumi.js");
     expect(res.bytes).toEqual(bytes);
+  });
+
+  it("P-41: 只留六种声音，开场是录好的一句人声，不用系统朗读", () => {
+    const script = readFileSync(join(process.cwd(), "public/lumi.js"), "utf8");
+    const played = [...script.matchAll(/play\("([a-z]+)"/g)].map((match) => match[1]);
+    expect(new Set(played)).toEqual(new Set(["beat", "wake", "ask", "reply", "check", "hello"]));
+    expect(script).not.toMatch(/speechSynthesis|SpeechSynthesis/);
+  });
+
+  it("AC-1: public/lumi.js 只播放六种声音，不再使用浏览器朗读", () => {
+    const script = readFileSync(join(process.cwd(), "public/lumi.js"), "utf8");
+    const played = [...script.matchAll(/play\("([a-z]+)"/g)].map((match) => match[1]);
+    expect(new Set(played)).toEqual(new Set(["beat", "wake", "ask", "reply", "check", "hello"]));
+    expect(script).toContain("const GAIN = { beat: 0.95, wake: 0.8, ask: 0.45, reply: 0.3, check: 0.35, hello: 0.9 };");
+    expect(script).toContain('play("hello")');
+    expect(script).not.toMatch(/speechSynthesis|SpeechSynthesis/);
+    expect(script).not.toMatch(/play\("(hover|open|close|send|work|step|deliver|pop|decide|add|remove|undo|watchon|watchoff|select|nav|drawer|remind|save|quiet)"\)/);
+  });
+
+  it("AC-2: 点「带声音进入」后先等声音到位再开始心跳，最多等 1.5 秒", () => {
+    const script = readFileSync(join(process.cwd(), "public/lumi.js"), "utf8");
+    expect(script).toContain("function startIntro() {\n    fetchSounds();");
+    expect(script).toContain(
+      "if (withSound) Promise.race([loadSounds(), new Promise((done) => setTimeout(done, 1500))]).then(startBeats);",
+    );
+    expect(script).toContain('function startBeats() {\n    if (phase !== "beat") return;');
+    expect(script).toContain('play("beat"');
+  });
+
+  it("AC-3: 开场人声每天只在第一次打开对话面板时放一次，关掉面板立刻停", () => {
+    const script = readFileSync(join(process.cwd(), "public/lumi.js"), "utf8");
+    expect(script).toContain('if (store.get("greeted", "") !== today())');
+    expect(script).toContain("store.set(\"greeted\", today());\n      sayHello();");
+    expect(script).toContain('if (chatOpen) S.voice = play("hello");');
+    expect(script).toMatch(/function closeChat\(\) \{[\s\S]*?hush\(\);/);
+    expect(script).toContain("if (S.voice) S.voice.stop();");
+  });
+
+  it("AC-4: 声音关着时不出声", () => {
+    const script = readFileSync(join(process.cwd(), "public/lumi.js"), "utf8");
+    expect(script).toContain("if (!S.on || S.ctx === null || !S.buf[name]) return null;");
+    expect(script).toContain("function sayHello() {\n    if (!S.on) return;");
+    expect(script).toContain("} else {\n      hush();\n    }");
   });
 
   it("AC-2: GET /assets/sfx/pop.mp3 返回音频类型", async () => {

@@ -122,13 +122,13 @@ describe("P-34 三种通知方式", () => {
     const html = await board([CHANGE, BRIEF]);
     const part = section(html);
     expect(part).toContain('data-title="Northwind 面试"');
-    expect(part).toContain('data-moved="改到 12月23日 14:00"');
+    expect(part).toContain('data-moved="改到周三 14:00"');
     expect(part).toContain("改日期");
     expect(part).toContain(`action="/suggestions/${CHANGE.id}/keep"`);
     expect(part).not.toContain("已备好");
     expect(html.indexOf(part)).toBeLessThan(html.indexOf('<section class="goals">'));
     const dayOnly = section(await board([{ ...CHANGE, proposedTime: null }]));
-    expect(dayOnly).toContain('data-moved="改到 12月23日"');
+    expect(dayOnly).toContain('data-moved="改到周三"');
   });
 
   it("AC-4: 脚本只把待确认变成泡泡,不再定时晃动", () => {

@@ -2,7 +2,8 @@ import { idleDayCount, visibleSuggestions } from "../../pa/attention.js";
 import { localDate } from "../../pa/clock.js";
 import { escapeHtml } from "../../page/render.js";
 import type { Goal, Notice, Run, Suggestion, Todo } from "../../schemas/index.js";
-import { COPY, dateLabel } from "../copy.js";
+import { COPY } from "../copy.js";
+import { renderDecideArticle } from "./decide.js";
 import { renderPage, type Bubble, type PageInput } from "./layout.js";
 import { postForm } from "./parts.js";
 
@@ -68,34 +69,6 @@ function changeHref(todoId: string, date: string, time: string | null): string {
   return href + "&t=" + time;
 }
 
-function sourceTitle(runId: string | null, runs: readonly Run[], userId: string): string | null {
-  if (runId === null) return null;
-  const run = runs.find((item) => item.id === runId && item.userId === userId);
-  const title = run?.sources[0]?.title;
-  if (title === undefined || title.length === 0) return null;
-  return title;
-}
-
-function proposedLabel(date: string, time: string | null): string {
-  const [year, month, day] = date.split("-").map(Number);
-  const label = dateLabel(new Date(year ?? 1970, (month ?? 1) - 1, day ?? 1));
-  return time === null || time.length === 0 ? label : label + " " + time;
-}
-
-function decideArticle(card: Suggestion, todo: Todo, source: string | null, csrf: string): string {
-  if (card.kind !== "time_change" || card.proposedDate === null) return "";
-  const href = changeHref(todo.id, card.proposedDate, card.proposedTime);
-  const moved = COPY.suggestMoved(proposedLabel(card.proposedDate, card.proposedTime));
-  const sourceLine = source === null ? "" : `<p>${escapeHtml(COPY.suggestSource(source))}</p>`;
-  const keep = postForm({
-    action: "/suggestions/" + card.id + "/keep",
-    csrf,
-    fields: { ret: "/" },
-    buttons: [{ label: COPY.suggestKeep, role: "secondary" }],
-  });
-  return `<article class="suggestion" data-title="${escapeHtml(todo.title)}" data-moved="${escapeHtml(moved)}"><p>${escapeHtml(COPY.suggestPending(todo.title))}</p><p>${escapeHtml(card.headline)}</p>${sourceLine}<p><a href="${escapeHtml(href)}">${escapeHtml(COPY.suggestChangeDate)}</a></p>${keep}</article>`;
-}
-
 function readyCard(card: Suggestion, label: string, csrf: string): string {
   const view = postForm({
     action: "/suggestions/" + card.id + "/view",
@@ -135,12 +108,12 @@ function visibleCards(input: SuggestionInput): Suggestion[] {
 }
 
 /** 要你定的：放在看板最上面，有脚本时变成泡泡。 */
-export function renderSuggestionSection(input: SuggestionInput): string {
-  const articles: string[] = [];
+export function renderSuggestionSection(input: SuggestionInput, ask = ""): string {
+  const articles: string[] = ask.length > 0 ? [ask] : [];
   for (const card of visibleCards(input)) {
     const todo = input.todos.find((item) => item.id === card.todoId && item.userId === input.userId);
     if (todo === undefined) continue;
-    const html = decideArticle(card, todo, sourceTitle(card.runId, input.runs, input.userId), input.csrf);
+    const html = renderDecideArticle(card, todo, input);
     if (html.length > 0) articles.push(html);
   }
   if (articles.length === 0) return "";

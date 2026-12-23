@@ -16,6 +16,7 @@ import {
   settingsFileSchema,
   suggestionsFileSchema,
   todosFileSchema,
+  undoFileSchema,
   watchesFileSchema,
 } from "../schemas/index.js";
 import { dateSchema } from "../schemas/report.js";
@@ -49,6 +50,7 @@ const DATA = {
   briefings: briefingsFileSchema,
   memory: memoryFileSchema,
   settings: settingsFileSchema,
+  undo: undoFileSchema,
   clock: clockFileSchema.refine((clock) => Math.abs(clock.offsetMs) <= MAX_OFFSET_MS, "时钟超出范围"),
 } as const;
 

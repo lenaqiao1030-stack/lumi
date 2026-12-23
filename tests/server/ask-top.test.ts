@@ -57,11 +57,14 @@ function doneOnActiveGoal() {
 }
 
 describe("ask bar at top", () => {
-  it("AC-1: 完成后 GET /?ask= 时怎么样了在 main 之后、看板标题之前，且不在 main 之后", async () => {
+  it("AC-1: 完成后 GET /?ask= 时怎么样了是看板最上面的一张卡片，且不在 main 之后", async () => {
     const boot = doneOnActiveGoal();
     const page = await boot.handler(getRequest(`/?ask=${DONE}`, {}, boot.port));
     expect(page.status).toBe(200);
-    expectAskLeads(page.body, '<h1 class="board-hello">');
+    const inner = mainInner(page.body);
+    expect(inner.indexOf('data-kind="done"')).toBeGreaterThan(inner.indexOf('<h1 class="board-hello">'));
+    expect(inner.indexOf(ASKING)).toBeLessThan(inner.indexOf('<section class="goals">'));
+    expect(page.body.slice(page.body.indexOf("</main>"))).not.toContain(ASKING);
   });
 
   it("AC-2: 撤销提示仍在 main 之后，怎么样了在 main 内且不在 toast 里", async () => {

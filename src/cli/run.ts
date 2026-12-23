@@ -23,6 +23,7 @@ import {
 import { z } from "zod";
 import { userIdSchema } from "../schemas/index.js";
 import type { AppRequest, AppResponse } from "../server/handler.js";
+import type { UndoRegistry } from "../pa/undo.js";
 import type { Store } from "../store/index.js";
 import { runDaily } from "./daily.js";
 import { runEval } from "./eval.js";
@@ -213,6 +214,8 @@ export interface CliDeps {
   readAsset?: (name: string) => Uint8Array | null;
   /** 演示版传入内存存储;不传时用 data/ 目录 */
   store?: Store;
+  /** 撤销快照放哪里;不传时只放内存,不落盘 */
+  undo?: UndoRegistry;
   /** 真实版传入全站共用的早报;不传时自己检索和写作 */
   runBriefing?: () => Promise<{ reportId: string | null; error?: string }>;
   listen?: (opts: {

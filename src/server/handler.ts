@@ -19,11 +19,13 @@ import {
   type Briefing,
   type Report,
 } from "../schemas/index.js";
+import { dateSchema } from "../schemas/report.js";
 import type { Store } from "../store/index.js";
 import { COPY } from "./copy.js";
 import { renderAboutPage } from "./pages/about.js";
 import { boardReminders, renderAttachedCards, renderBoardPage, renderReminders, renderSuggestionSection, type SuggestionInput } from "./pages/board.js";
 import { renderChatPage } from "./pages/chat.js";
+import { renderAskArticle } from "./pages/decide.js";
 import { renderDemoPage } from "./pages/demo.js";
 import { renderNewsDetailPage, renderNewsListPage } from "./pages/news.js";
 import { renderNewsDrawer, renderNewsList } from "./pages/news-drawer.js";
@@ -261,7 +263,7 @@ export function createHandler(ctx: HandlerContext): (req: AppRequest) => Promise
       }
     }
     const goalId = askGoalId(query.get("ask"));
-    if (goalId !== null) {
+    if (goalId !== null && pathname !== "/") {
       const bar = renderAskBar({ goalId, csrf: ctx.csrfToken, skipHref: without(pathname, query, "ask") });
       frame.top = bar;
     }
@@ -287,6 +289,13 @@ export function createHandler(ctx: HandlerContext): (req: AppRequest) => Promise
     const goal = readOwnGoal(todo.goalId);
     if (goal === undefined || goal.status !== "active") return null;
     return goal.id;
+  }
+
+  function boardAsk(query: URLSearchParams): string {
+    const goalId = askGoalId(query.get("ask"));
+    const todo = goalId === null ? undefined : readOwnTodo(query.get("ask") ?? "");
+    if (goalId === null || todo === undefined) return "";
+    return renderAskArticle({ goalId, todo, csrf: ctx.csrfToken, skipHref: without("/", query, "ask") });
   }
 
   function resolveCtx(raw: string | null): { kind: "todo" | "goal" | "watch" | "news"; id: string; title: string } | null {
@@ -474,7 +483,7 @@ export function createHandler(ctx: HandlerContext): (req: AppRequest) => Promise
       todos: renderTodoBlock(data, ctx.csrfToken, cards),
       reminders: remindersHtml(),
       goals: renderGoalBlock(loadGoals(ctx.store, ctx.userId, now), cards),
-      suggestions: renderSuggestionSection(suggestions),
+      suggestions: renderSuggestionSection(suggestions, boardAsk(query)),
       greeting: boardGreeting(now),
       dialog: todoDialog ?? goals ?? frame.dialog,
       toast: frame.toast,
@@ -754,7 +763,7 @@ export function createHandler(ctx: HandlerContext): (req: AppRequest) => Promise
     const undoPost = /^\/undo\/(u_[a-z0-9]{12})$/.exec(target.pathname);
     const noticePost = /^\/notices\/(n_[a-z0-9]{12})\/dismiss$/.exec(target.pathname);
     const clockPost = target.pathname === "/clock";
-    const suggestionPost = /^\/suggestions\/(s_[a-z0-9]{12})\/(keep|retain|view)$/.exec(target.pathname);
+    const suggestionPost = /^\/suggestions\/(s_[a-z0-9]{12})\/(keep|retain|view|change|replay)$/.exec(target.pathname);
 
     if (method === "POST") {
       if (!allowedOrigin(header(req.headers, "origin"), ctx.port)) return forbidden();
@@ -834,7 +843,7 @@ export function createHandler(ctx: HandlerContext): (req: AppRequest) => Promise
       if (suggestionPost !== null) {
         const id = suggestionPost[1];
         const action = suggestionPost[2];
-        if (id === undefined || (action !== "keep" && action !== "retain" && action !== "view")) return notFound();
+        if (id === undefined || (action !== "keep" && action !== "retain" && action !== "view" && action !== "change" && action !== "replay")) return notFound();
         const card = ctx.store
           .read("suggestions", suggestionsFileSchema, { version: 1, items: [] })
           .items.find((item) => item.id === id && item.userId === ctx.userId);
@@ -849,11 +858,19 @@ export function createHandler(ctx: HandlerContext): (req: AppRequest) => Promise
           if (card.kind === "ready" && card.goalId !== null) return redirect(303, "/goals/" + card.goalId);
           return redirect(303, safeRet(fields.get("ret")));
         }
-        return submit(
-          { type: "suggestion_act", payload: { suggestionId: id, action }, dedupeKey: "form:" + fields.get("nonce") },
-          safeRet(fields.get("ret")),
-          false,
-        );
+        if (action === "retain") {
+          return submit(
+            { type: "suggestion_act", payload: { suggestionId: id, action }, dedupeKey: "form:" + fields.get("nonce") },
+            safeRet(fields.get("ret")),
+            false,
+          );
+        }
+        const date = fields.get("date");
+        if (date !== null && !dateSchema.safeParse(date).success) return badForm();
+        const undoId = newId("u");
+        await runEvent({ type: "suggestion_act", payload: { suggestionId: id, action, undoId, date }, dedupeKey: "form:" + fields.get("nonce") });
+        const active = ctx.undoState?.isActive(undoId, ctx.clock.now()) ?? null;
+        return redirect(303, withUndo(safeRet(fields.get("ret")), active === null ? null : undoId));
       }
       if (route.kind === "generate") return enqueueGenerate(fields);
       if (route.kind === "unknown") return notFound();

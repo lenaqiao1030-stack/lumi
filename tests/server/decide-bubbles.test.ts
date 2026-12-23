@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { createStoreUndoRegistry } from "../../src/pa/undo-store.js";
 import { createWorker } from "../../src/pa/worker.js";
@@ -7,6 +9,7 @@ import {
 } from "../../src/schemas/index.js";
 import { createHandler } from "../../src/server/handler.js";
 import { DEFAULT_RULES } from "../../src/pa/rules.js";
+import { themeCss } from "../../src/server/theme.js";
 import { createMemoryStore, type Store } from "../../src/store/index.js";
 import { GOAL_A, makeGoal, makeTodo } from "../helpers/chat-harness.js";
 import { DEFAULT_PORT, FIXED_CSRF, getRequest, postForm } from "./helpers/harness.js";
@@ -146,10 +149,31 @@ describe("P-45 泡泡一点即改", () => {
     }
   });
 
-  it("AC-11: 按钮在没有脚本时也能完成同样的事", async () => {
+  it("AC-10: 脚本最多放 3 个泡泡,一起出现时只响一次", () => {
+    const js = readFileSync(join(process.cwd(), "public/lumi.js"), "utf8");
+    for (const name of ["SLOTS", "SLOTS_M"]) {
+      const slots = new RegExp(`const ${name} = (\\[\\[.*\\]\\]);`).exec(js)?.[1] ?? "[]";
+      expect(JSON.parse(slots)).toHaveLength(3);
+    }
+    expect(js).toContain("readCards().slice(0, SLOTS.length)");
+    expect(js).toContain("if (performance.now() - askedAt < 4000) return null;");
+  });
+
+  it("AC-7: 撤销提示底色不透明;手机上面板开着时停在面板正上方", () => {
+    const rule = /\n\.toast \{[^}]*\}/.exec(themeCss())?.[0] ?? "";
+    expect(rule).toContain("background: var(--color-surface-solid)");
+    expect(rule).toContain("bottom: var(--lumi-lift, var(--space-lg))");
+    expect(readFileSync(join(process.cwd(), "public/lumi.js"), "utf8")).toContain('root.style.setProperty("--lumi-lift", next)');
+  });
+
+  it("AC-11: 按钮在没有脚本时也能完成同样的事;减少动态效果时撤销提示仍停留", async () => {
     const { handler } = boot();
     const page = (await handler(getRequest("/", {}))).body;
     for (const action of ["change", "replay", "keep"]) expect(page).toContain(`<form method="post" action="/suggestions/${CARD}/${action}">`);
     expect(page).toContain(`<form method="post" action="/todos/${LATE}/done">`);
+    const reduced = themeCss().slice(themeCss().indexOf("@media (prefers-reduced-motion: reduce)"));
+    expect(reduced).toContain(".toast { animation-delay: var(--undo-wait) !important; }");
+    expect(reduced).not.toContain("--undo-wait: 0s");
+    expect(readFileSync(join(process.cwd(), "public/lumi.js"), "utf8")).toContain("if (RM) return Promise.resolve();");
   });
 });

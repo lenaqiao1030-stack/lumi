@@ -50,7 +50,7 @@ describe("P-35 自动演示", () => {
     expect(steps.match(/^ {4}\["/gm)).toHaveLength(8);
   });
 
-  it("AC-5: 「怎么样了？」留在看板顶部", () => {
-    expect(read("public/lumi.js")).toContain('const ask = main.querySelector(":scope > .ask");\n      if (ask) ask.after(cols);');
+  it("AC-5: 「怎么样了？」在看板上变成泡泡", () => {
+    expect(read("public/lumi.js")).toContain('.suggestion[data-kind="done"]');
   });
 });

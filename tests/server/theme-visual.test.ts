@@ -63,7 +63,7 @@ describe("P-15 商业化视觉", () => {
     expect(askTop).toContain('it("AC-5: toast 淡出终态与减少动态效果都隐藏，ask 不用 fixed"');
     expect(askTop).toContain('expect(toState).toContain("opacity: 0")');
     expect(askTop).toContain('expect(toState).toContain("visibility: hidden")');
-    expect(askTop).toContain('expect(toastRule).toContain("visibility: hidden")');
+    expect(askTop).toContain('expect(toastRule).toContain("animation-delay: var(--undo-wait)")');
     expect(askTop).toContain('expect(askRule).toContain("margin-bottom: var(--space-md)")');
     expect(askTop).toContain('expect(askRule).not.toContain("position: fixed")');
 
@@ -87,7 +87,7 @@ describe("P-15 商业化视觉", () => {
     expect(toState).toContain("visibility: hidden");
     const reduced = braceBlock(css, "@media (prefers-reduced-motion: reduce)");
     const toastRule = /\.toast\s*\{[^}]*\}/.exec(reduced)?.[0] ?? "";
-    expect(toastRule).toContain("visibility: hidden");
+    expect(toastRule).toContain("animation-delay: var(--undo-wait)");
     const askRule = /\.ask\s*\{[^}]*\}/.exec(css)?.[0] ?? "";
     expect(askRule).toContain("margin-bottom: var(--space-md)");
     expect(askRule).not.toContain("position: fixed");

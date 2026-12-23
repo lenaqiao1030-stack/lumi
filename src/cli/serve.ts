@@ -23,6 +23,7 @@ import {
   createScanner,
   listSource,
   reminderSources,
+  overdueSource,
   trimSource,
   watchSource,
   type TimerData,
@@ -49,7 +50,7 @@ import { createModel, defaultUrlNotes, readConfig, readLimits, readUserId, type 
 const REPORT_ID = /^\d{4}-\d{2}-\d{2}-ai$/;
 const ERROR_CHARS = 500;
 const JOB_TRACE = /^j_[a-z0-9]{12}$/;
-const TIMER_SOURCES = [...reminderSources, watchSource, trimSource, briefSource, listSource];
+const TIMER_SOURCES = [...reminderSources, watchSource, trimSource, overdueSource, briefSource, listSource];
 
 function readInjectedRunList(deps: CliDeps): ((input: ListJobInput) => Promise<ListRun>) | undefined {
   if (!("runList" in deps)) return undefined;

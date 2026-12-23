@@ -1,3 +1,4 @@
+import type { NewsRelation } from "../../pa/news-related.js";
 import { ATTRIBUTION_LABEL, escapeHtml, renderBody } from "../../page/render.js";
 import { sourceIdsInBody, type Report, type Source } from "../../schemas/index.js";
 import { COPY, dateLabel } from "../copy.js";
@@ -35,17 +36,30 @@ function citedSources(report: Report, body: string): Source[] {
   return found;
 }
 
-export function renderNewsList(report: Report, linkBase: string): string {
-  const items = report.cards.map((card) => {
+type Relations = ReadonlyMap<string, NewsRelation>;
+const NONE: Relations = new Map();
+const TAG_CHARS = 20;
+
+function tag(relation: NewsRelation | undefined): string {
+  if (relation === undefined) return "";
+  const chars = Array.from(relation.title);
+  const title = chars.length > TAG_CHARS ? chars.slice(0, TAG_CHARS).join("") + "…" : relation.title;
+  return `<p class="news-for">${escapeHtml(COPY.newsFor(title))}</p>`;
+}
+
+/** 和你有关的排最前，其余保持原来的顺序 */
+export function renderNewsList(report: Report, linkBase: string, related: Relations = NONE): string {
+  const cards = [...report.cards.filter((card) => related.has(card.id)), ...report.cards.filter((card) => !related.has(card.id))];
+  const items = cards.map((card) => {
     const href = linkBase + "?news=" + encodeURIComponent(card.id);
     const sentence = oneSentence(card.body);
     const line = sentence.length === 0 ? "" : `<p>${escapeHtml(sentence)}</p>`;
-    return `<li><a href="${escapeHtml(href)}">${escapeHtml(card.title)}</a>${line}</li>`;
+    return `<li>${tag(related.get(card.id))}<a href="${escapeHtml(href)}">${escapeHtml(card.title)}</a>${line}</li>`;
   });
   return `<ul class="news-list">${items.join("")}</ul>`;
 }
 
-export function renderNewsDrawer(report: Report, cardId: string, closeHref: string): string | null {
+export function renderNewsDrawer(report: Report, cardId: string, closeHref: string, related: Relations = NONE): string | null {
   const card = report.cards.find((item) => item.id === cardId);
   if (card === undefined) return null;
   const cited = citedSources(report, card.body);
@@ -57,7 +71,10 @@ export function renderNewsDrawer(report: Report, cardId: string, closeHref: stri
     `<p>${escapeHtml(COPY.drawerMeta(reportDayLabel(report.date), cited.length))}</p>`,
     renderBody(card.body, sources),
   ];
-  if (card.forYou !== undefined) {
+  const relation = related.get(card.id);
+  if (relation !== undefined) {
+    parts.push(`<h3>${escapeHtml(COPY.drawerForYou)}</h3>`, `<p>${escapeHtml(COPY.newsForWhy(relation.kind, relation.title, relation.words))}</p>`);
+  } else if (card.forYou !== undefined) {
     parts.push(`<h3>${escapeHtml(COPY.drawerForYou)}</h3>`, `<p>${escapeHtml(card.forYou)}</p>`);
   }
   if (card.attribution !== "confirmed" && card.boundary !== undefined) {

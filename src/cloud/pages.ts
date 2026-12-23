@@ -92,6 +92,7 @@ const BAR_STYLE = [
   ".lumi-cloud-bar a{color:#5a45d6}",
   "html.embed .lumi-cloud-bar{display:none}",
   "body{padding-bottom:64px}",
+  ".news-list li>p.news-for{width:fit-content;max-width:100%;margin:0 0 .3rem;padding:.05rem .55rem;border-radius:999px;background:#eeebff;color:#4a37c0}",
   // 窄屏不浮着：跟在正文最后，不挡看板；宽度和主题里的手机样式一致
   "@media (max-width:54rem){body{padding-bottom:0}.lumi-cloud-bar{position:static;max-width:none;margin:0 1rem 1.5rem;justify-content:center;background:none;box-shadow:none}}",
 ].join("");

@@ -57,6 +57,9 @@ export const COPY = {
   newsEmpty: "今天的早报还没生成。",
   newsFailed: "新闻生成失败",
   newsWriting: "今天的早报正在写，过几分钟再来看。",
+  newsFor: (title: string) => "与「" + title + "」相关",
+  newsForWhy: (kind: "goal" | "todo" | "watch", title: string, words: readonly string[]) =>
+    "和你的" + { goal: "目标", todo: "待办", watch: "追踪" }[kind] + "「" + title + "」有关：都提到了 " + words.join("、") + "。",
   newsWritingOlder: (day: string) => "先看 " + day + "的。",
   drawerForYou: "与你的关系",
   drawerUncertain: "还不确定的是",

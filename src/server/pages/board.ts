@@ -3,6 +3,7 @@ import { localDate } from "../../pa/clock.js";
 import { escapeHtml } from "../../page/render.js";
 import type { Goal, Notice, Run, Suggestion, Todo } from "../../schemas/index.js";
 import { COPY } from "../copy.js";
+import { renderDateLink } from "./date-link.js";
 import { renderDecideArticle } from "./decide.js";
 import { renderPage, type Bubble, type PageInput } from "./layout.js";
 import { postForm } from "./parts.js";
@@ -63,12 +64,6 @@ export function renderSuggestions(section = ""): string {
   return section;
 }
 
-function changeHref(todoId: string, date: string, time: string | null): string {
-  const href = "/?dialog=date:" + todoId + "&d=" + date;
-  if (time === null || time.length === 0) return href;
-  return href + "&t=" + time;
-}
-
 function readyCard(card: Suggestion, label: string, csrf: string): string {
   const view = postForm({
     action: "/suggestions/" + card.id + "/view",
@@ -88,9 +83,9 @@ function trimCard(card: Suggestion, todo: Todo, now: Date, csrf: string): string
     buttons: [{ label: COPY.suggestRetain, role: "secondary" }],
   });
   const label = COPY.suggestTrim + " · " + COPY.suggestIdle(idleDayCount(todo.lastTouchedAt, now));
-  const href = escapeHtml(changeHref(todo.id, card.proposedDate, null));
+  const change = renderDateLink({ todo, date: card.proposedDate, time: null, now, csrf, ret: "/" });
   const remove = escapeHtml("/?dialog=delete:" + todo.id);
-  return `<li class="board-card"><span>${escapeHtml(label)}</span><a href="${href}">${escapeHtml(COPY.suggestChangeDate)}</a><a href="${remove}">${escapeHtml(COPY.todoDelete)}</a>${retain}</li>`;
+  return `<li class="board-card"><span>${escapeHtml(label)}</span>${change}<a href="${remove}">${escapeHtml(COPY.todoDelete)}</a>${retain}</li>`;
 }
 
 export interface SuggestionInput {

@@ -26,6 +26,7 @@ export interface ChatPageInput {
   csrf: string;
   undoActive?: (undoId: string) => boolean;
   newsTitle?: (newsId: string) => string | null;
+  panel?: boolean;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -460,6 +461,7 @@ export function renderChatPage(input: ChatPageInput): string {
     toast: input.toast,
     top: input.top,
     refresh: input.running !== null || stepsLive ? 2 : undefined,
+    panel: input.panel,
   });
 }
 

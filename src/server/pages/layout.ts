@@ -22,6 +22,8 @@ export interface PageInput {
   toast?: string;
   top?: string;
   refresh?: boolean | number;
+  /** 页面开在对话面板里:刷新交给脚本,不整页重开 */
+  panel?: boolean;
   page?: string;
 }
 
@@ -55,16 +57,16 @@ function bubbleHtml(bubble: Bubble): string {
   return `<a class="bubble" href="${escapeHtml(href)}"><span>${escapeHtml(lines[0])}</span><span>${escapeHtml(lines[1])}</span></a>`;
 }
 
-function refreshTag(refresh: boolean | number | undefined): string {
+function refreshTag(refresh: boolean | number | undefined, panel = false): string {
   if (refresh === true) return '<meta http-equiv="refresh" content="15">';
   if (typeof refresh === "number" && Number.isInteger(refresh) && refresh > 0) {
-    return `<meta http-equiv="refresh" content="${String(refresh)}">`;
+    return `<meta ${panel ? 'name="lumi-refresh"' : 'http-equiv="refresh"'} content="${String(refresh)}">`;
   }
   return "";
 }
 
 export function renderPage(input: PageInput): string {
-  const refresh = refreshTag(input.refresh);
+  const refresh = refreshTag(input.refresh, input.panel);
   return [
     "<!DOCTYPE html>",
     '<html lang="zh-CN">',

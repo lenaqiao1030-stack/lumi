@@ -206,7 +206,7 @@ function statusLine(shown: ShownGoal): string {
   return shown.endedLabel === null ? "" : `<p class="muted">${escapeHtml(shown.endedLabel)}</p>`;
 }
 
-export function renderGoalTodoSection(data: TodoPageData, goalId: string, csrf: string, ret: string): string {
+export function renderGoalTodoSection(data: TodoPageData, goalId: string, csrf: string, ret: string, now: Date): string {
   const open = data.open.filter((row) => row.goalId === goalId);
   const done: string[] = [];
   for (const row of data.rows.values()) {
@@ -219,7 +219,7 @@ export function renderGoalTodoSection(data: TodoPageData, goalId: string, csrf: 
       : `<details><summary>${escapeHtml(COPY.goalDoneSummary(done.length))}</summary><ul>${done
           .map((title) => `<li>${escapeHtml(title)}</li>`)
           .join("")}</ul></details>`;
-  return `<section><h2>${escapeHtml(COPY.goalTodoTitle)}</h2>${renderTodoList(open, csrf, ret)}${fold}</section>`;
+  return `<section><h2>${escapeHtml(COPY.goalTodoTitle)}</h2>${renderTodoList(open, csrf, ret, now)}${fold}</section>`;
 }
 
 export function renderGoalDetailPage(input: {

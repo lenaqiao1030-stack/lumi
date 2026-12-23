@@ -19,7 +19,6 @@ import {
   type Briefing,
   type Report,
 } from "../schemas/index.js";
-import { dateSchema } from "../schemas/report.js";
 import type { Store } from "../store/index.js";
 import { COPY } from "./copy.js";
 import { renderAboutPage } from "./pages/about.js";
@@ -480,7 +479,7 @@ export function createHandler(ctx: HandlerContext): (req: AppRequest) => Promise
       newsBody: news.body,
       drawer: news.drawer,
       bubble: news.bubble,
-      todos: renderTodoBlock(data, ctx.csrfToken, cards),
+      todos: renderTodoBlock(data, ctx.csrfToken, now, cards),
       reminders: remindersHtml(),
       goals: renderGoalBlock(loadGoals(ctx.store, ctx.userId, now), cards),
       suggestions: renderSuggestionSection(suggestions, boardAsk(query)),
@@ -516,7 +515,7 @@ export function createHandler(ctx: HandlerContext): (req: AppRequest) => Promise
     );
     return html(status, renderGoalDetailPage({
       shown,
-      todoHtml: renderGoalTodoSection(data, id, ctx.csrfToken, path),
+      todoHtml: renderGoalTodoSection(data, id, ctx.csrfToken, path, now),
       csrf: ctx.csrfToken,
       listMaterial: listMaterial ?? null,
       now,
@@ -583,7 +582,7 @@ export function createHandler(ctx: HandlerContext): (req: AppRequest) => Promise
   async function submit(input: Omit<EnqueueInput, "userId">, ret: string, withUndoFlag: boolean): Promise<AppResponse> {
     const event = await runEvent(input);
     if (event === null) return html(500, renderStatusPage(COPY.notFound, "other"));
-    const undoId = withUndoFlag && (event.type === "todo_done" || event.type === "todo_delete") ? event.payload.undoId : null;
+    const undoId = withUndoFlag && (event.type === "todo_done" || event.type === "todo_delete" || event.type === "date_change") ? event.payload.undoId ?? null : null;
     return redirect(303, withUndo(ret, undoId));
   }
 
@@ -663,12 +662,12 @@ export function createHandler(ctx: HandlerContext): (req: AppRequest) => Promise
     if (parsed.fields === null) return invalidDialog("date", row, ret, query, parsed.values, parsed.errors);
     return submit({
       type: "date_change",
-      payload: { target: { kind: "todo", id }, date: parsed.fields.date, time: parsed.fields.time },
+      payload: { target: { kind: "todo", id }, date: parsed.fields.date, time: parsed.fields.time, undoId: newId("u") },
       dedupeKey: key,
-    }, ret, false);
+    }, ret, true);
   }
 
-  function chatPage(frame: { dialog?: string; toast?: string; top?: string }, ctxRaw: string | null) {
+  function chatPage(frame: { dialog?: string; toast?: string; top?: string }, ctxRaw: string | null, panel: boolean) {
     const now = ctx.clock.now();
     const messages = ctx.store.read("messages", messagesFileSchema, { version: 1, items: [] }).items.filter((item) => item.userId === ctx.userId);
     const goals = ctx.store.read("goals", goalsFileSchema, { version: 1, items: [] }).items.filter((item) => item.userId === ctx.userId);
@@ -696,6 +695,7 @@ export function createHandler(ctx: HandlerContext): (req: AppRequest) => Promise
       slowHintSec: ctx.rules.assistant.slowHintSec,
       csrf: ctx.csrfToken,
       undoActive: (undoId) => ctx.undoState?.isActive(undoId, now) != null,
+      panel,
     });
   }
 
@@ -763,7 +763,7 @@ export function createHandler(ctx: HandlerContext): (req: AppRequest) => Promise
     const undoPost = /^\/undo\/(u_[a-z0-9]{12})$/.exec(target.pathname);
     const noticePost = /^\/notices\/(n_[a-z0-9]{12})\/dismiss$/.exec(target.pathname);
     const clockPost = target.pathname === "/clock";
-    const suggestionPost = /^\/suggestions\/(s_[a-z0-9]{12})\/(keep|retain|view|change|replay)$/.exec(target.pathname);
+    const suggestionPost = /^\/suggestions\/(s_[a-z0-9]{12})\/(keep|retain|view|replay)$/.exec(target.pathname);
 
     if (method === "POST") {
       if (!allowedOrigin(header(req.headers, "origin"), ctx.port)) return forbidden();
@@ -843,7 +843,7 @@ export function createHandler(ctx: HandlerContext): (req: AppRequest) => Promise
       if (suggestionPost !== null) {
         const id = suggestionPost[1];
         const action = suggestionPost[2];
-        if (id === undefined || (action !== "keep" && action !== "retain" && action !== "view" && action !== "change" && action !== "replay")) return notFound();
+        if (id === undefined || (action !== "keep" && action !== "retain" && action !== "view" && action !== "replay")) return notFound();
         const card = ctx.store
           .read("suggestions", suggestionsFileSchema, { version: 1, items: [] })
           .items.find((item) => item.id === id && item.userId === ctx.userId);
@@ -865,10 +865,8 @@ export function createHandler(ctx: HandlerContext): (req: AppRequest) => Promise
             false,
           );
         }
-        const date = fields.get("date");
-        if (date !== null && !dateSchema.safeParse(date).success) return badForm();
         const undoId = newId("u");
-        await runEvent({ type: "suggestion_act", payload: { suggestionId: id, action, undoId, date }, dedupeKey: "form:" + fields.get("nonce") });
+        await runEvent({ type: "suggestion_act", payload: { suggestionId: id, action, undoId }, dedupeKey: "form:" + fields.get("nonce") });
         const active = ctx.undoState?.isActive(undoId, ctx.clock.now()) ?? null;
         return redirect(303, withUndo(safeRet(fields.get("ret")), active === null ? null : undoId));
       }
@@ -926,7 +924,7 @@ export function createHandler(ctx: HandlerContext): (req: AppRequest) => Promise
         }),
       );
     }
-    if (route.kind === "chat") return html(200, chatPage(frame, target.query.get("ctx")));
+    if (route.kind === "chat") return html(200, chatPage(frame, target.query.get("ctx"), header(req.headers, "sec-fetch-dest") === "iframe"));
     if (route.kind === "news") {
       const items = readBriefings().map((item) => ({ id: item.id, date: item.date }));
       return html(200, renderNewsListPage({ ...frame, items }));

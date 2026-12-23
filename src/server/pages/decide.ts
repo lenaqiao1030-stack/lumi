@@ -3,9 +3,10 @@ import { localDate } from "../../pa/clock.js";
 import { escapeHtml } from "../../page/render.js";
 import type { Run, Suggestion, Todo } from "../../schemas/index.js";
 import { COPY } from "../copy.js";
+import { renderDateLink } from "./date-link.js";
 import { postForm, type FormButton } from "./parts.js";
 
-/** 要你定的一件事:没有脚本时是一张卡片,有脚本时是一个泡泡。按钮上写的就是点了以后的结果。 */
+/** 要你定的一件事:没有脚本时是一张卡片,有脚本时是一个泡泡。按钮文字写死;新时间写在卡片和泡泡上。 */
 
 const SHORT_TITLE = 8;
 
@@ -17,27 +18,23 @@ export interface DecideInput {
   csrf: string;
 }
 
-function dateHref(todoId: string, date: string, time: string | null): string {
-  const href = "/?dialog=date:" + todoId + "&d=" + date;
-  return time === null || time.length === 0 ? href : href + "&t=" + time;
-}
-
-function act(card: Suggestion, action: "change" | "replay" | "keep", label: string, role: FormButton["role"], csrf: string, date?: string): string {
+function act(card: Suggestion, action: "replay" | "keep", label: string, role: FormButton["role"], csrf: string): string {
   return postForm({
     action: `/suggestions/${card.id}/${action}`,
     csrf,
-    fields: { ret: "/", ...(date === undefined ? {} : { date }) },
+    fields: { ret: "/" },
     buttons: [{ label, role }],
   });
 }
 
-function dateLink(href: string): string {
-  return `<p><a href="${escapeHtml(href)}">${escapeHtml(COPY.suggestChangeDate)}</a></p>`;
+/** 「改日期」打开日期选择,建议的日期和时间已经选好 */
+function changeDate(card: Suggestion, todo: Todo, date: string, time: string | null, role: "primary" | "secondary", input: DecideInput): string {
+  return renderDateLink({ todo, date, time, now: input.now, csrf: input.csrf, ret: "/", className: `btn-${role}`, cardId: card.id });
 }
 
-function article(input: { id: string; kind: string; todo: Todo; moved: string; lines: readonly string[]; actions: string }): string {
+function article(input: { id: string; kind: string; todo: Todo; moved: string; note?: string; lines: readonly string[]; actions: string }): string {
   const lines = input.lines.map((line) => `<p>${escapeHtml(line)}</p>`).join("");
-  return `<article class="suggestion" data-id="${escapeHtml(input.id)}" data-kind="${input.kind}" data-todo="${escapeHtml(input.todo.id)}" data-title="${escapeHtml(input.todo.title)}" data-moved="${escapeHtml(input.moved)}">${lines}${input.actions}</article>`;
+  return `<article class="suggestion" data-id="${escapeHtml(input.id)}" data-kind="${input.kind}" data-todo="${escapeHtml(input.todo.id)}" data-title="${escapeHtml(input.todo.title)}" data-moved="${escapeHtml(input.moved)}" data-note="${escapeHtml(input.note ?? "")}">${lines}${input.actions}</article>`;
 }
 
 function changeArticle(card: Suggestion, todo: Todo, input: DecideInput): string {
@@ -49,20 +46,18 @@ function changeArticle(card: Suggestion, todo: Todo, input: DecideInput): string
   const clash = clashOf(card, input.todos);
   const replay = clash !== null && hasReplay(run);
   // 撞期时,规则算出来的那句最要紧,放成标题
+  const earlier = todo.date !== null && date < todo.date;
+  const moved = clash !== null ? when : earlier ? COPY.suggestEarlier(when) : COPY.suggestMoved(when);
   const lines = clash === null
-    ? [COPY.suggestPending(todo.title), card.headline]
+    ? [COPY.suggestPending(todo.title), card.headline, moved]
     : [COPY.suggestPending(todo.title), COPY.suggestClash(when, clash.title), replay ? COPY.suggestHasReplay : card.headline];
   if (source.length > 0) lines.push(COPY.suggestSource(source));
-  const earlier = todo.date !== null && date < todo.date;
-  const moved = clash !== null
-    ? COPY.bubbleClash(Array.from(clash.title).length <= SHORT_TITLE ? clash.title : COPY.bubbleOther)
-    : earlier ? COPY.suggestEarlier(when) : COPY.suggestMoved(when);
+  const note = clash === null ? "" : COPY.bubbleClash(Array.from(clash.title).length <= SHORT_TITLE ? clash.title : COPY.bubbleOther);
   const actions =
     (replay ? act(card, "replay", COPY.suggestReplay, "primary", input.csrf) : "") +
-    act(card, "change", COPY.suggestMoved(when), replay ? "secondary" : "primary", input.csrf) +
-    act(card, "keep", COPY.suggestKeep, "secondary", input.csrf) +
-    dateLink(dateHref(todo.id, date, card.proposedTime));
-  return article({ id: card.id, kind: clash === null ? "change" : "clash", todo, moved, lines, actions });
+    changeDate(card, todo, date, card.proposedTime, replay ? "secondary" : "primary", input) +
+    act(card, "keep", COPY.suggestKeep, "secondary", input.csrf);
+  return article({ id: card.id, kind: clash === null ? "change" : "clash", todo, moved, note, lines, actions });
 }
 
 function overdueArticle(card: Suggestion, todo: Todo, input: DecideInput): string {
@@ -84,10 +79,9 @@ function overdueArticle(card: Suggestion, todo: Todo, input: DecideInput): strin
     moved: due,
     lines: [COPY.suggestPending(todo.title), next === null ? COPY.suggestOverdue(due, when) : COPY.suggestOverdueNext(due, next.when, next.title)],
     actions:
-      act(card, "change", COPY.suggestMoved(when), "primary", input.csrf, plan.date) +
+      changeDate(card, todo, plan.date, todo.time, "primary", input) +
       done +
-      `<a class="btn-secondary" href="/?dialog=delete:${todo.id}">${escapeHtml(COPY.todoDelete)}</a>` +
-      dateLink(dateHref(todo.id, plan.date, todo.time)),
+      `<a class="btn-secondary" href="/?dialog=delete:${todo.id}">${escapeHtml(COPY.todoDelete)}</a>`,
   });
 }
 

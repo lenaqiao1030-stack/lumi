@@ -100,3 +100,16 @@ describe("P-50 早报查资料", () => {
     expect(performance.now() - started).toBeLessThan(2_000);
   });
 });
+
+describe("P-55 很短的标题也查重", () => {
+  const titles = (...list: string[]): string[] => pickHits([list.map((title, index) => hit(index, { title }))], NOW, 8).map((item) => item.title);
+
+  it("AC-5: 两个网址上词完全一样的短标题只留一条；只像七成、只差编号、没有词的都不合并", () => {
+    expect(titles("Orca 发布", "Orca 发布")).toEqual(["Orca 发布"]);
+    expect(titles("Orca 发布 - 甲站", "orca 发布 - 乙站")).toHaveLength(1);
+    expect(titles("Orca 发布", "Orca 涨价")).toHaveLength(2);
+    expect(titles("Orca 发布", "Orca 发布会")).toHaveLength(2);
+    expect(titles("GLM-5", "GLM-6")).toHaveLength(2);
+    expect(titles("涨", "跌")).toHaveLength(2);
+  });
+});

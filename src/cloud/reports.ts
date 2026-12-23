@@ -97,6 +97,7 @@ export function createSharedReports(options: {
 
   async function generate(day: string): Promise<SharedReport | null> {
     if (!(await claim(day))) return null;
+    const started = performance.now();
     let outcome: BriefingOutcome;
     try {
       outcome = await writeBriefing({
@@ -111,7 +112,7 @@ export function createSharedReports(options: {
       });
     } catch (error) {
       const name = error instanceof Error ? error.name.slice(0, 80) : "run_error";
-      log(`早报没有生成：${name}`);
+      log(`早报没有生成：${name}，用时 ${String(Math.round((performance.now() - started) / 1000))} 秒`);
       await finish(day, "failed", "", name);
       return null;
     }

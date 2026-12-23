@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { runChat } from "../assistant/chat.js";
+import { decideChatTask } from "../model/index.js";
 import { runCheck as runCheckJob, type CheckJobInput, type CheckRun } from "../assistant/check.js";
 import {
   runBrief as runBriefJob,
@@ -221,7 +222,7 @@ export async function runServe(deps: CliDeps): Promise<number> {
     };
   };
   const cursor = { ms: null as number | null };
-  const csrfToken = randomBytes(16).toString("hex");
+  const csrfToken = deps.hosted?.csrfToken ?? randomBytes(16).toString("hex");
 
   const traces = new Map<string, string>();
   function persistTrace(path: string, content: string): void {
@@ -232,7 +233,10 @@ export async function runServe(deps: CliDeps): Promise<number> {
     mkdirSync(dirname(path), { recursive: true });
     writeFileSync(path, content);
   }
-  const chatModel = model;
+  const chatModel = deps.modelForTask?.("complex_reasoning") ?? model;
+  const simpleChatRoutingEnabled = deps.env.LUMI_SIMPLE_TASK_ROUTING_ENABLED === "true";
+  const researchModel = deps.modelForTask?.("research") ?? model;
+  const writingModel = deps.modelForTask?.("final_writing") ?? model;
   const chatSearch = search;
 
   function appendTrace(jobId: string, line: string): void {
@@ -251,15 +255,17 @@ export async function runServe(deps: CliDeps): Promise<number> {
 
   const injectedList = configured.ok ? readInjectedRunList(deps) : undefined;
   const runList =
-    !configured.ok || chatModel === undefined || chatSearch === undefined
+    !configured.ok || researchModel === undefined || writingModel === undefined || chatSearch === undefined
       ? undefined
       : async (input: ListJobInput): Promise<ListRun> => {
           const execute =
             injectedList ??
             ((item: ListJobInput) =>
               runListJob(item, {
-                model: chatModel,
+                model: researchModel,
+                writerModel: writingModel,
                 search: chatSearch,
+                evidenceStore: deps.evidenceStore,
                 fetchImpl: deps.fetchImpl,
                 resolveHost: deps.resolveHost,
                 rules: parsedRules.rules,
@@ -267,6 +273,8 @@ export async function runServe(deps: CliDeps): Promise<number> {
                 signal: deps.signal,
                 now: () => clock.now(),
                 secrets,
+                contextCompaction: deps.researchContextCompaction,
+                onResearchContextStats: deps.onResearchContextStats,
               }));
           const result = await execute(input);
           if (!traces.has(`data/traces/${input.jobId}.jsonl`)) {
@@ -286,15 +294,17 @@ export async function runServe(deps: CliDeps): Promise<number> {
 
   const injectedBrief = configured.ok ? readInjectedRunBrief(deps) : undefined;
   const runBrief =
-    !configured.ok || chatModel === undefined || chatSearch === undefined
+    !configured.ok || researchModel === undefined || writingModel === undefined || chatSearch === undefined
       ? undefined
       : async (input: BriefJobInput): Promise<BriefRun> => {
           const execute =
             injectedBrief ??
             ((item: BriefJobInput) =>
               runBriefJob(item, {
-                model: chatModel,
+                model: researchModel,
+                writerModel: writingModel,
                 search: chatSearch,
+                evidenceStore: deps.evidenceStore,
                 fetchImpl: deps.fetchImpl,
                 resolveHost: deps.resolveHost,
                 rules: parsedRules.rules,
@@ -302,6 +312,8 @@ export async function runServe(deps: CliDeps): Promise<number> {
                 signal: deps.signal,
                 now: () => clock.now(),
                 secrets,
+                contextCompaction: deps.researchContextCompaction,
+                onResearchContextStats: deps.onResearchContextStats,
               }));
           const result = await execute(input);
           if (!traces.has(`data/traces/${input.jobId}.jsonl`)) {
@@ -321,15 +333,17 @@ export async function runServe(deps: CliDeps): Promise<number> {
 
   const injectedCheck = configured.ok ? readInjectedRunCheck(deps) : undefined;
   const runCheck =
-    !configured.ok || chatModel === undefined || chatSearch === undefined
+    !configured.ok || researchModel === undefined || writingModel === undefined || chatSearch === undefined
       ? undefined
       : async (input: CheckJobInput, hooks?: CheckProgressHooks): Promise<CheckRun> => {
           const result = await forwardRunCheck(
             injectedCheck,
             (item, next) =>
               runCheckJob(item, {
-                model: chatModel,
+                model: researchModel,
+                writerModel: writingModel,
                 search: chatSearch,
+                evidenceStore: deps.evidenceStore,
                 fetchImpl: deps.fetchImpl,
                 resolveHost: deps.resolveHost,
                 rules: parsedRules.rules,
@@ -338,6 +352,8 @@ export async function runServe(deps: CliDeps): Promise<number> {
                 now: () => clock.now(),
                 secrets,
                 onProgress: next?.onProgress,
+                contextCompaction: deps.researchContextCompaction,
+                onResearchContextStats: deps.onResearchContextStats,
               }),
             input,
             hooks,
@@ -402,6 +418,7 @@ export async function runServe(deps: CliDeps): Promise<number> {
     store,
     clock,
     userId: user.userId,
+    evidenceUserId: deps.evidenceUserId,
     random: Math.random,
     rules: parsedRules.rules,
     redactSecrets: secrets,
@@ -412,13 +429,20 @@ export async function runServe(deps: CliDeps): Promise<number> {
     runChat:
       chatModel === undefined
         ? undefined
-        : (input) =>
-            runChat(input, {
-              model: chatModel,
+        : (input) => {
+            const decision = decideChatTask(input, simpleChatRoutingEnabled);
+            const selected = decision.task === "simple_chat"
+              ? (deps.modelForTask?.("simple_chat") ?? chatModel)
+              : chatModel;
+            const key = input.auditTaskId ?? input.jobId;
+            deps.hosted?.onChat(key, "started");
+            return runChat(input, {
+              model: selected,
               rules: parsedRules.rules,
               trace: traceFor(input.jobId),
               now: () => clock.now(),
-            }),
+            }).finally(() => deps.hosted?.onChat(key, "finished"));
+          },
     runCheck,
     runBrief,
     runList,
@@ -436,7 +460,7 @@ export async function runServe(deps: CliDeps): Promise<number> {
     },
   });
   const scanner = createScanner({
-    sources: [...TIMER_SOURCES, briefingSource],
+    sources: [...TIMER_SOURCES, briefingSource].filter((source) => deps.hosted === undefined || source !== briefingSource),
     readData: readTimerData,
     rules: parsedRules.rules,
     nowMs: () => clock.now().getTime(),
@@ -454,6 +478,7 @@ export async function runServe(deps: CliDeps): Promise<number> {
     userId: user.userId,
     port,
     csrfToken,
+    guideStart: deps.hosted !== undefined,
     rules: parsedRules.rules,
     worker,
     undoState: {
@@ -475,6 +500,12 @@ export async function runServe(deps: CliDeps): Promise<number> {
   }
   deps.stdout(`Lumi 已启动:http://127.0.0.1:${port}(按 Ctrl+C 停止)\n`);
   worker.start();
+  if (deps.hosted !== undefined) {
+    // 收起或重启期间错过的「到期没做」补扫最近一次;同一次到点、同一条到期都只问一回
+    const at = clock.now().getTime();
+    for (const point of overdueSource.due(readTimerData(), at - 86_400_000, at, parsedRules.rules)) worker.enqueueTimer(point);
+    worker.kick();
+  }
   scanner.start();
   try {
     await waitForAbort(deps.signal);

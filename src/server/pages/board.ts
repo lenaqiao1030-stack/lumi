@@ -147,13 +147,19 @@ export function renderNewsBlock(body: string): string {
   ].join("");
 }
 
-export function renderBoardPage(input: Frame & { newsBody: string; drawer?: string; todos?: string; reminders?: string; goals?: string; suggestions?: string; bubble?: Bubble; greeting?: { hour: number; ready: number; decide: number; watching: number } }): string {
+/** 真实版第一次打开、什么都还没有时，先告诉你怎么开始 */
+function startSection(): string {
+  return `<section class="start"><h2>${escapeHtml(COPY.boardStartTitle)}</h2><p>${escapeHtml(COPY.boardStartText)}</p><p><a class="btn-primary" data-talk href="/chat">${escapeHtml(COPY.boardStartTalk)}</a></p></section>`;
+}
+
+export function renderBoardPage(input: Frame & { newsBody: string; drawer?: string; todos?: string; reminders?: string; goals?: string; suggestions?: string; bubble?: Bubble; greeting?: { hour: number; ready: number; decide: number; watching: number }; start?: boolean }): string {
   const g = input.greeting;
   const head = g === undefined
     ? `<h1>${escapeHtml(COPY.boardTitle)}</h1>`
-    : `<h1 class="board-hello">${escapeHtml(COPY.boardGreeting(g.hour))}，<em>${escapeHtml(COPY.boardGreetingTail)}</em></h1><p class="board-status">${escapeHtml(COPY.boardStatus(g.ready, g.decide, g.watching))}</p>`;
+    : `<h1 class="board-hello">${escapeHtml(COPY.boardGreeting(g.hour))}，<em>${escapeHtml(COPY.boardGreetingTail)}</em></h1><p class="board-status">${escapeHtml(input.start === true ? COPY.boardStart : COPY.boardStatus(g.ready, g.decide, g.watching))}</p>`;
   const body = [
     head,
+    input.start === true ? startSection() : "",
     input.reminders ?? renderReminders(),
     renderSuggestions(input.suggestions ?? ""),
     renderGoals(input.goals ?? ""),

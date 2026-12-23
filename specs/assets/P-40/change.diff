@@ -1,0 +1,248 @@
+diff --git a/src/cloud/db.ts b/src/cloud/db.ts
+index c0a9e26..7146640 100644
+--- a/src/cloud/db.ts
++++ b/src/cloud/db.ts
+@@ -26,7 +26,8 @@ export interface CloudDb {
+   deleteVisitor(visitorId: string): Promise<void>;
+   purgeVisitors(days: number): Promise<number>;
+   addUsage(day: string, tokens: number): Promise<number>;
+-  latestReport(): Promise<SharedReport | null>;
++  /** 最近几天的早报，新的在前；没生成成功的那天只是个记号，不是早报 */
++  recentReports(): Promise<SharedReport[]>;
+   saveReport(report: SharedReport): Promise<void>;
+ }
+ 
+@@ -139,9 +140,8 @@ export function createSupabaseDb(options: {
+     async addUsage(day, tokens) {
+       return z.number().parse(await call("记用量", "POST", "rpc/add_usage", { p_day: day, p_tokens: tokens }));
+     },
+-    async latestReport() {
+-      const rows = z.array(reportRow).parse(await call("读早报", "GET", "shared_reports?select=day,content&order=day.desc&limit=1"));
+-      return rows[0] ?? null;
++    async recentReports() {
++      return z.array(reportRow).parse(await call("读早报", "GET", "shared_reports?select=day,content&order=day.desc&limit=5"));
+     },
+     async saveReport(report) {
+       await call("存早报", "POST", "shared_reports?on_conflict=day", report, "resolution=merge-duplicates,return=minimal");
+@@ -159,7 +159,7 @@ export function createMemoryDb(invites: readonly MemoryInvite[]): CloudDb {
+   const visitors = new Map<string, { id: string; code: string; used: number }>();
+   const files = new Map<string, Map<string, string>>();
+   const usage = new Map<string, number>();
+-  let report: SharedReport | null = null;
++  const reports = new Map<string, string>();
+   const inviteOf = (code: string): MemoryInvite | undefined => invites.find((item) => item.code === code);
+   const byId = (id: string): { id: string; code: string; used: number } | undefined => [...visitors.values()].find((item) => item.id === id);
+   return {
+@@ -207,11 +207,11 @@ export function createMemoryDb(invites: readonly MemoryInvite[]): CloudDb {
+       usage.set(day, total);
+       return total;
+     },
+-    async latestReport() {
+-      return report;
++    async recentReports() {
++      return [...reports].map(([day, content]) => ({ day, content })).sort((a, b) => b.day.localeCompare(a.day)).slice(0, 5);
+     },
+     async saveReport(next) {
+-      report = next;
++      reports.set(next.day, next.content);
+     },
+   };
+ }
+diff --git a/src/cloud/main.ts b/src/cloud/main.ts
+index 9e3f99c..ffca897 100644
+--- a/src/cloud/main.ts
++++ b/src/cloud/main.ts
+@@ -64,6 +64,7 @@ function buildCloud(): CloudHandler | null {
+     model,
+     search,
+     secrets: [env.LUMI_LLM_API_KEY, env.LUMI_SEARCH_API_KEY, env.SUPABASE_SECRET_KEY],
++    log,
+   });
+   const handler = createCloudHandler({
+     db,
+diff --git a/src/cloud/reports.ts b/src/cloud/reports.ts
+index e60bb2a..a767c5a 100644
+--- a/src/cloud/reports.ts
++++ b/src/cloud/reports.ts
+@@ -9,10 +9,12 @@ import type { CloudDb, SharedReport } from "./db.js";
+ /** 全站每天只真实生成一份早报，所有访客共用。 */
+ 
+ const RETRY_MS = 30 * 60 * 1000;
++/** 开始生成前先占住当天这一行。一份早报约二十万 token，再试一次就会用光大家当天的额度，所以一天只试一次 */
++const TRIED = JSON.stringify({ tried: true });
+ 
+ export interface SharedReports {
+   latest(): Promise<SharedReport | null>;
+-  /** 今天的早报：没有就生成，正在生成就等它。生成失败返回 null，半小时内不再试 */
++  /** 今天的早报：没有就生成，正在生成就等它。没生成成功返回 null，当天不再试 */
+   today(): Promise<SharedReport | null>;
+ }
+ 
+@@ -20,6 +22,24 @@ export function reportIdOf(report: SharedReport): string {
+   return `${report.day}-ai`;
+ }
+ 
++function parseJson(content: string): unknown {
++  try {
++    return JSON.parse(content);
++  } catch {
++    return null;
++  }
++}
++
++/** 给日志看的失败原因：只有状态、数字和写作自己给的说明，不含网页和早报正文 */
++function describe(content: string | undefined): string {
++  const parsed = reportSchema.safeParse(content === undefined ? null : parseJson(content));
++  if (!parsed.success) return "没有写出早报";
++  const { status, cards, meta } = parsed.data;
++  const { searches, fetches, inputTokens, outputTokens, durationMs } = meta.stats;
++  const notes = meta.degradations.join("；").slice(0, 300);
++  return `状态 ${status}，${String(cards.length)} 条，搜索 ${String(searches)} 次，读网页 ${String(fetches)} 个，研究用 token ${String(inputTokens + outputTokens)}，${String(Math.round(durationMs / 1000))} 秒，说明：${notes || "无"}`;
++}
++
+ function usable(content: string): boolean {
+   try {
+     const parsed = reportSchema.safeParse(JSON.parse(content));
+@@ -30,12 +50,14 @@ function usable(content: string): boolean {
+ }
+ 
+ export function createSharedReports(options: {
+-  db: Pick<CloudDb, "latestReport" | "saveReport">;
++  db: Pick<CloudDb, "recentReports" | "saveReport">;
+   deps: Omit<CliDeps, "model" | "searchProvider" | "readFile" | "writeFile" | "listFiles" | "store" | "listen">;
+   model: ModelClient;
+   search: SearchProvider;
+   secrets: readonly string[];
++  log?: (text: string) => void;
+ }): SharedReports {
++  const log = options.log ?? ((): void => {});
+   let cached: SharedReport | null = null;
+   let running: Promise<SharedReport | null> | null = null;
+   let failedAt = Number.NEGATIVE_INFINITY;
+@@ -44,15 +66,28 @@ export function createSharedReports(options: {
+     const today = localDate(options.deps.now());
+     if (cached !== null && cached.day === today) return cached;
+     try {
+-      const found = await options.db.latestReport();
+-      if (found !== null && usable(found.content)) cached = found;
++      const found = (await options.db.recentReports()).find((report) => usable(report.content));
++      if (found !== undefined) cached = found;
+     } catch {
+       /* 读不到就用手上这份 */
+     }
+     return cached;
+   }
+ 
++  /** 先记下「今天试过了」再开始，中途重启也算数；记不上就不生成 */
++  async function claim(day: string): Promise<boolean> {
++    try {
++      if ((await options.db.recentReports()).some((report) => report.day === day)) return false;
++      await options.db.saveReport({ day, content: TRIED });
++      return true;
++    } catch {
++      log("早报没有开始：数据库不通");
++      return false;
++    }
++  }
++
+   async function generate(day: string): Promise<SharedReport | null> {
++    if (!(await claim(day))) return null;
+     const files = new Map<string, string>();
+     try {
+       await runDaily({
+@@ -70,11 +105,14 @@ export function createSharedReports(options: {
+         secrets: options.secrets,
+         userId: "me",
+       });
+-    } catch {
++    } catch (error) {
++      log(`早报没有生成：${error instanceof Error ? error.name : "未知错误"}`);
+       return null;
+     }
+     const content = files.get(`reports/${day}-ai.json`);
+-    if (content === undefined || !usable(content)) return null;
++    const usableContent = content !== undefined && usable(content);
++    log(`早报${usableContent ? "已生成" : "没有生成"}：${describe(content)}`);
++    if (!usableContent) return null;
+     const report = { day, content };
+     cached = report;
+     try {
+diff --git a/tests/cloud/cloud-parts.test.ts b/tests/cloud/cloud-parts.test.ts
+index d624725..fb49c1a 100644
+--- a/tests/cloud/cloud-parts.test.ts
++++ b/tests/cloud/cloud-parts.test.ts
+@@ -122,7 +122,7 @@ describe("P-37 真实版：数据库、额度、早报", () => {
+     const used = complete.mock.calls.length;
+     await reports.today();
+     expect(complete.mock.calls.length).toBe(used);
+-    expect((await db.latestReport())?.content).toBe(left?.content);
++    expect((await db.recentReports())[0]?.content).toBe(left?.content);
+ 
+     await withCloud(async ({ visitor }) => {
+       const clients: CloudClient[] = [visitor(), visitor()];
+@@ -133,4 +133,65 @@ describe("P-37 真实版：数据库、额度、早报", () => {
+       }
+     }, { db, reports });
+   });
++
++  it("P-40: 早报没生成成功时写明原因，当天不再试，重启也一样；看板仍显示前一天的早报", async () => {
++    const db = memoryDb();
++    const demo = createDemoModel({ today: () => "2026-12-22" });
++    const deps = {
++      env: MODEL_ENV,
++      stdout: () => {},
++      stderr: () => {},
++      writeTrace: () => {},
++      fetchImpl: createDemoFetch(),
++      resolveHost: resolveDemoHost,
++      signal: new AbortController().signal,
++    };
++    const at = (time: Date, model: { complete: typeof demo.complete }, log: (text: string) => void = () => {}) =>
++      createSharedReports({ db, model, search: createDemoSearch(), secrets: ["key-12345"], log, deps: { ...deps, now: () => time } });
++    const good = await at(NOW, demo).today();
++    expect(good?.day).toBe("2026-12-22");
++
++    const tomorrow = new Date(NOW.getTime() + 24 * 60 * 60 * 1000);
++    const logs: string[] = [];
++    const complete = vi.fn(async (): ReturnType<typeof demo.complete> => {
++      throw new Error("key-12345 模型接口返回 429");
++    });
++    const first = at(tomorrow, { complete }, (text) => logs.push(text));
++    expect(await first.today()).toBeNull();
++    expect(complete).toHaveBeenCalled();
++    expect(logs).toHaveLength(1);
++    expect(logs[0]).toContain("早报没有生成：状态 failed");
++    expect(logs[0]).not.toContain("key-12345");
++
++    const used = complete.mock.calls.length;
++    const restarted = at(new Date(tomorrow.getTime() + 2 * 60 * 60 * 1000), { complete });
++    expect(await restarted.today()).toBeNull();
++    expect(complete.mock.calls.length).toBe(used);
++    expect((await restarted.latest())?.day).toBe("2026-12-22");
++  });
++
++  it("P-40: 数据库不通时不生成早报", async () => {
++    const complete = vi.fn();
++    const down = async (): Promise<never> => {
++      throw new Error("down");
++    };
++    const reports = createSharedReports({
++      db: { recentReports: down, saveReport: down },
++      model: { complete },
++      search: createDemoSearch(),
++      secrets: [],
++      deps: {
++        env: MODEL_ENV,
++        stdout: () => {},
++        stderr: () => {},
++        writeTrace: () => {},
++        fetchImpl: createDemoFetch(),
++        resolveHost: resolveDemoHost,
++        signal: new AbortController().signal,
++        now: () => NOW,
++      },
++    });
++    expect(await reports.today()).toBeNull();
++    expect(complete).not.toHaveBeenCalled();
++  });
+ });

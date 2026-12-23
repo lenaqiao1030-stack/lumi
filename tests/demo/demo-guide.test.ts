@@ -40,14 +40,11 @@ describe("P-35 自动演示", () => {
     expect(read("public/lumi.js")).not.toContain("demo-guide");
   });
 
-  it("AC-4: 有自动播放、我来点和 0.5 到 3 倍的速度,共 8 步", () => {
+  it("AC-4: 能暂停、继续、重播,自己点页面时停下来等", () => {
     const js = read("public/demo-guide.js");
-    expect(js).toContain('button("自动播放", () => begin("auto"), true)');
-    expect(js).toContain('button("我来点，帮我填好字", () => begin("manual"))');
-    expect(js).toContain('range.min = "0.5"');
-    expect(js).toContain('range.max = "3"');
-    const steps = js.slice(js.indexOf("const STEPS = ["), js.indexOf("const ACTIONS"));
-    expect(steps.match(/^ {4}\["/gm)).toHaveLength(8);
+    for (const label of ["暂停", "继续", "重播", "真实和模拟"]) expect(js).toContain(`button("${label}"`);
+    expect(js).toContain('doc.addEventListener("pointerdown", hands, true)');
+    expect(js).toContain("if (!event.isTrusted || !st.playing || !running) return;");
   });
 
   it("AC-5: 「怎么样了？」在看板上变成泡泡", () => {

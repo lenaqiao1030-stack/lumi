@@ -1,7 +1,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { AppRequest, AppResponse } from "../server/handler.js";
-import { renderDemoBar } from "./bar.js";
+import { DEMO_ICON, renderDemoBar } from "./bar.js";
 import { seedDemo, untilAfterReview } from "./seed.js";
 import { createDemoSession, DEMO_PORT, readDemoAsset, type DemoSession } from "./session.js";
 import { decodeState, encodeState, STATE_CHUNK, STATE_CHUNKS, type DemoData, type DemoState } from "./state.js";
@@ -42,7 +42,7 @@ type Headers = Record<string, string | string[]>;
 export interface DemoHttpOptions {
   now?: () => Date;
   timeZone?: string;
-  /** 开场就有内容;新的自动播放上线后改成默认 */
+  /** 开场就有内容(默认);测试可以从空白开始 */
   seeded?: boolean;
 }
 
@@ -111,7 +111,7 @@ function injectBar(html: string, bar: string): string {
   if (open === -1) return html;
   const close = html.indexOf(">", open);
   if (close === -1) return html;
-  return html.slice(0, close + 1) + bar + html.slice(close + 1);
+  return html.slice(0, close + 1).replace("</head>", `${DEMO_ICON}</head>`) + bar + html.slice(close + 1);
 }
 
 export type DemoHttpHandler = ((req: IncomingMessage, res: ServerResponse) => Promise<void>) & {
@@ -166,7 +166,7 @@ export function createDemoHttpHandler(options: DemoHttpOptions = {}): DemoHttpHa
 
   function open(): { sid: string; entry: Entry } {
     const sid = randomBytes(16).toString("hex");
-    return { sid, entry: add(sid, null, null, options.seeded === true ? seedDemo(now()) : undefined) };
+    return { sid, entry: add(sid, null, null, options.seeded === false ? undefined : seedDemo(now())) };
   }
 
   /** 找到这位访客的数据:内存和 cookie 里哪份新用哪份,都没有就返回 null */

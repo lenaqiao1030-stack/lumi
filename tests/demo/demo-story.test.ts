@@ -1,4 +1,7 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { DEMO_NOTE, DEMO_SEGMENTS } from "../../src/demo/bar.js";
 import { STATE_CHUNK } from "../../src/demo/state.js";
 import { newsOrder } from "../../src/demo/story.js";
 import { URLS } from "../../src/demo/web.js";
@@ -9,6 +12,7 @@ afterEach(closeInstances);
 
 const TALK = "t_sharing00001";
 const REVIEW = "t_review000001";
+const guide = (): string => readFileSync(join(process.cwd(), "public/demo-guide.js"), "utf8");
 const row = (board: string, id: string): string => new RegExp(`<li[^>]*id="todo-${id}"[\\s\\S]*?</li>|id="todo-${id}"[\\s\\S]{0,900}`).exec(board)?.[0] ?? "";
 const kinds = (board: string): string[] => [...board.matchAll(/<article class="suggestion"[^>]*data-kind="(\w+)"/g)].map((match) => match[1] ?? "");
 const text = (board: string): string => board.replace(/<[^>]+>/g, "");
@@ -146,6 +150,26 @@ describe("P-46 演示剧情和开场", () => {
     expect(kinds(await press(visitor, "/demo-source/keep"))).toEqual([]);
     expect(kinds(await press(visitor, "/demo-source/open"))).toContain("source");
   }, 60_000);
+
+  it("AC-8: 自动播放从心跳开屏开始,有 7 段、一句说明、暂停继续和重播,没有旧的说明框和调速", () => {
+    const js = guide();
+    expect(DEMO_SEGMENTS).toHaveLength(7);
+    const steps = js.slice(js.indexOf("const STEPS = ["), js.indexOf("function ending()"));
+    expect([...new Set([...steps.matchAll(/^ {4}\[(\d), /gm)].map((match) => Number(match[1])))]).toEqual([0, 1, 2, 3, 4, 5, 6]);
+    expect(js).toContain('tell("intro", { ask: true })');
+    expect(js).toContain('const LENGTH = "约 95 秒"');
+    expect(js).toContain("查了 ${checks} 次");
+    for (const word of ["再看一遍", "自己来一遍", "问了一句「怎么样了？」，你跳过了"]) expect(js).toContain(word);
+    expect(js).not.toMatch(/type = "range"|type="range"|我来点，帮我填好字/);
+    expect(js).not.toMatch(/new Audio|\.mp3/);
+  });
+
+  it("AC-9: 「真实和模拟」写明哪些是真的、模拟的、只在演示里有的", async () => {
+    const page = await (await visit()).get("/");
+    for (const line of DEMO_NOTE) expect(page).toContain(line);
+    const all = DEMO_NOTE.join("");
+    for (const word of ["线上分享", "评审数据", "关注方向", "资料变了", "预设", "快进"]) expect(all).toContain(word);
+  });
 
   it("AC-10: 产品自己的看板没有演示才有的内容", async () => {
     const harness = createHarness();

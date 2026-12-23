@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { demoSteps } from "../../src/demo/bar.js";
+import { DEMO_SEGMENTS } from "../../src/demo/bar.js";
 import {
   confirmPendingCard,
   csrfFrom,
@@ -19,8 +19,8 @@ const FILE_SHA256: Record<string, string> = {
   "src/demo/web.ts": "18dceb126816821b7942ee11e86212cbe7569a6766b4f10093b33d5fcc4afb89",
   "src/demo/model.ts": "56fd130d7fa59545acd1c68f4d02d4d21421109478277713a286ec3317ba5494",
   "src/demo/session.ts": "adb1029f070f6e3a3db5d2d3eb5f1e0f57e71c302872f08afa92bd322cc19971",
-  "src/demo/http.ts": "e09ed9f3b4f5b641efcf3d562fc2c4f0dd54f38f01c961bbe6e5fea8052f75be",
-  "src/demo/bar.ts": "1b268e3825990e88399d5bf4f4cf0c4cee0ff44ec4e07a017e4c249d27b8527d",
+  "src/demo/http.ts": "032b49277f84f0d14f99cdf20c03bf4fa3f4597f7d907140d9489495249df2f7",
+  "src/demo/bar.ts": "8da8d2341c1d7cccbf7841462af0e8a38a4fa2c31705982e0826193fcc6c7e80",
   "src/demo/local.ts": "28bf6fe6195c28591a31b1479440eb3d327605db394e81b39793d108ec0a0a3c",
   "api/index.js": "f0646ea1f4ac077433d931e39bdb91e638e5a9e2cff053e1f014751243dfddf3",
   "vercel.json": "a7cf6ad9b4afe3eaa6045191edad3803c6d22eab02c5814c4c77d3ab08e4c30a",
@@ -246,10 +246,8 @@ describe("P-33 演示站", () => {
     180_000,
   );
 
-  it("AC-15: demoSteps 按开始日生成 8 条演示步骤", () => {
-    const steps = demoSteps("2026-12-21");
-    expect(steps).toHaveLength(8);
-    expect(steps[2]).toContain("12月30日前要报名 AI 开发者大会");
-    expect(steps[7]).toContain("大会1月20日上午 9 点开始");
+  it("AC-15: 自动播放分 7 段,每段有名字,除开屏外都有一句说明", () => {
+    expect(DEMO_SEGMENTS.map(([name]) => name)).toEqual(["心跳开屏", "早上好", "你来拍板", "AI 早报", "交代一句", "安静三天", "回看"]);
+    expect(DEMO_SEGMENTS.filter(([, line]) => line === "")).toHaveLength(1);
   });
 });

@@ -47,11 +47,25 @@ function worstInputRate(rate: ModelMoneyRate): number {
   return Math.max(rate.inputMicrosPerMillion, rate.cachedInputMicrosPerMillion, rate.cacheWriteMicrosPerMillion);
 }
 
-/** 请求 JSON 的 UTF-8 字节数作为输入 token 上界；缓存按最贵输入类别预留。 */
-export function reserveModelMicros(policy: MoneyCostPolicy | undefined, provider: string, modelId: string | undefined, cacheTtl: "5m" | "1h" | undefined, requestBytes: number, maxOutputTokens: number): number | null {
+/** 预留按 2 字节 1 个输入 token 算；线上 20 次实测最密的一次是 3.44 字节 1 个（P-57） */
+export function reserveInputTokens(requestBytes: number): number {
+  return Math.ceil(requestBytes / 2);
+}
+
+function boundMicros(policy: MoneyCostPolicy | undefined, provider: string, modelId: string | undefined, cacheTtl: "5m" | "1h" | undefined, inputTokens: number, maxOutputTokens: number): number | null {
   const rate = policy?.models[provider];
   if (rate === undefined || modelId !== rate.modelId || (cacheTtl ?? null) !== rate.cacheTtl) return null;
-  return priced(requestBytes, worstInputRate(rate)) + priced(maxOutputTokens, rate.outputMicrosPerMillion);
+  return priced(inputTokens, worstInputRate(rate)) + priced(maxOutputTokens, rate.outputMicrosPerMillion);
+}
+
+/** 调用前占多少钱。输入按最贵的类别算；实际可能超过它，但超不过天花板 */
+export function reserveModelMicros(policy: MoneyCostPolicy | undefined, provider: string, modelId: string | undefined, cacheTtl: "5m" | "1h" | undefined, requestBytes: number, maxOutputTokens: number): number | null {
+  return boundMicros(policy, provider, modelId, cacheTtl, reserveInputTokens(requestBytes), maxOutputTokens);
+}
+
+/** 天花板：1 字节最多 1 个输入 token。实付超过它，说明单价或计费方式配错了 */
+export function ceilingModelMicros(policy: MoneyCostPolicy | undefined, provider: string, modelId: string | undefined, cacheTtl: "5m" | "1h" | undefined, requestBytes: number, maxOutputTokens: number): number | null {
+  return boundMicros(policy, provider, modelId, cacheTtl, requestBytes, maxOutputTokens);
 }
 
 export function actualModelMicros(policy: MoneyCostPolicy | undefined, provider: string, modelId: string | undefined, cacheTtl: "5m" | "1h" | undefined, response: ModelResponse): number | null {

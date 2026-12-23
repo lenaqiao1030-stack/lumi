@@ -56,7 +56,7 @@
 
 ### 3.3 预算
 
-`wrapModelAttempt` 认调用方给的 `maxOutputTokens`:比全站上限小时,按请求体字节数加这个上限预留,不再按整句对话预留。没给的调用不变。
+`wrapModelAttempt` 认调用方给的 `maxOutputTokens`:比全站上限小时,按请求体字节数的一半(P-57)加这个上限预留,不再按整句对话预留。没给的调用不变。
 
 ## 4. 验收标准
 

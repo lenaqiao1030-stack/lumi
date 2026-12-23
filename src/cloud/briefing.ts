@@ -107,7 +107,7 @@ export async function writeBriefing(options: BriefingOptions): Promise<BriefingO
   const ok = report.status !== "failed" && report.cards.length > 0;
   const reason = reasonOf(gathered, written);
   const micros = options.price === undefined ? null : costMicros(options.price, gathered, calls, written.error, maxOutputTokens);
-  const unknown = calls.filter((call) => call.response === null).length;
+  const unknown = calls.filter((call) => call.response === null && !notSent(written.error)).length;
   const line = [
     ok ? `早报已生成：状态 ${report.status}，${String(report.cards.length)} 条` : `早报没有生成：状态 failed，原因：${reason || "不明"}`,
     `搜索 ${String(gathered.searches)} 次（${String(gathered.hits)} 条结果）`,

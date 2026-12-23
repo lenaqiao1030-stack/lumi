@@ -1,6 +1,24 @@
 # usage_overrun 人工恢复
 
-`usage_overrun` 表示供应商报告的实际用量超过调用前预留。系统会跨日、跨重启停止新的付费调用；恢复不是清零预算，而是受权运维在核账后的显式确认。
+`usage_overrun` 表示供应商报告的实际用量超过天花板（请求体 1 字节 1 个输入 token，加输出上限）。正常计费到不了这个数，出现就说明计费方式和配置不一致。系统会跨日、跨重启停止新的付费调用；恢复不是清零预算，而是受权运维在核账后的显式确认。
+
+## 只超过预留，不用恢复
+
+预留按 2 字节 1 个输入 token 算（P-57）。实际超过预留、没超过天花板时，系统按实际记账，不停用，也不产生事故。审计里的 `overrunTokens`、`costOverrunMicros` 是超出的部分。
+
+代价：一份邀请最多可能多花「最后一次调用」的差额，之后的调用照样被拦；同时有几次没结算，或有几次用量不明，就是这几次的差额加起来。一次调用的差额最大是「请求字节数 ÷ 2 × 输入单价」：3 元的邀请理论上不到 2.73 元，一次读满 10 个网页的研究最多 1.6 元，按线上实测的密度是 0 元。
+
+这条查询如果经常有结果，说明预留公式该调了：
+
+```sql
+select created_at, reserved_tokens, actual_tokens, reserved_cost_micros, actual_cost_micros
+from public.usage_reservations
+where status = 'settled' and error_code is null
+  and (actual_tokens > reserved_tokens or actual_cost_micros > reserved_cost_micros)
+order by created_at desc;
+```
+
+应用没传天花板时（旧版本），超过预留仍按天花板处理，会停用。
 
 ## 前提
 
@@ -43,9 +61,9 @@ select public.recover_usage_guard(
 
 若迁移或应用需要回退：先关闭真实模式并回退应用，再执行 `supabase/rollback/0003_lumi_usage_guard_recovery.sql`。回退脚本不删除费用证据，只把全部历史事故恢复为 fail-closed 并移除恢复入口。
 
-## 金额超过预留（cost_overrun）
+## 金额超过天花板（cost_overrun）
 
-供应商实付超过预留金额时，记录的 `error_code` 是 `cost_overrun`，所有带金额上限的调用都会停。它没有恢复函数，因为正常情况下不会发生：出现就说明单价或计费方式和配置不一致。先核对账单并改正价格配置，再由受权运维执行：
+供应商实付超过金额天花板时，记录的 `error_code` 是 `cost_overrun`，所有带金额上限的调用都会停。它没有恢复函数，因为正常情况下不会发生：出现就说明单价或计费方式和配置不一致。先核对账单并改正价格配置，再由受权运维执行：
 
 ```sql
 update public.usage_reservations

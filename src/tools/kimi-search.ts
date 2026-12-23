@@ -1,7 +1,7 @@
 import type { SearchHit, SearchProvider } from "./search-provider.js";
 import { z } from "zod";
 import { ModelConfigError, joinEndpoint, redactSecret } from "../model/openai-compatible.js";
-import { markCallNotSent } from "../billing/call-boundary.js";
+import { markCallNotSent, markIfRejected } from "../billing/call-boundary.js";
 
 export interface KimiSearchConfig {
   baseUrl: string;
@@ -179,7 +179,7 @@ export function createKimiSearchProvider(config: KimiSearchConfig): SearchProvid
       }
 
       if (!response.ok) {
-        throw httpError(response.status, raw, secret);
+        throw markIfRejected(httpError(response.status, raw, secret));
       }
       return parseSearchResponse(raw, secret, response.status);
     },

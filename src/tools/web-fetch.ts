@@ -24,6 +24,8 @@ export interface FetchDeps {
   now(): Date;
   /** 把网页变成文字；不传时去掉标签、保留全部文字 */
   toText?: (html: string) => { text: string; truncated: boolean };
+  /** 正文最多给多少字；不传时按转换自己的上限 */
+  maxChars?: number;
   /** 读到正文时给出转换前的原文；只供前后比对，不进模型 */
   onBody?(url: string, body: { text: string; html: boolean }): void;
 }
@@ -254,12 +256,13 @@ async function fetchFollow(
     const decoded = new TextDecoder("utf-8", { fatal: false }).decode(body.bytes);
     deps.onBody?.(startUrl, { text: decoded, html: HTML_TYPES.has(type) });
     const converted = HTML_TYPES.has(type) ? (deps.toText ?? htmlToText)(decoded) : limitText(decoded);
+    const cut = deps.maxChars !== undefined && converted.text.length > deps.maxChars;
     return {
       content: formatPage({
         url: current,
         fetchedAt: deps.now().toISOString(),
-        body: converted.text,
-        truncated: converted.truncated,
+        body: cut ? converted.text.slice(0, deps.maxChars) : converted.text,
+        truncated: cut || converted.truncated,
       }),
       trust: "untrusted",
     };

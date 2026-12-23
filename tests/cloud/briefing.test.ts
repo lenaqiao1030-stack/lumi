@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { ModelClient } from "../../src/agent/index.js";
-import { actualModelMicros, reserveModelMicros, validateMoneyCostPolicy } from "../../src/billing/cost.js";
+import { markCallRejected } from "../../src/billing/call-boundary.js";
+import { actualModelMicros, ceilingModelMicros, validateMoneyCostPolicy } from "../../src/billing/cost.js";
 import { TOTAL_MS, writeBriefing, type BriefingPrice } from "../../src/cloud/briefing.js";
 import { createBriefingSchedule, dueAt } from "../../src/cloud/briefing-schedule.js";
 import { createBudget } from "../../src/cloud/budget.js";
@@ -19,7 +20,7 @@ const POLICY = validateMoneyCostPolicy({
 });
 const PRICE: BriefingPrice = {
   actual: (response) => actualModelMicros(POLICY, "original", "m", "5m", response),
-  upperBound: (bytes, output) => reserveModelMicros(POLICY, "original", "m", "5m", bytes, output),
+  upperBound: (bytes, output) => ceilingModelMicros(POLICY, "original", "m", "5m", bytes, output),
   searchMicros: POLICY.searchMaxMicros,
 };
 const HITS = TOPICS.map((_, index) => hit(index));
@@ -218,13 +219,16 @@ describe("P-50 线上早报", () => {
     await reportsWith({ now, log }).today();
     // 3×0.03 + 6000×13/1e6 + 3000×68/1e6
     expect(lines[0]).toMatch(/^早报已生成：状态 complete，4 条，搜索 3 次（30 条结果），读到 8\/8 页，模型 1 次，输入 6000 token，输出 3000 token，约 0\.372 元，用时 \d+ 秒$/);
-    await reportsWith({ now, log, complete: async () => { throw new ModelHttpError("模型接口返回 429: secret-key-1 正文", 429); } }).today();
-    expect(lines[1]).toMatch(/^早报没有生成：状态 failed，原因：模型接口返回 429，搜索 3 次.*模型 1 次.*1 次没拿到用量，金额按上限算，约 0\.79\d 元/);
+    await reportsWith({ now, log, complete: async () => { throw new ModelHttpError("模型接口返回 500: secret-key-1 正文", 500); } }).today();
+    expect(lines[1]).toMatch(/^早报没有生成：状态 failed，原因：模型接口返回 500，搜索 3 次.*模型 1 次.*1 次没拿到用量，金额按上限算，约 0\.79\d 元/);
     await reportsWith({ now, log, hits: [] }).today();
     expect(lines[2]).toMatch(/原因：没有找到资料，搜索 3 次（0 条结果），读到 0\/0 页，模型 0 次.*约 0\.090 元/);
     await reportsWith({ now, log, complete: async () => answer("", { truncated: true }) }).today();
     expect(lines[3]).toMatch(/模型 2 次.*2 次输出被截断/);
-    expect(lines).toHaveLength(4);
+    // P-57 AC-9: 对方拒绝的那次不花钱，只剩 3 次搜索的钱
+    await reportsWith({ now, log, complete: async () => { throw markCallRejected(new ModelHttpError("模型接口返回 429: secret-key-1 正文", 429)); } }).today();
+    expect(lines[4]).toMatch(/模型接口返回 429.*模型 1 次，输入 0 token，输出 0 token，约 0\.090 元/);
+    expect(lines).toHaveLength(5);
     expect(lines.join("\n")).not.toMatch(/secret-key-1|虚构公司|正文/);
   });
 

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ModelUsage } from "../../src/agent/types.js";
-import { actualModelMicros, reserveModelMicros, validateMoneyCostPolicy } from "../../src/billing/cost.js";
+import { actualModelMicros, ceilingModelMicros, reserveModelMicros, validateMoneyCostPolicy } from "../../src/billing/cost.js";
 
 const policy = validateMoneyCostPolicy({
   id: "official-kimi-2026-12-23",
@@ -19,7 +19,8 @@ const policy = validateMoneyCostPolicy({
 
 describe("P-43 人民币微元成本上界", () => {
   it("AC-13: 请求前按最贵输入类别和含推理的输出上限预留", () => {
-    expect(reserveModelMicros(policy, "original", "kimi-k3.1-pro", "5m", 100, 50)).toBe(400);
+    expect(reserveModelMicros(policy, "original", "kimi-k3.1-pro", "5m", 100, 50)).toBe(300);
+    expect(ceilingModelMicros(policy, "original", "kimi-k3.1-pro", "5m", 100, 50)).toBe(400);
     expect(reserveModelMicros(policy, "original", "kimi-k3.1-pro", "1h", 100, 50)).toBeNull();
     expect(reserveModelMicros(policy, "unknown", "kimi-k3.1-pro", "5m", 100, 50)).toBeNull();
   });

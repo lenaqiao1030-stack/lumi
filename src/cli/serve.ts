@@ -284,6 +284,7 @@ export async function runServe(deps: CliDeps): Promise<number> {
                 now: () => clock.now(),
                 secrets,
                 contextCompaction: deps.researchContextCompaction,
+                limits: deps.researchLimits,
                 onResearchContextStats: deps.onResearchContextStats,
               }));
           const result = await execute(input);
@@ -323,6 +324,7 @@ export async function runServe(deps: CliDeps): Promise<number> {
                 now: () => clock.now(),
                 secrets,
                 contextCompaction: deps.researchContextCompaction,
+                limits: deps.researchLimits,
                 onResearchContextStats: deps.onResearchContextStats,
               }));
           const result = await execute(input);
@@ -363,6 +365,7 @@ export async function runServe(deps: CliDeps): Promise<number> {
                 secrets,
                 onProgress: next?.onProgress,
                 contextCompaction: deps.researchContextCompaction,
+                limits: deps.researchLimits,
                 onResearchContextStats: deps.onResearchContextStats,
               };
               return recheck === undefined ? runCheckJob(item, checkDeps) : runRecheck(item, checkDeps, recheckNotes, recheck);

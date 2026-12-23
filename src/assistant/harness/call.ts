@@ -16,6 +16,7 @@ export interface CallDeps {
   trace: TraceSink;
   signal?: AbortSignal;
   now: () => Date;
+  auditTaskId?: string;
 }
 
 const OUTPUT_LIMIT = 4000;
@@ -155,6 +156,7 @@ async function runCall<T>(
   const messages: Message[] = [{ role: "user", content: ctx.user }];
   const instruction = formatInstruction(schema);
   const system = systemWithFormat(ctx.system, instruction);
+  const auditTaskId = deps.auditTaskId ?? crypto.randomUUID();
 
   let attemptStarted = clockMs(deps.now);
   const fail = (reason: FailReason, detail: string): CallResult<T> => {
@@ -201,6 +203,7 @@ async function runCall<T>(
             messages,
             tools: [],
             signal,
+            auditTaskId,
           }),
           signal,
         );

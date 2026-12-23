@@ -1,9 +1,14 @@
 import type { Message, ModelClient, ModelResponse, ToolCall, ToolDefinition } from "../agent/types.js";
+import { markCallNotSent } from "../billing/call-boundary.js";
 import { z } from "zod";
 
 const REASONING_EFFORTS = ["low", "high", "max"] as const;
+const THINKING_MODES = ["enabled", "disabled", "auto"] as const;
+const CACHE_TTLS = ["5m", "1h"] as const;
 
-type ReasoningEffort = (typeof REASONING_EFFORTS)[number];
+export type ReasoningEffort = (typeof REASONING_EFFORTS)[number];
+export type ThinkingMode = (typeof THINKING_MODES)[number];
+export type PromptCacheTtl = (typeof CACHE_TTLS)[number];
 
 export interface OpenAICompatibleConfig {
   baseUrl: string;
@@ -11,6 +16,11 @@ export interface OpenAICompatibleConfig {
   model: string;
   fetchImpl: typeof fetch;
   reasoningEffort?: ReasoningEffort;
+  thinkingMode?: ThinkingMode;
+  promptCacheKey?: string;
+  promptCacheTtl?: PromptCacheTtl;
+  /** Kimi K3 使用包含推理 token 的 max_completion_tokens；其他兼容接口沿用 max_tokens。 */
+  outputTokenField?: "max_tokens" | "max_completion_tokens";
 }
 
 export class ModelConfigError extends Error {
@@ -65,8 +75,19 @@ const completionSchema = z.object({
     )
     .min(1),
   usage: z.object({
-    prompt_tokens: z.number(),
-    completion_tokens: z.number(),
+    prompt_tokens: z.number().int().nonnegative(),
+    completion_tokens: z.number().int().nonnegative(),
+    cached_tokens: z.number().int().nonnegative().optional(),
+    prompt_cache_hit_tokens: z.number().int().nonnegative().optional(),
+    prompt_tokens_details: z
+      .object({
+        cached_tokens: z.number().int().nonnegative().optional(),
+        cache_write_tokens: z.number().int().nonnegative().optional(),
+      })
+      .optional(),
+    completion_tokens_details: z
+      .object({ reasoning_tokens: z.number().int().nonnegative().optional() })
+      .optional(),
   }),
 });
 
@@ -74,6 +95,14 @@ const FORGED_TOOL_TAG = /untrusted_tool_output/gi;
 
 function isReasoningEffort(value: unknown): value is ReasoningEffort {
   return typeof value === "string" && (REASONING_EFFORTS as readonly string[]).includes(value);
+}
+
+function isThinkingMode(value: unknown): value is ThinkingMode {
+  return typeof value === "string" && (THINKING_MODES as readonly string[]).includes(value);
+}
+
+function isCacheTtl(value: unknown): value is PromptCacheTtl {
+  return typeof value === "string" && (CACHE_TTLS as readonly string[]).includes(value);
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -121,6 +150,18 @@ function validateConfig(config: OpenAICompatibleConfig): string {
   }
   if (config.reasoningEffort !== undefined && !isReasoningEffort(config.reasoningEffort)) {
     throw configError(secret, "reasoningEffort 只能是 low、high 或 max");
+  }
+  if (config.thinkingMode !== undefined && !isThinkingMode(config.thinkingMode)) {
+    throw configError(secret, "thinkingMode 不受支持");
+  }
+  if (config.promptCacheKey !== undefined && config.promptCacheKey.length === 0) {
+    throw configError(secret, "promptCacheKey 不能为空");
+  }
+  if (config.promptCacheTtl !== undefined && !isCacheTtl(config.promptCacheTtl)) {
+    throw configError(secret, "promptCacheTtl 只能是 5m 或 1h");
+  }
+  if (config.outputTokenField !== undefined && !["max_tokens", "max_completion_tokens"].includes(config.outputTokenField)) {
+    throw configError(secret, "outputTokenField 不受支持");
   }
   return secret;
 }
@@ -216,6 +257,7 @@ function requestBody(
   messages: readonly Message[],
   tools: readonly ToolDefinition[],
   secret: string,
+  maxOutputTokens?: number,
 ): Record<string, unknown> {
   const body: Record<string, unknown> = {
     model: config.model,
@@ -224,9 +266,19 @@ function requestBody(
   if (isReasoningEffort(config.reasoningEffort)) {
     body.reasoning_effort = config.reasoningEffort;
   }
+  if (isThinkingMode(config.thinkingMode)) {
+    body.thinking = { type: config.thinkingMode };
+  }
+  if (config.promptCacheKey !== undefined) {
+    body.prompt_cache_key = config.promptCacheKey;
+  }
+  if (isCacheTtl(config.promptCacheTtl)) {
+    body.prompt_cache_options = { mode: "implicit", ttl: config.promptCacheTtl };
+  }
   if (tools.length > 0) {
     body.tools = tools.map((tool) => convertTool(tool, secret));
   }
+  if (maxOutputTokens !== undefined) body[config.outputTokenField ?? "max_tokens"] = maxOutputTokens;
   return body;
 }
 
@@ -289,13 +341,27 @@ function parseCompletion(raw: string, secret: string): ModelResponse {
     name: call.function.name,
     input: parseArguments(call.function.arguments),
   }));
+  const usage = parsed.data.usage;
+  const cachedInputTokens =
+    usage.prompt_tokens_details?.cached_tokens ??
+    usage.prompt_cache_hit_tokens ??
+    usage.cached_tokens;
+  const cacheWriteInputTokens = usage.prompt_tokens_details?.cache_write_tokens;
+  if ((cachedInputTokens ?? 0) + (cacheWriteInputTokens ?? 0) > usage.prompt_tokens) {
+    throw responseError("模型响应的缓存 token 超过输入 token", secret);
+  }
+  const modelUsage: ModelResponse["usage"] = {
+    inputTokens: usage.prompt_tokens,
+    outputTokens: usage.completion_tokens,
+  };
+  if (cachedInputTokens !== undefined) modelUsage.cachedInputTokens = cachedInputTokens;
+  if (cacheWriteInputTokens !== undefined) modelUsage.cacheWriteInputTokens = cacheWriteInputTokens;
+  const reasoningTokens = usage.completion_tokens_details?.reasoning_tokens;
+  if (reasoningTokens !== undefined) modelUsage.reasoningTokens = reasoningTokens;
   const result: ModelResponse = {
     text: message.content ?? "",
     toolCalls,
-    usage: {
-      inputTokens: parsed.data.usage.prompt_tokens,
-      outputTokens: parsed.data.usage.completion_tokens,
-    },
+    usage: modelUsage,
   };
   const reasoning = message.reasoning_content;
   if (typeof reasoning === "string" && reasoning.length > 0) {
@@ -314,10 +380,19 @@ function rethrowTransport(error: unknown, signal: AbortSignal, secret: string): 
 export function createOpenAICompatibleClient(config: OpenAICompatibleConfig): ModelClient {
   const secret = validateConfig(config);
   return {
+    requestBytes(req) {
+      return Buffer.byteLength(JSON.stringify(requestBody(config, req.system, req.messages, req.tools, secret)));
+    },
     async complete(req) {
-      const url = joinEndpoint(config.baseUrl, "/chat/completions");
-      // 请求体里的 schema 错误是配置错误,不能被下面的网络错误包装吞掉。
-      const body = JSON.stringify(requestBody(config, req.system, req.messages, req.tools, secret));
+      let url: string;
+      let body: string;
+      try {
+        url = joinEndpoint(config.baseUrl, "/chat/completions");
+        // 请求体里的 schema 错误发生在 fetch 边界之前，可安全释放本次预留。
+        body = JSON.stringify(requestBody(config, req.system, req.messages, req.tools, secret, req.maxOutputTokens));
+      } catch (error) {
+        throw markCallNotSent(error);
+      }
       let response: Response;
       try {
         response = await config.fetchImpl(url, {

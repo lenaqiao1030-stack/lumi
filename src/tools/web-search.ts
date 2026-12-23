@@ -32,6 +32,7 @@ export function createWebSearchTool(
         const hits = await provider.search(input.query, {
           maxResults: input.maxResults,
           signal: ctx.signal,
+          auditTaskId: ctx.runId,
         });
         if (hits.length === 0) {
           return { content: "无结果", trust: "untrusted" };

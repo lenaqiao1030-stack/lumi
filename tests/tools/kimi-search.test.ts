@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { ModelConfigError } from "../../src/model/openai-compatible.js";
+import { isCallNotSent } from "../../src/billing/call-boundary.js";
 import { createWebSearchTool } from "../../src/tools/web-search.js";
 import { SearchHttpError, createKimiSearchProvider } from "../../src/tools/kimi-search.js";
 import {
@@ -27,6 +28,18 @@ function searchProvider(
 }
 
 describe("createKimiSearchProvider", () => {
+  it("P-43 AC-14: 本地搜索参数失败在 fetch 前标记未出网", async () => {
+    const { provider, calls } = searchProvider(() => jsonResponse(200, { search_results: [] }));
+    let caught: unknown;
+    try {
+      await provider.search("q", { maxResults: 0, signal: new AbortController().signal });
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toBeInstanceOf(ModelConfigError);
+    expect(isCallNotSent(caught)).toBe(true);
+    expect(calls).toHaveLength(0);
+  });
   it("AC-11: 搜索请求 URL、请求头与请求体字段按 3.3", async () => {
     const signal = new AbortController().signal;
     const { provider, calls } = searchProvider(() =>

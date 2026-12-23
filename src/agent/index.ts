@@ -10,6 +10,7 @@ export type {
   Message,
   ModelClient,
   ModelResponse,
+  ModelUsage,
   PreToolDecision,
   RunResult,
   SideEffect,

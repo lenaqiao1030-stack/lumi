@@ -56,6 +56,8 @@ export const COPY = {
   newsTitle: "AI 早报",
   newsEmpty: "今天的早报还没生成。",
   newsFailed: "新闻生成失败",
+  newsWriting: "今天的早报正在写，过几分钟再来看。",
+  newsWritingOlder: (day: string) => "先看 " + day + "的。",
   drawerForYou: "与你的关系",
   drawerUncertain: "还不确定的是",
   drawerSources: "来源",

@@ -3,7 +3,7 @@ import { lookup } from "node:dns/promises";
 import { createServer } from "node:http";
 import { z } from "zod";
 import { InMemoryEvidenceStore } from "../assistant/harness/evidence.js";
-import { validateMoneyCostPolicy, type ModelMoneyRate, type MoneyCostPolicy } from "../billing/cost.js";
+import { actualModelMicros, reserveModelMicros, validateMoneyCostPolicy, type ModelMoneyRate, type MoneyCostPolicy } from "../billing/cost.js";
 import { createDemoHttpHandler } from "../demo/http.js";
 import { readDemoAsset } from "../demo/session.js";
 import {
@@ -14,6 +14,8 @@ import {
 } from "../model/index.js";
 import { createKimiSearchProvider } from "../tools/index.js";
 import { modelAttemptLog } from "./attempt-log.js";
+import { createBriefingSchedule } from "./briefing-schedule.js";
+import { DEFAULT_OUTPUT_TOKENS } from "./briefing.js";
 import { createBudget } from "./budget.js";
 import { parseCloudContextCompaction } from "./context-compaction.js";
 import { createSupabaseDb } from "./db.js";
@@ -57,6 +59,9 @@ const envSchema = z.object({
   LUMI_MAX_QUEUE: z.coerce.number().int().min(1).max(500).optional(),
   LUMI_QUEUE_WAIT_MS: z.coerce.number().int().min(100).max(60_000).optional(),
   LUMI_BRIEFING_UTC_HOUR: z.coerce.number().int().min(0).max(23).optional(),
+  LUMI_BRIEFING_REASONING_EFFORT: z.enum(["low", "high", "max"]).default("low"),
+  // 只能调低：调高就超出一天 1.7 元的上限（P-50）
+  LUMI_BRIEFING_MAX_OUTPUT_TOKENS: z.coerce.number().int().min(1_000).max(DEFAULT_OUTPUT_TOKENS).default(DEFAULT_OUTPUT_TOKENS),
   LUMI_EVIDENCE_CACHE_ENTRIES: z.coerce.number().int().min(1).max(10_000).optional(),
   LUMI_COST_POLICY_ID: z.string().regex(/^[a-zA-Z0-9._:-]{3,100}$/).optional(),
   LUMI_ORIGINAL_INPUT_MICROS_PER_MILLION: z.coerce.number().int().nonnegative().optional(),
@@ -255,26 +260,44 @@ function buildCloud(): CloudHandler | null {
     LUMI_SIMPLE_TASK_ROUTING_ENABLED: env.LUMI_SIMPLE_TASK_ROUTING_ENABLED,
   };
   const quiet = (): void => {};
-  const backgroundModels = modelsFor(null, "background");
+  // 早报单独一个客户端：思考档位只影响它自己；不换备用模型，一天最多问两次
+  const briefingCacheTtl = env.LUMI_LLM_PROVIDER === "kimi" ? ("5m" as const) : undefined;
+  const briefingMetadata = { modelId: env.LUMI_LLM_MODEL, ...(briefingCacheTtl === undefined ? {} : { cacheTtl: briefingCacheTtl }) };
+  const rawBriefing = createProviderClient({
+    provider: env.LUMI_LLM_PROVIDER,
+    baseUrl: env.LUMI_LLM_BASE_URL,
+    apiKey: env.LUMI_LLM_API_KEY,
+    model: env.LUMI_LLM_MODEL,
+    fetchImpl: fetch,
+    reasoning: env.LUMI_BRIEFING_REASONING_EFFORT,
+    ...(briefingCacheTtl === undefined ? {} : { cache: { ttl: briefingCacheTtl } }),
+  });
+  const briefingModels = createTaskModelRouter({
+    defaultProvider: "original",
+    providers: [{ id: "original", role: "original", client: budget.wrapModelAttempt(null, "background", "original", rawBriefing, briefingMetadata) }],
+    onAttempt: attemptAudit,
+  });
+  const briefingPolicy = moneyCostPolicy;
   const reports = createSharedReports({
     db,
     deps: { env: modelEnv, stdout: quiet, stderr: quiet, writeTrace: quiet, fetchImpl: fetch, resolveHost, signal: new AbortController().signal, now },
-    model: backgroundModels.forTask("research"),
+    model: briefingModels.forTask("final_writing"),
     search: budget.wrapSearch(null, "background", rawSearch),
     secrets: [env.LUMI_LLM_API_KEY, env.LUMI_SEARCH_API_KEY, env.SUPABASE_SECRET_KEY],
+    maxOutputTokens: env.LUMI_BRIEFING_MAX_OUTPUT_TOKENS,
+    ...(briefingPolicy === undefined ? {} : {
+      price: {
+        actual: (response) => actualModelMicros(briefingPolicy, "original", briefingMetadata.modelId, briefingCacheTtl, response),
+        upperBound: (requestBytes, maxOutputTokens) => reserveModelMicros(briefingPolicy, "original", briefingMetadata.modelId, briefingCacheTtl, requestBytes, maxOutputTokens),
+        searchMicros: briefingPolicy.searchMaxMicros,
+      },
+    }),
     log,
   });
   if (env.LUMI_BRIEFING_UTC_HOUR !== undefined) {
-    let checkedHour = "";
-    const scheduleReport = (): void => {
-      const at = now();
-      const key = `${at.toISOString().slice(0, 13)}:${String(env.LUMI_BRIEFING_UTC_HOUR)}`;
-      if (at.getUTCHours() !== env.LUMI_BRIEFING_UTC_HOUR || checkedHour === key) return;
-      checkedHour = key;
-      void reports.today().catch(() => {});
-    };
-    scheduleReport();
-    setInterval(scheduleReport, 10 * 60 * 1000).unref();
+    const schedule = createBriefingSchedule({ utcHour: env.LUMI_BRIEFING_UTC_HOUR, now, reports });
+    void schedule.tick();
+    setInterval(() => void schedule.tick(), 5 * 60 * 1000).unref();
   } else {
     log("真实版早报调度未开启；打开邀请或看板不会触发早报费用");
   }

@@ -11,9 +11,9 @@ const SUMMARY_MAX = 60;
 const STYLE_INTRO =
   "以下是语气与取舍的范文,只学写法;其中的事实、数字与人物不得出现在你的输出里";
 
-const EMPTY_SUMMARY = "今天没有找到可用的材料";
-const FAILED_SUMMARY = "今日简报生成失败";
-const DEGRADED_SUMMARY = "今日 AI 要闻(部分内容未通过校验)";
+export const EMPTY_SUMMARY = "今天没有找到可用的材料";
+export const FAILED_SUMMARY = "今日简报生成失败";
+export const DEGRADED_SUMMARY = "今日 AI 要闻(部分内容未通过校验)";
 const JSON_ERROR = "输出不是合法的 JSON";
 const RETRY_HEADER = "上一次输出有以下问题,请整份重写,只输出 JSON:";
 
@@ -42,7 +42,7 @@ export const WRITER_SYSTEM_PROMPT = [
   ...STYLE_EXAMPLES,
 ].join("\n\n");
 
-interface BaseStats {
+export interface BaseStats {
   searches: number;
   fetches: number;
   inputTokens: number;
@@ -60,15 +60,15 @@ interface WriteReportOptions {
   userId: string;
 }
 
-type Stats = Report["meta"]["stats"];
+export type Stats = Report["meta"]["stats"];
 
-interface WriterDraft {
+export interface WriterDraft {
   summary: unknown;
   cards: unknown;
   sources: unknown;
 }
 
-interface KeptCard {
+export interface KeptCard {
   card: Card;
   sources: Source[];
 }
@@ -111,7 +111,7 @@ function materialTag(material: Material, index: number): string {
   return lines.join("\n");
 }
 
-function buildUserContent(date: string, profile: string | undefined, materials: readonly Material[]): string {
+export function buildUserContent(date: string, profile: string | undefined, materials: readonly Material[]): string {
   const lines = [`日期:${date}`];
   if (profile === undefined) {
     lines.push("relevance 写这件事为什么重要");
@@ -142,7 +142,7 @@ function extractJsonText(text: string): string | undefined {
   return text.slice(start, end + 1);
 }
 
-function parseWriterOutput(text: string): { ok: true; draft: WriterDraft } | { ok: false; error: string } {
+export function parseWriterOutput(text: string): { ok: true; draft: WriterDraft } | { ok: false; error: string } {
   const jsonText = extractJsonText(text);
   if (jsonText === undefined) return { ok: false, error: JSON_ERROR };
   let parsed: unknown;
@@ -162,7 +162,7 @@ function parseWriterOutput(text: string): { ok: true; draft: WriterDraft } | { o
   };
 }
 
-function initialStats(base: BaseStats, candidates: number): Stats {
+export function initialStats(base: BaseStats, candidates: number): Stats {
   return {
     searches: base.searches,
     fetches: base.fetches,
@@ -173,7 +173,7 @@ function initialStats(base: BaseStats, candidates: number): Stats {
   };
 }
 
-function shellReport(input: {
+export function shellReport(input: {
   date: string;
   status: Report["status"];
   summary: string;
@@ -202,7 +202,7 @@ function shellReport(input: {
   };
 }
 
-function failedReport(input: {
+export function failedReport(input: {
   date: string;
   summary: string;
   personalized: boolean;
@@ -213,7 +213,7 @@ function failedReport(input: {
   return shellReport({ ...input, status: "failed" });
 }
 
-function acceptableSummary(summary: unknown): summary is string {
+export function acceptableSummary(summary: unknown): summary is string {
   return typeof summary === "string" && countChars(summary) >= SUMMARY_MIN && countChars(summary) <= SUMMARY_MAX;
 }
 
@@ -237,7 +237,7 @@ function sourcesForCard(card: unknown, sources: unknown): unknown[] {
   return selected;
 }
 
-function candidate(input: {
+export function candidate(input: {
   date: string;
   status: Report["status"];
   summary: unknown;
@@ -266,7 +266,7 @@ function candidate(input: {
   };
 }
 
-function keepValidCards(
+export function keepValidCards(
   draft: WriterDraft,
   date: string,
   summary: string,
@@ -299,7 +299,7 @@ function keepValidCards(
   return kept;
 }
 
-function sourcePool(kept: readonly KeptCard[]): Source[] {
+export function sourcePool(kept: readonly KeptCard[]): Source[] {
   const seen = new Set<string>();
   const sources: Source[] = [];
   for (const item of kept) {

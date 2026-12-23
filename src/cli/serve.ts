@@ -479,6 +479,7 @@ export async function runServe(deps: CliDeps): Promise<number> {
     port,
     csrfToken,
     guideStart: deps.hosted !== undefined,
+    newsWriting: deps.hosted?.newsWriting,
     rules: parsedRules.rules,
     worker,
     undoState: {

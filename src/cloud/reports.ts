@@ -1,9 +1,9 @@
 import type { ModelClient } from "../agent/index.js";
-import { runDaily } from "../cli/daily.js";
-import { CLI_LIMITS, type CliDeps } from "../cli/run.js";
+import type { CliDeps } from "../cli/run.js";
 import { localDate } from "../pa/clock.js";
 import { reportSchema } from "../schemas/index.js";
 import type { SearchProvider } from "../tools/index.js";
+import { writeBriefing, type BriefingOutcome, type BriefingPrice } from "./briefing.js";
 import type { CloudDb, SharedReport, SharedReportState } from "./db.js";
 
 /** 全站每天只真实生成一份早报，所有访客共用。 */
@@ -11,6 +11,8 @@ import type { CloudDb, SharedReport, SharedReportState } from "./db.js";
 /** 旧数据库兼容标记。迁移后使用 claim_shared_report 原子领取。 */
 const TRIED = JSON.stringify({ tried: true });
 const LEASE_MS = 10 * 60 * 1000;
+const SAVE_TRIES = 3;
+const SAVE_WAIT_MS = 2_000;
 
 export interface SharedReports {
   latest(): Promise<SharedReport | null>;
@@ -22,24 +24,6 @@ export interface SharedReports {
 
 export function reportIdOf(report: SharedReport): string {
   return `${report.day}-ai`;
-}
-
-function parseJson(content: string): unknown {
-  try {
-    return JSON.parse(content);
-  } catch {
-    return null;
-  }
-}
-
-/** 给日志看的失败原因：只有状态、数字和写作自己给的说明，不含网页和早报正文 */
-function describe(content: string | undefined): string {
-  const parsed = reportSchema.safeParse(content === undefined ? null : parseJson(content));
-  if (!parsed.success) return "没有写出早报";
-  const { status, cards, meta } = parsed.data;
-  const { searches, fetches, inputTokens, outputTokens, durationMs } = meta.stats;
-  const notes = meta.degradations.join("；").slice(0, 300);
-  return `状态 ${status}，${String(cards.length)} 条，搜索 ${String(searches)} 次，读网页 ${String(fetches)} 个，研究用 token ${String(inputTokens + outputTokens)}，${String(Math.round(durationMs / 1000))} 秒，说明：${notes || "无"}`;
 }
 
 function usable(content: string): boolean {
@@ -57,6 +41,9 @@ export function createSharedReports(options: {
   model: ModelClient;
   search: SearchProvider;
   secrets: readonly string[];
+  /** 单次输出上限，含思考 */
+  maxOutputTokens?: number;
+  price?: BriefingPrice;
   log?: (text: string) => void;
 }): SharedReports {
   const log = options.log ?? ((): void => {});
@@ -79,7 +66,7 @@ export function createSharedReports(options: {
   async function claim(day: string): Promise<boolean> {
     try {
       if (options.db.claimReport !== undefined) {
-        return options.db.claimReport(day, new Date(options.deps.now().getTime() + LEASE_MS).toISOString());
+        return await options.db.claimReport(day, new Date(options.deps.now().getTime() + LEASE_MS).toISOString());
       }
       if ((await options.db.recentReports()).some((report) => report.day === day)) return false;
       await options.db.saveReport({ day, content: TRIED });
@@ -90,45 +77,54 @@ export function createSharedReports(options: {
     }
   }
 
+  /** 花过钱的结果，存一次不成就再试两次 */
+  async function finish(day: string, status: "ready" | "failed", content: string, errorCode: string | null): Promise<void> {
+    for (let count = 1; count <= SAVE_TRIES; count += 1) {
+      try {
+        if (options.db.finishReport !== undefined) await options.db.finishReport(day, status, content, errorCode);
+        else if (status === "ready") await options.db.saveReport({ day, content });
+        return;
+      } catch {
+        if (count < SAVE_TRIES) await new Promise((resolve) => setTimeout(resolve, SAVE_WAIT_MS));
+      }
+    }
+    log("早报的结果没有存进数据库");
+  }
+
+  function redact(text: string): string {
+    return options.secrets.reduce((out, secret) => (secret.length === 0 ? out : out.split(secret).join("***")), text);
+  }
+
   async function generate(day: string): Promise<SharedReport | null> {
     if (!(await claim(day))) return null;
-    const files = new Map<string, string>();
+    let outcome: BriefingOutcome;
     try {
-      await runDaily({
-        deps: {
-          ...options.deps,
-          readFile: (path) => files.get(path) ?? null,
-          writeFile: (path, content) => {
-            files.set(path, content);
-          },
-          listFiles: () => [],
-        },
+      outcome = await writeBriefing({
         model: options.model,
         search: options.search,
-        limits: CLI_LIMITS,
-        secrets: options.secrets,
-        userId: "me",
+        fetchImpl: options.deps.fetchImpl,
+        resolveHost: options.deps.resolveHost,
+        signal: options.deps.signal,
+        now: options.deps.now,
+        maxOutputTokens: options.maxOutputTokens,
+        price: options.price,
       });
     } catch (error) {
-      await options.db.finishReport?.(day, "failed", "", error instanceof Error ? error.name.slice(0, 80) : "run_error").catch(() => {});
-      log(`早报没有生成：${error instanceof Error ? error.name : "未知错误"}`);
+      const name = error instanceof Error ? error.name.slice(0, 80) : "run_error";
+      log(`早报没有生成：${name}`);
+      await finish(day, "failed", "", name);
       return null;
     }
-    const content = files.get(`reports/${day}-ai.json`);
-    const usableContent = content !== undefined && usable(content);
-    log(`早报${usableContent ? "已生成" : "没有生成"}：${describe(content)}`);
-    if (!usableContent) {
-      await options.db.finishReport?.(day, "failed", content ?? "", "model_error").catch(() => {});
+    log(redact(outcome.line));
+    const content = redact(JSON.stringify(outcome.report));
+    if (outcome.errorCode !== null || !usable(content)) {
+      await finish(day, "failed", content, outcome.errorCode ?? "write_error");
       return null;
     }
     const report = { day, content };
+    // 存不上也先给在线的访客看
     cached = report;
-    try {
-      if (options.db.finishReport !== undefined) await options.db.finishReport(day, "ready", content, null);
-      else await options.db.saveReport(report);
-    } catch {
-      /* 存不上也先给在线的访客看 */
-    }
+    await finish(day, "ready", content, null);
     return report;
   }
 
@@ -136,6 +132,7 @@ export function createSharedReports(options: {
     latest,
     async todayState() {
       const day = localDate(options.deps.now());
+      if (cached?.day === day) return { day, status: "ready", content: cached.content, errorCode: null, attempt: 1 };
       if (options.db.reportState !== undefined) return options.db.reportState(day);
       const found = (await options.db.recentReports()).find((report) => report.day === day);
       if (found === undefined) return null;

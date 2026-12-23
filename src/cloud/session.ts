@@ -197,6 +197,7 @@ export async function openCloudSession(options: SessionOptions): Promise<CloudSe
   const controller = new AbortController();
   const undo = createUndoRegistry();
   const asking = new Set<string>();
+  let newsWriting = false;
   let resolveHandler: (handler: (req: AppRequest) => Promise<AppResponse>) => void = () => {};
   const listening = new Promise<(req: AppRequest) => Promise<AppResponse>>((resolve) => {
     resolveHandler = resolve;
@@ -234,6 +235,7 @@ export async function openCloudSession(options: SessionOptions): Promise<CloudSe
         // 问完了还没确认，就是一次也没发出去：把这句还给访客。已确认的不受影响
         void options.db.releaseMessage?.(options.visitorId, key).catch(() => {});
       },
+      newsWriting: () => newsWriting,
     },
     listen: async ({ handler }) => {
       resolveHandler(handler);
@@ -259,6 +261,7 @@ export async function openCloudSession(options: SessionOptions): Promise<CloudSe
       if (report !== null) show(report);
       const state = await options.reports.todayState();
       if (state?.status === "failed") showFailed(state.day);
+      newsWriting = state?.status === "generating";
       return handler(req);
     },
     busy() {

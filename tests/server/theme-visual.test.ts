@@ -30,6 +30,12 @@ describe("P-15 商业化视觉", () => {
     expect(css).not.toContain("@font-face");
   });
 
+  it("P-54 AC-12: 毛玻璃直接写数值，backdrop-filter 里没有 var(", () => {
+    const values = [...themeCss().matchAll(/backdrop-filter:([^;}]*)/g)].map((match) => match[1] ?? "");
+    expect(values.filter((value) => value.trim() === "blur(26px) saturate(1.6)")).toHaveLength(10);
+    expect(values.filter((value) => value.includes("var("))).toEqual([]);
+  });
+
   it("AC-3: 只有浅色主题（P-31 起取消深色）", () => {
     const css = themeCss();
     expect(css).not.toContain("prefers-color-scheme: dark");

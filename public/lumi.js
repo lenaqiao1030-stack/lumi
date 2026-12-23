@@ -680,7 +680,7 @@ void main(){
   float edge=smoothstep(.935,1.,L);pc=mix(pc,mix(fc,vec3(.45,.4,.8),.25),edge*.7);pa=max(pa,edge*.75);
   float aa=1.-smoothstep(.985,1.,L);pc*=b.w*aa;pa*=b.w*aa;acc=vec4(pc,pa)+acc*(1.-pa);
  }
- gl_FragColor=acc;}`;
+ float am=min(1.,max(acc.a,max(acc.r,max(acc.g,acc.b))));gl_FragColor=vec4(min(acc.rgb+(am-acc.a)*.95,vec3(am)),am);}`;
   const U = {};
   try {
     const shader = (type, source) => {

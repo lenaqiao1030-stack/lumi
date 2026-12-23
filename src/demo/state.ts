@@ -65,7 +65,7 @@ export const storySchema = z.strictObject({
 });
 export type Story = z.infer<typeof storySchema>;
 
-const dataStateSchema = z.strictObject({
+export const dataStateSchema = z.strictObject({
   /** 开始演示的日期 */
   start: dateSchema,
   data: dataSchema,

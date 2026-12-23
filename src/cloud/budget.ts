@@ -1,7 +1,7 @@
 import type { ModelClient, ModelResponse } from "../agent/index.js";
 import { ModelHttpError } from "../model/openai-compatible.js";
 import { isCallNotSent } from "../billing/call-boundary.js";
-import { actualModelMicros, reserveModelMicros, type MoneyCostPolicy } from "../billing/cost.js";
+import { actualModelMicros, hasCacheConflict, reserveModelMicros, type MoneyCostPolicy } from "../billing/cost.js";
 import { localDate } from "../pa/clock.js";
 import type { SearchHit, SearchProvider } from "../tools/index.js";
 import type { CloudDb, UsageAudit, UsageBlockReason, UsageScope, UsageStatus } from "./db.js";
@@ -122,7 +122,7 @@ function modelAudit(
   provider?: string,
   metadata?: { modelId?: string; cacheTtl?: "5m" | "1h"; pricingPolicy?: string },
   actualCostMicros?: number | null,
-  costBasis?: "provider_usage_categories" | "reserved_upper_bound" | null,
+  costBasis?: "provider_usage_categories" | "provider_usage_worst_input" | "reserved_upper_bound" | null,
 ): UsageAudit {
   return {
     actualTokens: response.usage.inputTokens + response.usage.outputTokens,
@@ -420,7 +420,8 @@ export function createBudget(options: BudgetOptions): Budget {
               provider,
               { ...metadata, pricingPolicy: options.moneyCostPolicy?.id },
               settledCostMicros,
-              settledCostMicros === null ? null : actualCostMicros === null ? "reserved_upper_bound" : "provider_usage_categories",
+              settledCostMicros === null ? null : actualCostMicros === null ? "reserved_upper_bound"
+                : hasCacheConflict(response.usage) ? "provider_usage_worst_input" : "provider_usage_categories",
             ));
             return response;
           } catch (error) {

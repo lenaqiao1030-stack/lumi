@@ -6,6 +6,9 @@ const REASONING_EFFORTS = ["low", "high", "max"] as const;
 const THINKING_MODES = ["enabled", "disabled", "auto"] as const;
 const CACHE_TTLS = ["5m", "1h"] as const;
 
+/** 只收系统生成的缓存键：固定前缀加 32 位十六进制。手机号、证件号、邮箱、姓名都不符合 */
+export const PROMPT_CACHE_KEY = /^lumi-[a-f0-9]{32}$/;
+
 export type ReasoningEffort = (typeof REASONING_EFFORTS)[number];
 export type ThinkingMode = (typeof THINKING_MODES)[number];
 export type PromptCacheTtl = (typeof CACHE_TTLS)[number];
@@ -154,8 +157,8 @@ function validateConfig(config: OpenAICompatibleConfig): string {
   if (config.thinkingMode !== undefined && !isThinkingMode(config.thinkingMode)) {
     throw configError(secret, "thinkingMode 不受支持");
   }
-  if (config.promptCacheKey !== undefined && config.promptCacheKey.length === 0) {
-    throw configError(secret, "promptCacheKey 不能为空");
+  if (config.promptCacheKey !== undefined && !PROMPT_CACHE_KEY.test(config.promptCacheKey)) {
+    throw configError(secret, "promptCacheKey 只能是系统生成的格式");
   }
   if (config.promptCacheTtl !== undefined && !isCacheTtl(config.promptCacheTtl)) {
     throw configError(secret, "promptCacheTtl 只能是 5m 或 1h");
@@ -342,20 +345,28 @@ function parseCompletion(raw: string, secret: string): ModelResponse {
     input: parseArguments(call.function.arguments),
   }));
   const usage = parsed.data.usage;
-  const cachedInputTokens =
-    usage.prompt_tokens_details?.cached_tokens ??
-    usage.prompt_cache_hit_tokens ??
-    usage.cached_tokens;
+  // 各家把缓存命中放在不同的地方；报了几处就都要一致
+  const cachedReports = [
+    usage.prompt_tokens_details?.cached_tokens,
+    usage.prompt_cache_hit_tokens,
+    usage.cached_tokens,
+  ].filter((value) => value !== undefined);
+  const cachedInputTokens = cachedReports[0];
   const cacheWriteInputTokens = usage.prompt_tokens_details?.cache_write_tokens;
-  if ((cachedInputTokens ?? 0) + (cacheWriteInputTokens ?? 0) > usage.prompt_tokens) {
-    throw responseError("模型响应的缓存 token 超过输入 token", secret);
-  }
+  const cacheConflict =
+    new Set(cachedReports).size > 1 ||
+    (cachedInputTokens ?? 0) + (cacheWriteInputTokens ?? 0) > usage.prompt_tokens;
   const modelUsage: ModelResponse["usage"] = {
     inputTokens: usage.prompt_tokens,
     outputTokens: usage.completion_tokens,
   };
-  if (cachedInputTokens !== undefined) modelUsage.cachedInputTokens = cachedInputTokens;
-  if (cacheWriteInputTokens !== undefined) modelUsage.cacheWriteInputTokens = cacheWriteInputTokens;
+  if (cacheConflict) {
+    // 回答照常给用户；数字不可信，就不往下传
+    modelUsage.cacheConflict = true;
+  } else {
+    if (cachedInputTokens !== undefined) modelUsage.cachedInputTokens = cachedInputTokens;
+    if (cacheWriteInputTokens !== undefined) modelUsage.cacheWriteInputTokens = cacheWriteInputTokens;
+  }
   const reasoningTokens = usage.completion_tokens_details?.reasoning_tokens;
   if (reasoningTokens !== undefined) modelUsage.reasoningTokens = reasoningTokens;
   const result: ModelResponse = {

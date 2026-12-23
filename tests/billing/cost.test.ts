@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import type { ModelUsage } from "../../src/agent/types.js";
 import { actualModelMicros, reserveModelMicros, validateMoneyCostPolicy } from "../../src/billing/cost.js";
 
 const policy = validateMoneyCostPolicy({
@@ -30,10 +31,18 @@ describe("P-43 人民币微元成本上界", () => {
     })).toBe(205);
   });
 
-  it("AC-13: 缓存分类不可信或价格缺失时不伪造金额", () => {
-    expect(actualModelMicros(policy, "original", "kimi-k3.1-pro", "5m", {
-      text: "bad", toolCalls: [], usage: { inputTokens: 10, outputTokens: 1, cachedInputTokens: 8, cacheWriteInputTokens: 8 },
-    })).toBeNull();
+  it("AC-13: 价格缺失时不伪造金额", () => {
+    const response = { text: "ok", toolCalls: [], usage: { inputTokens: 10, outputTokens: 1 } };
+    expect(actualModelMicros(policy, "unknown", "kimi-k3.1-pro", "5m", response)).toBeNull();
+    expect(actualModelMicros(policy, "original", "other-model", "5m", response)).toBeNull();
+  });
+
+  it("P-47 AC-14: 缓存数字矛盾时全部输入按最贵的单价算，不享受缓存价", () => {
+    const micros = (usage: ModelUsage) => actualModelMicros(policy, "original", "kimi-k3.1-pro", "5m", { text: "ok", toolCalls: [], usage });
+    // 100 个输入都按 2 元、20 个输出按 4 元
+    expect(micros({ inputTokens: 100, outputTokens: 20, cacheConflict: true })).toBe(280);
+    expect(micros({ inputTokens: 100, outputTokens: 20, cachedInputTokens: 80, cacheWriteInputTokens: 30 })).toBe(280);
+    expect(micros({ inputTokens: 0, outputTokens: 20, cacheConflict: true })).toBeNull();
   });
 
   it("AC-13: 供应商没报缓存写入时按两者里贵的算；用量报 0 时不当成免费", () => {

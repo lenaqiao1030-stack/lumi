@@ -61,6 +61,8 @@ export interface ModelUsage {
   cachedInputTokens?: number;
   /** Kimi reports this as a mutually exclusive partition inside inputTokens. */
   cacheWriteInputTokens?: number;
+  /** 供应商报的缓存数字互相矛盾。此时不带缓存数字，费用按最贵的输入单价算 */
+  cacheConflict?: true;
   /** Included in outputTokens by the provider; never add it again when costing. */
   reasoningTokens?: number;
 }

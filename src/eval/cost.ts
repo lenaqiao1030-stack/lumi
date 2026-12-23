@@ -1,4 +1,5 @@
 import type { ModelUsage } from "../agent/types.js";
+import { hasCacheConflict } from "../billing/cost.js";
 
 export interface DeliveryAttempt {
   provider: string;
@@ -27,6 +28,8 @@ export interface DeliveryCost {
   modelCny: number | null;
   searchCny: number | null;
   totalCny: number | null;
+  /** modelCny 里有按假设单价算的部分，可能比真实费用高，不能当下界 */
+  modelEstimated: boolean;
   exact: boolean;
   unknown: string[];
   attempts: number;
@@ -46,6 +49,8 @@ export interface PromptInputPartition {
   cachedInputTokens: number;
   cacheWriteInputTokens: number;
   cacheBreakdownReported: boolean;
+  /** 缓存数字互相矛盾：不拆分，全部输入按最贵的单价算 */
+  cacheConflict: boolean;
 }
 
 function validAmount(value: number): boolean {
@@ -72,8 +77,15 @@ export function partitionPromptInputUsage(usage: ModelUsage): PromptInputPartiti
   if (![usage.inputTokens, cached, written].every(validTokens)) {
     throw new RangeError("模型输入 usage 必须是非负整数");
   }
-  if (cached + written > usage.inputTokens) {
-    throw new RangeError("缓存读取与写入 token 之和超过总输入 token");
+  if (hasCacheConflict(usage)) {
+    return {
+      totalInputTokens: usage.inputTokens,
+      regularInputTokens: usage.inputTokens,
+      cachedInputTokens: 0,
+      cacheWriteInputTokens: 0,
+      cacheBreakdownReported: false,
+      cacheConflict: true,
+    };
   }
   return {
     totalInputTokens: usage.inputTokens,
@@ -82,6 +94,7 @@ export function partitionPromptInputUsage(usage: ModelUsage): PromptInputPartiti
     cacheWriteInputTokens: written,
     cacheBreakdownReported:
       usage.cachedInputTokens !== undefined || usage.cacheWriteInputTokens !== undefined,
+    cacheConflict: false,
   };
 }
 
@@ -92,6 +105,7 @@ export function estimateDeliveryCost(
   let modelCny = 0;
   let searchCny = 0;
   let modelKnown = true;
+  let modelEstimated = false;
   let searchKnown = true;
   let inputTokens = 0;
   let outputTokens = 0;
@@ -112,21 +126,28 @@ export function estimateDeliveryCost(
       const partition = partitionPromptInputUsage(usage);
       inputTokens += usage.inputTokens;
       outputTokens += usage.outputTokens;
-      const cached = usage.cachedInputTokens;
-      const written = usage.cacheWriteInputTokens;
-      if (cached !== undefined || written !== undefined) {
+      const cached = partition.cacheConflict ? undefined : usage.cachedInputTokens;
+      const written = partition.cacheConflict ? undefined : usage.cacheWriteInputTokens;
+      if (partition.cacheConflict) {
+        unknown.push(`尝试 ${attempt.provider} 的缓存字段互相矛盾，按最贵的输入单价估算`);
+        modelEstimated = true;
+      } else if (cached !== undefined || written !== undefined) {
         cacheObserved = true;
         cachedInputTokens += cached ?? 0;
         cacheWriteInputTokens += written ?? 0;
       } else {
         unknown.push(`尝试 ${attempt.provider} 的缓存字段未报告，按全部输入未命中估算`);
+        modelEstimated = true;
       }
       const price = prices.models[attempt.provider];
       if (price === undefined || !validAmount(price.inputPerMillionCny) || !validAmount(price.outputPerMillionCny)) {
         unknown.push(`没有 ${attempt.provider} 的模型单价`);
         modelKnown = false;
       } else {
-        modelCny += millionCost(partition.regularInputTokens, price.inputPerMillionCny);
+        const regularPrice = partition.cacheConflict
+          ? Math.max(price.inputPerMillionCny, price.cachedInputPerMillionCny ?? 0, price.cacheWritePerMillionCny ?? 0)
+          : price.inputPerMillionCny;
+        modelCny += millionCost(partition.regularInputTokens, regularPrice);
         modelCny += millionCost(
           cached ?? 0,
           price.cachedInputPerMillionCny ?? price.inputPerMillionCny,
@@ -138,9 +159,11 @@ export function estimateDeliveryCost(
         modelCny += millionCost(usage.outputTokens, price.outputPerMillionCny);
         if (cached !== undefined && price.cachedInputPerMillionCny === undefined) {
           unknown.push(`${attempt.provider} 缺少缓存读取单价，按普通输入单价估算`);
+          modelEstimated = true;
         }
         if (written !== undefined && price.cacheWritePerMillionCny === undefined) {
           unknown.push(`${attempt.provider} 缺少缓存写入单价，按普通输入单价估算`);
+          modelEstimated = true;
         }
       }
     }
@@ -169,6 +192,7 @@ export function estimateDeliveryCost(
     modelCny: knownModel,
     searchCny: knownSearch,
     totalCny: knownModel === null || knownSearch === null ? null : knownModel + knownSearch,
+    modelEstimated,
     exact: unknown.length === 0,
     unknown,
     attempts: attempts.length,

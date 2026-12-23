@@ -3,6 +3,7 @@ import type { ModelClient } from "../agent/types.js";
 import {
   createOpenAICompatibleClient,
   ModelConfigError,
+  PROMPT_CACHE_KEY,
   type OpenAICompatibleConfig,
 } from "./openai-compatible.js";
 
@@ -15,8 +16,7 @@ const providerConfigSchema = z.strictObject({
   cache: z
     .strictObject({
       ttl: z.enum(["5m", "1h"]).optional(),
-      // Cache affinity must be an opaque identifier, never email, phone, prompt text or credentials.
-      key: z.string().regex(/^[A-Za-z0-9_-]{1,128}$/).optional(),
+      key: z.string().regex(PROMPT_CACHE_KEY).optional(),
     })
     .optional(),
 });

@@ -23,7 +23,7 @@ const FILE_SHA256: Record<string, string> = {
   "src/demo/bar.ts": "62571e901ec12340531b5d2625c7ec06913f170dada8346ace312c0ef3c0f07d",
   "src/demo/local.ts": "28bf6fe6195c28591a31b1479440eb3d327605db394e81b39793d108ec0a0a3c",
   "api/index.js": "f0646ea1f4ac077433d931e39bdb91e638e5a9e2cff053e1f014751243dfddf3",
-  "vercel.json": "a7cf6ad9b4afe3eaa6045191edad3803c6d22eab02c5814c4c77d3ab08e4c30a",
+  "vercel.json": "77079be8f22b70e7c94588beb43a08d2a3b04b74610d8e3f1205d796855532cf",
 };
 
 const EXPECTED_DEMO_SCRIPT = "tsc -p tsconfig.build.json && node dist/demo/local.js";

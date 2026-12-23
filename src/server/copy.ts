@@ -276,6 +276,7 @@ export const COPY = {
   watchRelevant: "相关",
   watchWeak: "弱相关",
   watchNoUpdate: "无更新",
+  watchUnjudged: "有变化",
   watchMissed: "没查成",
   watchMissedLine: "这次没查成，晚点我再去翻翻。",
   watchQuietLine: "翻了一圈，暂时没有新消息。",

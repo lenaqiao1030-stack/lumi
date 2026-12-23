@@ -3,6 +3,7 @@ import { lookup } from "node:dns/promises";
 import { createServer } from "node:http";
 import { z } from "zod";
 import { InMemoryEvidenceStore } from "../assistant/harness/evidence.js";
+import type { RecheckOptions } from "../assistant/recheck/index.js";
 import { actualModelMicros, reserveModelMicros, validateMoneyCostPolicy, type ModelMoneyRate, type MoneyCostPolicy } from "../billing/cost.js";
 import { createDemoHttpHandler } from "../demo/http.js";
 import { readDemoAsset } from "../demo/session.js";
@@ -16,7 +17,7 @@ import { createKimiSearchProvider } from "../tools/index.js";
 import { modelAttemptLog } from "./attempt-log.js";
 import { createBriefingSchedule } from "./briefing-schedule.js";
 import { DEFAULT_OUTPUT_TOKENS } from "./briefing.js";
-import { createBudget } from "./budget.js";
+import { BudgetError, createBudget } from "./budget.js";
 import { parseCloudContextCompaction } from "./context-compaction.js";
 import { createSupabaseDb } from "./db.js";
 import { createCloudHandler, type CloudHandler } from "./http.js";
@@ -72,6 +73,10 @@ const envSchema = z.object({
   LUMI_CANDIDATE_OUTPUT_MICROS_PER_MILLION: z.coerce.number().int().positive().optional(),
   LUMI_CANDIDATE_CACHED_INPUT_MICROS_PER_MILLION: z.coerce.number().int().nonnegative().optional(),
   LUMI_CANDIDATE_CACHE_WRITE_MICROS_PER_MILLION: z.coerce.number().int().nonnegative().optional(),
+  /** 先比对再问模型；出问题时填 false 退回每次完整研究 */
+  LUMI_RECHECK_ENABLED: z.enum(["true", "false"]).default("true"),
+  LUMI_RECHECK_SEARCH_DAYS: z.coerce.number().int().min(1).max(30).default(3),
+  LUMI_RECHECK_MAX_OUTPUT_TOKENS: z.coerce.number().int().min(200).max(8_192).default(2_000),
   LUMI_SEARCH_MAX_COST_MICROS: z.coerce.number().int().positive().optional(),
 }).superRefine((value, ctx) => {
   if (value.LUMI_SIMPLE_TASK_ROUTING_ENABLED === "true" && value.LUMI_CANDIDATE_ENABLED !== "true") {
@@ -301,6 +306,11 @@ function buildCloud(): CloudHandler | null {
   } else {
     log("真实版早报调度未开启；打开邀请或看板不会触发早报费用");
   }
+  const recheck: RecheckOptions = {
+    searchEveryDays: env.LUMI_RECHECK_SEARCH_DAYS,
+    maxOutputTokens: env.LUMI_RECHECK_MAX_OUTPUT_TOKENS,
+    outOfBudget: (error) => error instanceof BudgetError && error.reason !== "unknown" && error.reason !== "idempotency",
+  };
   const handler = createCloudHandler({
     db,
     budget,
@@ -324,6 +334,7 @@ function buildCloud(): CloudHandler | null {
         evidenceStore,
         researchContextCompaction: contextCompaction.policy,
         onResearchContextStats: contextAudit,
+        ...(env.LUMI_RECHECK_ENABLED === "false" ? {} : { recheck }),
         reports,
         fetchImpl: fetch,
         resolveHost,

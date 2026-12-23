@@ -3,6 +3,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { runChat } from "../assistant/chat.js";
 import { decideChatTask } from "../model/index.js";
+import { createRecheckNotes, runRecheck } from "../assistant/recheck/index.js";
 import { runCheck as runCheckJob, type CheckJobInput, type CheckRun } from "../assistant/check.js";
 import {
   runBrief as runBriefJob,
@@ -221,6 +222,13 @@ export async function runServe(deps: CliDeps): Promise<number> {
       settings: store.read("settings", settingsFileSchema, defaultSettings()),
     };
   };
+  const recheck = deps.hosted?.recheck;
+  const recheckNotes = createRecheckNotes(store);
+  /** 追踪结束了，存下的网页原文也一起删掉 */
+  const dropEndedNotes = (): void => {
+    if (recheck === undefined) return;
+    recheckNotes.keep(new Set(readTimerData().watches.filter((watch) => watch.status === "active").map((watch) => watch.id)));
+  };
   const cursor = { ms: null as number | null };
   const csrfToken = deps.hosted?.csrfToken ?? randomBytes(16).toString("hex");
 
@@ -338,8 +346,8 @@ export async function runServe(deps: CliDeps): Promise<number> {
       : async (input: CheckJobInput, hooks?: CheckProgressHooks): Promise<CheckRun> => {
           const result = await forwardRunCheck(
             injectedCheck,
-            (item, next) =>
-              runCheckJob(item, {
+            (item, next) => {
+              const checkDeps = {
                 model: researchModel,
                 writerModel: writingModel,
                 search: chatSearch,
@@ -354,7 +362,9 @@ export async function runServe(deps: CliDeps): Promise<number> {
                 onProgress: next?.onProgress,
                 contextCompaction: deps.researchContextCompaction,
                 onResearchContextStats: deps.onResearchContextStats,
-              }),
+              };
+              return recheck === undefined ? runCheckJob(item, checkDeps) : runRecheck(item, checkDeps, recheckNotes, recheck);
+            },
             input,
             hooks,
           );
@@ -469,6 +479,7 @@ export async function runServe(deps: CliDeps): Promise<number> {
     },
     kick: () => {
       worker.kick();
+      dropEndedNotes();
     },
     cursor,
   });
@@ -501,6 +512,7 @@ export async function runServe(deps: CliDeps): Promise<number> {
     return 1;
   }
   deps.stdout(`Lumi 已启动:http://127.0.0.1:${port}(按 Ctrl+C 停止)\n`);
+  dropEndedNotes();
   worker.start();
   if (deps.hosted !== undefined) {
     // 收起或重启期间错过的「到期没做」补扫最近一次;同一次到点、同一条到期都只问一回
@@ -514,6 +526,7 @@ export async function runServe(deps: CliDeps): Promise<number> {
   } finally {
     scanner.stop();
     worker.stop();
+    dropEndedNotes();
     await server.close();
   }
   return 0;

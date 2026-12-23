@@ -1056,6 +1056,7 @@ export function createWorker(ctx: WorkerContext): Worker {
     const input: CheckJobInput = {
       ...buildCheckInput(watch, readTodos().items, readGoals().items, localDate(now)),
       jobId,
+      watchId: watch.id,
       ...(ctx.evidenceUserId === undefined
         ? {}
         : {

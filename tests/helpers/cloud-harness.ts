@@ -1,6 +1,7 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { createBudget } from "../../src/cloud/budget.js";
+import type { RecheckOptions } from "../../src/assistant/recheck/index.js";
 import type { EvidenceStore } from "../../src/assistant/harness/evidence.js";
 import type { ToolContextCompactionPolicy } from "../../src/assistant/harness/tool-context.js";
 import { createMemoryDb, type CloudDb } from "../../src/cloud/db.js";
@@ -125,6 +126,9 @@ export async function withCloud(
     /** 换掉假模型，用来模拟没发出去或问得很慢 */
     model?: ModelClient;
     log?: (text: string) => void;
+    /** 换掉假网页，用来模拟网页改了 */
+    fetchImpl?: typeof fetch;
+    recheck?: RecheckOptions;
   } = {},
 ): Promise<void> {
   const db = options.db ?? memoryDb();
@@ -165,7 +169,8 @@ export async function withCloud(
         evidenceStore: options.evidenceStore,
         researchContextCompaction: options.researchContextCompaction,
         reports: options.reports ?? NO_REPORTS,
-        fetchImpl: createDemoFetch(),
+        fetchImpl: options.fetchImpl ?? createDemoFetch(),
+        recheck: options.recheck,
         resolveHost: resolveDemoHost,
         readAsset: () => null,
         now,

@@ -7,6 +7,7 @@ export type StoreName =
   | "todos"
   | "watches"
   | "runs"
+  | "pages"
   | "materials"
   | "suggestions"
   | "notices"

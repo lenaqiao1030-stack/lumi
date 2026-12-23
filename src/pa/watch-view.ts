@@ -1,6 +1,7 @@
 import { bodyWithoutSourceMarkers } from "../schemas/citations.js";
 import type { Goal, Run, Todo, Watch } from "../schemas/index.js";
 import { COPY, clock, dateLabel } from "../server/copy.js";
+import { PAGE_ADDED, PAGE_CHANGED } from "../assistant/recheck/index.js";
 import { localDate } from "./clock.js";
 
 const BODY_LIMIT = 40;
@@ -141,6 +142,8 @@ export function runsForWatches(watches: readonly Watch[], runs: readonly Run[], 
 
 function recordTag(run: Run): string {
   if (run.status === "failed") return COPY.watchMissed;
+  // 额度用完时只比对、没有判断过，不能写「相关」或「弱相关」
+  if ([PAGE_CHANGED, PAGE_ADDED].some((text) => run.body?.startsWith(text) === true)) return COPY.watchUnjudged;
   if (run.outcome === "relevant") return COPY.watchRelevant;
   if (run.outcome === "weak") return COPY.watchWeak;
   if (run.outcome === "no_change") return COPY.watchNoUpdate;

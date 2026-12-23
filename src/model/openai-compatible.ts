@@ -74,6 +74,8 @@ const completionSchema = z.object({
             .optional(),
           reasoning_content: z.string().nullable().optional(),
         }),
+        // 只用来认出「没写完」；看不懂的值当作没有，不影响结果
+        finish_reason: z.string().nullable().optional().catch(undefined),
       }),
     )
     .min(1),
@@ -378,6 +380,7 @@ function parseCompletion(raw: string, secret: string): ModelResponse {
   if (typeof reasoning === "string" && reasoning.length > 0) {
     result.reasoning = reasoning;
   }
+  if (choice.finish_reason === "length") result.truncated = true;
   return result;
 }
 

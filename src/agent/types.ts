@@ -52,6 +52,8 @@ export interface ModelResponse {
   toolCalls: ToolCall[];
   usage: ModelUsage;
   reasoning?: string;
+  /** 供应商说输出到了上限、没写完时为 true */
+  truncated?: true;
 }
 
 export interface ModelUsage {

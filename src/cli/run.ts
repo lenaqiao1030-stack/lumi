@@ -234,6 +234,8 @@ export interface CliDeps {
     csrfToken: string;
     /** 一句话开始问模型、问完(不管成没成) */
     onChat: (auditTaskId: string, stage: "started" | "finished") => void;
+    /** 今天的早报正在写 */
+    newsWriting?: () => boolean;
   };
   /** 真实版传入全站共用的早报;不传时自己检索和写作 */
   runBriefing?: () => Promise<{ reportId: string | null; error?: string }>;

@@ -20,7 +20,7 @@ import {
   type Report,
 } from "../schemas/index.js";
 import type { Store } from "../store/index.js";
-import { COPY } from "./copy.js";
+import { COPY, dateLabel } from "./copy.js";
 import { renderAboutPage } from "./pages/about.js";
 import { boardReminders, renderAttachedCards, renderBoardPage, renderReminders, renderSuggestionSection, type SuggestionInput } from "./pages/board.js";
 import { renderChatPage } from "./pages/chat.js";
@@ -83,6 +83,8 @@ export interface HandlerContext {
   csrfToken: string;
   /** 真实版传 true:什么都还没有时,看板先说怎么开始 */
   guideStart?: boolean;
+  /** 真实版传入:今天的早报是不是正在写 */
+  newsWriting?: () => boolean;
   rules: Rules;
   worker: { kick(): void; waitFor(eventId: string, timeoutMs: number): Promise<void> };
   readReport: (reportId: string) => Report | null;
@@ -361,7 +363,23 @@ export function createHandler(ctx: HandlerContext): (req: AppRequest) => Promise
     return { label: card.title, ctx: `news:${reportId}:${card.id}` };
   }
 
+  /** 今天的还在写：说一声，下面接着放最近一份能看的 */
+  function writingNews(query: URLSearchParams): ReturnType<typeof boardNews> {
+    for (const item of readBriefings()) {
+      const report = loadReport(item.reportId);
+      if (report === null || item.reportId === null) continue;
+      const older = COPY.newsWritingOlder(dateLabel(new Date(item.date + "T00:00:00")));
+      return {
+        body: newsParagraph(COPY.newsWriting + older) + renderNewsList(report, "/"),
+        drawer: newsDrawer(report, without("/", query, "news"), query),
+        bubble: newsBubble(item.reportId, report, query),
+      };
+    }
+    return { body: newsParagraph(COPY.newsWriting), drawer: "", bubble: true };
+  }
+
   function boardNews(query: URLSearchParams): { body: string; drawer: string; bubble: true | { label: string; ctx: string } } {
+    if (ctx.newsWriting?.() === true) return writingNews(query);
     const latest = readBriefings()[0];
     if (latest === undefined) return { body: newsParagraph(COPY.newsEmpty), drawer: "", bubble: true };
     const report = loadReport(latest.reportId);

@@ -17,7 +17,6 @@ export interface Changes {
   count(kind: Kind, visitorId: string): number;
   /** 到现在一共动过几次，不分是谁 */
   total(): number;
-  forget(visitorId: string): void;
 }
 
 export function createChanges(): Changes {
@@ -30,10 +29,6 @@ export function createChanges(): Changes {
     },
     count: (kind, visitorId) => counts[kind].get(visitorId) ?? 0,
     total: () => last,
-    forget(visitorId) {
-      counts.visitor.delete(visitorId);
-      counts.usage.delete(visitorId);
-    },
   };
 }
 

@@ -377,6 +377,54 @@ describe("P-64 被挡过以后更快放行", () => {
     expect(await after).toBe("ok");
   });
 
+  it("AC-1: 有人在等回答、或者处理器忙，每天的检查先让着；刚点的不让；一直有人说话也最多让 1 分钟", async () => {
+    let crowded = false;
+    const { chat, work, names, sent } = setup({ crowded: () => crowded }, 5_000);
+    const first = chat("chat");
+    const all = Promise.all([work("daily", false), work("asked", true)]);
+    await vi.advanceTimersByTimeAsync(4_900);
+    expect(names()).toEqual(["chat", "asked"]);
+    await vi.advanceTimersByTimeAsync(1_200);
+    expect(names()).toEqual(["chat", "asked", "daily"]);
+    await vi.runAllTimersAsync();
+    await Promise.all([first, all]);
+    crowded = true;
+    const from = sent.length;
+    const late = work("late", false);
+    await vi.advanceTimersByTimeAsync(59_000);
+    expect(sent).toHaveLength(from);
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(sent).toHaveLength(from + 1);
+    await vi.runAllTimersAsync();
+    await late;
+  });
+
+  it("AC-2: 每天的检查隔 2 秒开始一件，不会一起挤上来；刚点的不用隔", async () => {
+    const { work, sent } = setup({}, 100);
+    const all = Promise.all([...many(3, (index) => work(`d${String(index)}`, false)), ...many(3, (index) => work(`w${String(index)}`, true))]);
+    await vi.runAllTimersAsync();
+    await all;
+    const at = (kind: string): number[] => sent.filter((item) => item.name.startsWith(kind)).map((item) => Math.round(item.at / 100) * 100);
+    expect(at("w")).toEqual([0, 0, 0]);
+    expect(at("d")).toEqual([0, 2_000, 4_000]);
+  });
+
+  it("AC-1: 有人在等回答时说得出来，答完或没答成都算完；查资料的不算", async () => {
+    const { chat, work, queue, replies } = setup({}, 5_000);
+    expect(queue.talking()).toBe(false);
+    replies.push({ status: 500 });
+    const all = Promise.allSettled([chat("a"), chat("b")]);
+    expect(queue.talking()).toBe(true);
+    await vi.runAllTimersAsync();
+    await all;
+    expect(queue.talking()).toBe(false);
+    const other = work("w", true);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(queue.talking()).toBe(false);
+    await vi.runAllTimersAsync();
+    await other;
+  });
+
   it("AC-4: 处理器忙的时候，查资料同时最多开 2 件，对话照常；缓过来自己多开", async () => {
     let crowded = true;
     const { work, chat, state, names } = setup({ crowded: () => crowded }, 5_000);

@@ -146,9 +146,8 @@ export interface SessionOptions {
   now: () => Date;
 }
 
-function enoent(path: string): Error {
-  return Object.assign(new Error(`ENOENT: ${path}`), { code: "ENOENT" });
-}
+/** 没有这个文件。每个开着的会话每秒都会读到，所以只造一份：每次新造要连调用栈一起记，很费处理器 */
+export const ENOENT = Object.freeze(Object.assign(new Error("ENOENT"), { code: "ENOENT" }));
 
 function normalize(path: string): string {
   return path.replace(/\\/g, "/").replace(/^\.\//, "");
@@ -294,13 +293,13 @@ export async function openCloudSession(options: SessionOptions): Promise<CloudSe
   const fs: FsLike = {
     readFileSync(path) {
       const text = files.get(normalize(path));
-      if (text === undefined) throw enoent(path);
+      if (text === undefined) throw ENOENT;
       return text;
     },
     writeFileSync: put,
     renameSync(from, to) {
       const text = files.get(normalize(from));
-      if (text === undefined) throw enoent(from);
+      if (text === undefined) throw ENOENT;
       files.delete(normalize(from));
       put(to, text);
     },

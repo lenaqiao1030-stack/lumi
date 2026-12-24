@@ -34,6 +34,10 @@ const PROBE_MS = 3_000;
 /** 处理器忙的时候，同时最多查几件、隔多久再看一次还忙不忙 */
 const CROWDED_ACTIVE = 2;
 const CROWDED_POLL_MS = 1_000;
+/** 每天的检查：处理器忙、或者有人在等回答，就先让着，最多让这么久 */
+const DAILY_YIELD_MS = 60_000;
+/** 每天的检查隔这么久才开始下一件：让完路以后，不会几件一起挤上来 */
+const DAILY_APART_MS = 2_000;
 
 const clocks = new AsyncLocalStorage<readonly Pausable[]>();
 useClockScope({ get: () => clocks.getStore() ?? [], run: (list, fn) => clocks.run(list, fn) });
@@ -68,6 +72,8 @@ interface GateOptions {
   windowMs: number;
   probeMs: number;
   crowded?: () => boolean;
+  /** 有人正在等回答 */
+  talking?: () => boolean;
 }
 
 function shares(total: number): readonly [number, number, number] {
@@ -143,8 +149,9 @@ class Gate {
   }
 
   /** 这件事还要等多久才能发；null 是要等别人做完 */
-  private delay(rank: Rank, now: number): number | null {
+  private delay({ rank, startedAt }: Turn, now: number): number | null {
     if (this.careful && this.probing) return null;
+    if (rank === 2 && now - startedAt < DAILY_YIELD_MS && (this.options.talking?.() === true || this.options.crowded?.() === true)) return CROWDED_POLL_MS;
     let wait = Math.max(0, this.blockedUntil - now);
     for (const level of [0, 1, 2] as const) {
       if (level > rank) break;
@@ -165,7 +172,7 @@ class Gate {
       this.sent = this.sent.filter((item) => item.at + this.options.windowMs > now);
       const next = this.waiting.reduce<Waiter | null>((best, item) => (best === null || before(item.turn, best.turn) ? item : best), null);
       if (next === null) return;
-      const wait = this.delay(next.turn.rank, now);
+      const wait = this.delay(next.turn, now);
       if (wait === null) return;
       if (wait > 0) {
         this.timer = setTimeout(() => this.pump(), Math.ceil(wait));
@@ -221,6 +228,7 @@ export interface ProviderQueueOptions {
   windowMs?: { model: number; search: number };
   tellAfterMs?: number;
   probeMs?: number;
+  dailyApartMs?: number;
   /** 处理器忙不过来：先让说话的人，查资料少开几件 */
   crowded?: () => boolean;
 }
@@ -229,6 +237,8 @@ export interface ProviderQueue {
   /** 包一层：排到了才发。对方嫌太快就按它说的等，再排 */
   fetch(kind: "model" | "search", impl: typeof fetch): typeof fetch;
   visitor(): Turns;
+  /** 有人正在等回答 */
+  talking(): boolean;
 }
 
 export function createProviderQueue(options: ProviderQueueOptions): ProviderQueue {
@@ -238,8 +248,9 @@ export function createProviderQueue(options: ProviderQueueOptions): ProviderQueu
   const slots = shares(options.concurrency);
   const model = new Gate({ active: slots, perWindow: shares(options.rpm), windowMs: options.windowMs?.model ?? MINUTE_MS, probeMs });
   const search = new Gate({ active: [Infinity, Infinity, Infinity], perWindow: [options.searchQps, options.searchQps, options.searchQps], windowMs: options.windowMs?.search ?? SECOND_MS, probeMs });
+  let talks = 0;
   // 查资料要问好几次：先开始的先做完，不让一百件一起做到一半
-  const starts = new Gate({ active: [Infinity, slots[1], slots[2]], perWindow: [Infinity, Infinity, Infinity], windowMs: 1, probeMs, crowded: options.crowded });
+  const starts = new Gate({ active: [Infinity, slots[1], slots[2]], perWindow: [Infinity, Infinity, 1], windowMs: options.dailyApartMs ?? DAILY_APART_MS, probeMs, crowded: options.crowded, talking: () => talks > 0 });
   const current = new AsyncLocalStorage<Turn>();
   let order = 0;
   const turnOf = (rank: Rank): Turn => ({ rank, order: ++order, startedAt: performance.now(), waitedMs: 0 });
@@ -282,6 +293,7 @@ export function createProviderQueue(options: ProviderQueueOptions): ProviderQueu
 
   return {
     fetch: queued,
+    talking: () => talks > 0,
     visitor() {
       const lining = new Set<string>();
       let chat: Turn | null = null;
@@ -289,9 +301,11 @@ export function createProviderQueue(options: ProviderQueueOptions): ProviderQueu
         async chat(run) {
           const turn = turnOf(0);
           chat = turn;
+          talks += 1;
           try {
             return await current.run(turn, run);
           } finally {
+            talks -= 1;
             if (chat === turn) chat = null;
           }
         },

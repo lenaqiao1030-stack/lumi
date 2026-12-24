@@ -3,6 +3,7 @@ import { localDate } from "../pa/clock.js";
 import { countDays, type VisitorDay } from "../pa/signals.js";
 import { createFileStore, type FsLike } from "../store/index.js";
 import type { CloudDb } from "./db.js";
+import { ENOENT } from "./session.js";
 
 /** 每天那几个数记到数据库里。都在后台做：算不出来、存不进去只记一行日志，不影响用户。 */
 
@@ -25,7 +26,7 @@ export function readOnly(files: ReadonlyMap<string, string>): FsLike {
   return {
     readFileSync(path) {
       const text = files.get(path);
-      if (text === undefined) throw Object.assign(new Error("ENOENT"), { code: "ENOENT" });
+      if (text === undefined) throw ENOENT;
       return text;
     },
     writeFileSync() {},

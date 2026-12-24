@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { onceNote, refuseUnseen, unseen } from "../../src/pa/chat-fix.js";
+import { onceNote, refuseUnseen, unseen, withoutUnclear } from "../../src/pa/chat-fix.js";
 import { endingSaid } from "../../src/pa/goal-end.js";
 import { chatOutputSchema, type ChatOutput } from "../../src/schemas/chat.js";
 import { watchesFileSchema } from "../../src/schemas/index.js";
@@ -311,4 +311,46 @@ it("P-73 AC-1: 目标自己加的追踪不随目标停，卡上也不写它会�
   expect(said[0]?.card).toMatchObject({ data: { items: [{ watches: [] }] } });
   await boot.confirm(said[0]?.id ?? "");
   expect(boot.store.read("watches", watchesFileSchema, { version: 1, items: [] }).items[0]?.status).toBe("active");
+});
+
+describe("P-73 还在问是哪个", () => {
+  const todo = (title: string, watchQuery: string | null) => ({ kind: "todo" as const, title, date: "2026-12-13", time: null, remind: null, goalId: null, watchQuery });
+  const of = (reply: string, more: Partial<ChatOutput> = {}): ChatOutput => ({ reply, intent: "todo", card: todo("去物业拿钥匙", "小区物业，钥匙领取的通知"), ...more }) as ChatOutput;
+  it("AC-21: 问是哪个物业，待办照记，不带追踪", async () => {
+    const said = await doesBoot().say("明天下午四点去物业拿钥匙", of("确认后我就记下。要不要顺带帮你盯领钥匙的通知？告诉我是哪个物业。"));
+    expect(said[0]?.card).toMatchObject({ kind: "todo", data: { title: "去物业拿钥匙", watchQuery: null } });
+  });
+  it.each(["确认后我就记下。要几点提醒你？", "确认后我就记下。放在哪个目标下？", "确认后我就记下。哪个时间方便？", "确认后我就记下，不管是哪家都帮你看着。"])("AC-21: 问的是别的，不动：%s", (reply) => {
+    expect(withoutUnclear(of(reply))).toEqual(of(reply));
+  });
+  it("AC-21: 目标的、自动添加的也一样", () => {
+    const goal = of("是哪场比赛？", { intent: "goal", card: { kind: "goal", title: "跑完半马", deadline: null, context: [], withGoalWatch: "半马报名时间" } });
+    expect(withoutUnclear(goal).card).toMatchObject({ withGoalWatch: null });
+    const auto = of("你说的是哪一家？", { intent: "answer", card: null, autoWatch: { query: "美术馆开放时间", reason: "你要去", todoId: null, goalId: null, category: "other" } });
+    expect(withoutUnclear(auto).autoWatch).toBeNull();
+  });
+  it("AC-21: 几件事只去掉问的那件；分不出来就不动", () => {
+    const show = todo("看《长夏》", "青禾剧场《长夏》演出时间");
+    const two = (reply: string): ChatOutput => of(reply, { more: [show] });
+    expect(withoutUnclear(two("确认后我就记下。是哪个物业？"))).toMatchObject({ card: { watchQuery: null }, more: [{ watchQuery: show.watchQuery }] });
+    expect(withoutUnclear(two("确认后我就记下。《长夏》是哪场？"))).toMatchObject({ card: { watchQuery: "小区物业，钥匙领取的通知" }, more: [{ watchQuery: null }] });
+    expect(withoutUnclear(two("确认后我就记下。是哪家？"))).toEqual(two("确认后我就记下。是哪家？"));
+  });
+
+  const ask = answer("现在还不确定是哪一款；你告诉我品牌和型号，我就建一条追踪。");
+  it("AC-22: 没建起来的追踪，说算了就答先不盯了", async () => {
+    for (const [text, name] of [["牌子我忘了，算了先不管它", "新出的电饭煲降价"], ["不用了", "那条追踪"]] as const) {
+      const boot = doesBoot();
+      await boot.say("帮我盯下那个新出的电饭煲啥时候降价", ask);
+      expect(texts(await boot.say(text, act("stop", name)))).toEqual(["好，先不盯了。"]);
+    }
+  });
+  it("AC-22: 说的是另一条、上一句没在问、已经建了追踪的，照旧说没找到", async () => {
+    const other = doesBoot();
+    await other.say("帮我盯下那个新出的电饭煲啥时候降价", ask);
+    expect(texts(await other.say("算了，汽油那条也不用盯了", act("stop", "汽油价格")))[0]).toContain("没找到");
+    const plain = doesBoot();
+    await plain.say("电饭煲怎么选", answer("看容量就行。"));
+    expect(texts(await plain.say("电饭煲不用盯了", act("stop", "电饭煲")))[0]).toContain("没找到");
+  });
 });

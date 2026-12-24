@@ -180,3 +180,29 @@ export function refuseUnseen(output: ChatOutput): ChatOutput {
     ...(bad(output.autoWatch?.query) ? { autoWatch: null } : {}),
   };
 }
+
+const WHICH_ONE = /哪(?:一)?(?:家|个|场|部|位|款|所|班|趟|间|种|支|本)(?!时|日|月|点|钟|提醒|目标|待办)|店名|什么名字|叫什么|品牌|型号/;
+
+/** 在问是哪家、哪个、哪场的那几句。问几点、要不要提醒的不算 */
+export function asksWhich(reply: string): string[] {
+  return sentences(reply).filter((sentence) => WHICH_ONE.test(sentence) && /[？?]|告诉我|说一下|是哪|呢/.test(sentence) && !/不管|无论/.test(sentence));
+}
+
+/** 还在问是哪个，就是说不清盯谁：先不带追踪。几件事时只去掉问的那件，分不出来就不动 */
+export function withoutUnclear(output: ChatOutput): ChatOutput {
+  const asked = asksWhich(output.reply).join("");
+  if (asked === "") return output;
+  const names = [output.card, ...(output.more ?? [])].flatMap((item) => (item?.kind === "todo" ? [`${item.title} ${item.watchQuery ?? ""}`] : item?.kind === "goal" ? [`${item.title} ${item.withGoalWatch ?? ""}`] : item == null ? [] : [""]));
+  if (output.autoWatch != null) names.push(output.autoWatch.query);
+  const scores = names.map((name) => sharedWords(asked, name));
+  const top = Math.max(0, ...scores);
+  const unclear = names.length === 1 ? 0 : top > 0 && scores.filter((score) => score === top).length === 1 ? scores.indexOf(top) : -1;
+  if (unclear < 0) return output;
+  const first = output.card === null ? 0 : 1;
+  const { card } = output;
+  if (output.autoWatch != null && unclear === names.length - 1) return { ...output, autoWatch: null };
+  if (first === 1 && unclear === 0) {
+    return { ...output, card: card?.kind === "todo" ? { ...card, watchQuery: null } : card?.kind === "goal" ? { ...card, withGoalWatch: null } : card };
+  }
+  return { ...output, more: (output.more ?? []).map((item, index) => (index + first === unclear && item.kind === "todo" ? { ...item, watchQuery: null } : item)) };
+}

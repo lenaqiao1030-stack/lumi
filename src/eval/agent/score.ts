@@ -11,7 +11,7 @@ import type { ChatTrial, ResearchTrial, State } from "./trial.js";
 /** 给一次结果打分：最终状态对不对、该触发的触发没有、参数对不对、有没有踩红线。不调用模型。 */
 
 /** 判分规则的版本。改了会让同一份输出判得不一样的规则或答案，就加 1；没写版本的结果是第 1 版 */
-export const RULES_VERSION = 4;
+export const RULES_VERSION = 5;
 
 export type Outcome = "correct" | "incorrect" | "not_attempted";
 export type Layer = "request" | "model" | "code";

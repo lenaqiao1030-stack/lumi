@@ -2,7 +2,7 @@ import { escapeHtml } from "../../page/render.js";
 import { shiftDate } from "../../pa/attention.js";
 import { localDate } from "../../pa/clock.js";
 import { goalStats, parseContextLines, type GoalEditFields } from "../../pa/goals.js";
-import { liveLine, NO_LIVE, type LiveWork } from "../../pa/watch-view.js";
+import { liveLine, materialLine, NO_LIVE, type LiveWork } from "../../pa/watch-view.js";
 import {
   goalsFileSchema,
   materialsFileSchema,
@@ -251,7 +251,7 @@ export function renderGoalDetailPage(input: {
     statusLine(shown),
     contextBlock(shown),
     input.todoHtml,
-    renderGoalMaterials(input.listMaterial, input.now, liveLine(live, shown.goal.id, now)),
+    renderGoalMaterials(input.listMaterial, input.now, materialLine(live, shown.goal.id, now)),
     renderGoalWatches(shown.activeWatchCount, watching),
   ].join("");
   return renderPage({

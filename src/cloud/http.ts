@@ -1,38 +1,37 @@
-import { createHash, randomBytes } from "node:crypto";
+import { randomBytes } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { AppRequest, AppResponse } from "../server/handler.js";
+import type { CloudAccess } from "./access.js";
 import type { Budget } from "./budget.js";
 import type { CloudDb, Visitor } from "./db.js";
-import { cloudBar, deletePage, invitePage, notePage, quotaPage, recoverPage, recoveryCodePage } from "./pages.js";
+import { CODE_ELSEWHERE, endedVisit, exitedVisit, holdsOther, removeByRecovery, seeDemo, sendInviteEnded } from "./ended.js";
+import { cloudBar, deletePage, inviteFullPage, invitePage, notePage, quotaPage, recoverEndedPage, recoverPage, recoveryCodePage } from "./pages.js";
 import { SESSION_PORT, type CloudSession } from "./session.js";
+import { COOKIE, first, hashToken, HTML, INVITE, namedCookie, placeOf, readBody, readCookie, SEE_DEMO_PATH, send, TOKEN, type Handler, type Place } from "./web.js";
+
+export { readCookie } from "./web.js";
 
 /**
  * 真实版的 HTTP 入口。
  * - /i/邀请码：说明页，点「开始使用」才新建访客；链接预览和爬虫只会 GET，不会占名额
  * - 带访客 cookie 的请求进这位访客自己的 Lumi；没有 cookie 的请求进演示站
+ * - 邀请到期或停用的人看到说明，能看演示、能删数据（ended.ts）
  * - 公网的 Host / Origin 换成产品代码认识的本机地址，同源检查和 CSRF 照旧生效
  */
 
-const COOKIE = "lumi_visitor";
 const CLAIM_COOKIE = "lumi_claim";
 const RECOVERY_COOKIE = "lumi_recovery_once";
-const TOKEN = /^[a-f0-9]{64}$/;
-const INVITE = /^\/i\/([A-Za-z0-9_-]{16,64})$/;
 const UNDO = /^\/undo\/(u_[a-z0-9]{12})$/;
 const CHAT_KEY = /^chat:[a-z0-9]{12}$/;
 const KEEP_DAYS = 30;
-const BODY_LIMIT = 16 * 1024;
 const DEFAULT_MAX_SESSIONS = 30;
 const DEFAULT_MAX_QUEUE = 100;
 const DEFAULT_QUEUE_WAIT_MS = 10_000;
 const IDLE_MS = 20 * 60 * 1000;
 const LOCAL_HOST = `127.0.0.1:${String(SESSION_PORT)}`;
 const LOCAL_ORIGIN = `http://${LOCAL_HOST}`;
-/** 演示时钟和手动生成早报只给演示站用 */
-const DEMO_ONLY = new Set(["/demo", "/clock", "/briefings/generate"]);
-const HTML = { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "x-robots-tag": "noindex" };
-
-type Handler = (req: IncomingMessage, res: ServerResponse) => Promise<void>;
+/** 演示时钟、手动生成早报和「看演示」：真实版能用时一律回看板 */
+const DEMO_ONLY = new Set(["/demo", "/clock", "/briefings/generate", SEE_DEMO_PATH]);
 
 export interface CloudOptions {
   db: CloudDb;
@@ -40,6 +39,8 @@ export interface CloudOptions {
   /** quiet：不是访客自己来的，不更新「最近来过」 */
   openSession: (visitorId: string, how?: { quiet: boolean }) => Promise<CloudSession>;
   demo: Handler;
+  /** 不传就分不出到期和停用，一律当成没有邀请 */
+  access?: CloudAccess;
   readAsset: (name: string) => Uint8Array | null;
   now: () => Date;
   maxSessions?: number;
@@ -66,46 +67,11 @@ interface Entry {
   quiet: boolean;
 }
 
-function first(value: string | string[] | undefined): string | undefined {
-  return Array.isArray(value) ? value[0] : value;
-}
-
-export function readCookie(header: string | undefined, name: string): string | null {
-  for (const part of (header ?? "").split(";")) {
-    const at = part.indexOf("=");
-    if (at !== -1 && part.slice(0, at).trim() === name) return part.slice(at + 1).trim();
-  }
-  return null;
-}
-
-function readBody(req: IncomingMessage): Promise<string | null> {
-  return new Promise((resolve, reject) => {
-    const chunks: Buffer[] = [];
-    let size = 0;
-    req.on("data", (chunk: Buffer) => {
-      size += chunk.length;
-      if (size <= BODY_LIMIT) chunks.push(chunk);
-    });
-    req.on("end", () => resolve(size > BODY_LIMIT ? null : Buffer.concat(chunks).toString("utf8")));
-    req.on("error", reject);
-  });
-}
-
-function send(res: ServerResponse, status: number, headers: Record<string, string | string[]>, body: string | Uint8Array): void {
-  if (res.headersSent) return;
-  res.writeHead(status, headers);
-  res.end(body);
-}
-
-function hashToken(token: string): string {
-  return createHash("sha256").update(token).digest("hex");
-}
-
 type PageKind = "invite" | "recovery" | "chat" | "board_action" | "board";
 
 function pageKind(method: string, pathname: string): PageKind {
   if (INVITE.test(pathname)) return "invite";
-  if (pathname === "/recover" || pathname === "/recovery-code") return "recovery";
+  if (pathname === "/recover" || pathname === "/recover/delete" || pathname === "/recovery-code") return "recovery";
   if (pathname === "/chat") return "chat";
   return method === "GET" ? "board" : "board_action";
 }
@@ -234,7 +200,9 @@ export function createCloudHandler(options: CloudOptions): CloudHandler {
   async function invite(code: string, method: string, sameOrigin: boolean, secure: boolean, res: ServerResponse): Promise<void> {
     if (method !== "GET" && method !== "POST") return send(res, 405, { allow: "GET, POST" }, "");
     if (!(await options.db.inviteOpen(code))) {
-      return send(res, 404, HTML, notePage("邀请链接不能用了", "它可能已经过期。请找发给你链接的人再要一个。"));
+      const state = (await options.access?.invite(code)) ?? null;
+      if (state === "expired" || state === "disabled") return sendInviteEnded(res, state);
+      return send(res, 404, HTML, notePage("邀请链接不对", "请检查链接有没有复制完整，或者找发给你链接的人再要一份。", "看演示"));
     }
     if (method === "GET") {
       const claim = randomBytes(32).toString("hex");
@@ -246,7 +214,7 @@ export function createCloudHandler(options: CloudOptions): CloudHandler {
     const token = randomBytes(32).toString("hex");
     const recovery = randomBytes(32).toString("hex");
     const id = await options.db.joinInvite({ code, tokenHash: hashToken(token), recoveryHash: hashToken(recovery), claimHash: hashToken(claim) });
-    if (id === null) return send(res, 403, HTML, notePage("名额用完了", "这个邀请链接已经满员。请找发给你链接的人再要一个。"));
+    if (id === null) return send(res, 403, HTML, inviteFullPage());
     send(res, 303, {
       location: "/recovery-code",
       "set-cookie": [cookie(token, secure), namedCookie(CLAIM_COOKIE, "", secure, 0), namedCookie(RECOVERY_COOKIE, recovery, secure, 20 * 60)],
@@ -258,8 +226,17 @@ export function createCloudHandler(options: CloudOptions): CloudHandler {
     return namedCookie(COOKIE, token, secure, age);
   }
 
-  function namedCookie(name: string, token: string, secure: boolean, age: number): string {
-    return `${name}=${token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${String(age)}${secure ? "; Secure" : ""}`;
+  async function remove(id: string): Promise<void> {
+    const entry = sessions.get(id);
+    if (entry !== undefined) await drop(id, entry);
+    await options.db.deleteVisitor(id);
+  }
+
+  /** 恢复码对，但那份邀请到期或停用了 */
+  async function endedRecovery(recovery: string, place: Place): Promise<{ why: "expired" | "disabled"; other: boolean } | null> {
+    const found = (await options.access?.byRecovery(hashToken(recovery))) ?? null;
+    if (options.access === undefined || found === null || found.state === "open") return null;
+    return { why: found.state, other: await holdsOther(options.access, place, found.id) };
   }
 
   async function visit(visitor: Visitor, token: string, secure: boolean, publicOrigin: string, req: IncomingMessage, res: ServerResponse): Promise<void> {
@@ -271,10 +248,17 @@ export function createCloudHandler(options: CloudOptions): CloudHandler {
     if (body === null) return send(res, 413, HTML, notePage("内容太长", "请把这句话写短一点再发。"));
 
     if (pathname === "/recovery-code") {
-      if (method !== "GET") return send(res, 405, { allow: "GET" }, "");
+      if (method === "POST") {
+        // 从「关于 Lumi」再拿一份；旧的那份同时失效
+        if (origin !== publicOrigin) return send(res, 403, HTML, notePage("没有换新的恢复码", "请从「关于 Lumi」里点「拿新的恢复码」。"));
+        const fresh = randomBytes(32).toString("hex");
+        if (!(await options.db.rotateRecovery(visitor.id, hashToken(fresh)))) throw new Error("没有这位访客");
+        return send(res, 303, { location: "/recovery-code", "set-cookie": namedCookie(RECOVERY_COOKIE, fresh, secure, 20 * 60) }, "");
+      }
+      if (method !== "GET") return send(res, 405, { allow: "GET, POST" }, "");
       const recovery = readCookie(first(req.headers.cookie), RECOVERY_COOKIE);
       if (recovery === null || !TOKEN.test(recovery)) {
-        return send(res, 404, HTML, notePage("恢复码已经隐藏", "它只显示一次。没存下来也能在这个浏览器里接着用，只是换了浏览器就找不回来。"));
+        return send(res, 404, HTML, notePage("恢复码已经隐藏", "它只显示一次。没存下来的话，去「关于 Lumi」里拿一份新的。"));
       }
       return send(res, 200, { ...HTML, "set-cookie": namedCookie(RECOVERY_COOKIE, "", secure, 0) }, recoveryCodePage(recovery));
     }
@@ -282,9 +266,8 @@ export function createCloudHandler(options: CloudOptions): CloudHandler {
     if (pathname === "/my-data/delete") {
       if (method === "GET") return send(res, 200, HTML, deletePage());
       if (method !== "POST" || origin !== publicOrigin) return send(res, 403, HTML, notePage("没有删除", "请从删除页面里点「全部删除」。"));
-      const entry = sessions.get(visitor.id);
-      if (entry !== undefined) await drop(visitor.id, entry);
-      await options.db.deleteVisitor(visitor.id);
+      if (new URLSearchParams(body).has("code")) return send(res, 400, HTML, notePage("没有删除", CODE_ELSEWHERE));
+      await remove(visitor.id);
       return send(res, 303, { location: "/", "set-cookie": cookie("", secure) }, "");
     }
     if (DEMO_ONLY.has(pathname)) return send(res, 303, { location: "/" }, "");
@@ -378,8 +361,8 @@ export function createCloudHandler(options: CloudOptions): CloudHandler {
   }
 
   async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
-    const method = (req.method ?? "GET").toUpperCase();
-    const pathname = (req.url ?? "/").split("?")[0] ?? "/";
+    const place: Place = placeOf(req);
+    const { method, pathname, secure, publicOrigin, token } = place;
     if (pathname === "/healthz") return send(res, 200, { "content-type": "text/plain; charset=utf-8" }, "ok");
     if (pathname === "/favicon.ico") return send(res, 404, { "cache-control": "public, max-age=86400" }, "");
     if (pathname.startsWith("/assets/")) {
@@ -391,30 +374,45 @@ export function createCloudHandler(options: CloudOptions): CloudHandler {
       return send(res, 200, { "content-type": type, "cache-control": "no-cache", "x-content-type-options": "nosniff" }, bytes);
     }
 
-    const secure = first(req.headers["x-forwarded-proto"])?.split(",")[0]?.trim() === "https";
-    const publicOrigin = `${secure ? "https" : "http"}://${first(req.headers.host) ?? ""}`;
     try {
+      // 凭恢复码删：在认出这个浏览器是谁之前处理，免得删成现在这份
+      if (pathname === "/recover/delete" && options.access !== undefined) {
+        if (method !== "POST") return send(res, 303, { location: "/recover" }, "");
+        if (!place.sameOrigin) return send(res, 403, HTML, notePage("没有删除", "请重新输入恢复码再试。"));
+        return await removeByRecovery(options.access, (await readBody(req)) ?? "", remove, place, res);
+      }
       if (pathname === "/recover") {
-        if (method === "GET") return send(res, 200, HTML, recoverPage());
+        const replacing = token !== null && (await options.db.findVisitor(hashToken(token))) !== null;
+        if (method === "GET") return send(res, 200, HTML, recoverPage(replacing));
         if (method !== "POST") return send(res, 405, { allow: "GET, POST" }, "");
-        if (first(req.headers.origin) !== publicOrigin) return send(res, 403, HTML, recoverPage("请从这个页面提交。"));
+        if (!place.sameOrigin) return send(res, 403, HTML, recoverPage(replacing, "请从这个页面提交。"));
         const body = await readBody(req);
-        if (body === null) return send(res, 413, HTML, recoverPage("恢复码太长。"));
+        if (body === null) return send(res, 413, HTML, recoverPage(replacing, "恢复码太长。"));
         const recovery = (new URLSearchParams(body).get("code") ?? "").trim().toLowerCase();
-        if (!TOKEN.test(recovery)) return send(res, 400, HTML, recoverPage("恢复码格式不对。"));
-        const token = randomBytes(32).toString("hex");
-        const id = await options.db.recoverVisitor(hashToken(recovery), hashToken(token));
-        if (id === null) return send(res, 403, HTML, recoverPage("恢复码无效，或这份试用已停用。"));
-        return send(res, 303, { location: "/", "set-cookie": cookie(token, secure) }, "");
+        if (!TOKEN.test(recovery)) return send(res, 400, HTML, recoverPage(replacing, "恢复码不完整，请重新复制一遍。"));
+        const next = randomBytes(32).toString("hex");
+        const id = await options.db.recoverVisitor(hashToken(recovery), hashToken(next));
+        if (id === null) {
+          const found = await endedRecovery(recovery, place);
+          return found === null
+            ? send(res, 403, HTML, recoverPage(replacing, "恢复码不对，或者已经换过新的。"))
+            : send(res, found.why === "expired" ? 410 : 403, HTML, recoverEndedPage(found.why, recovery, found.other));
+        }
+        return send(res, 303, { location: "/", "set-cookie": cookie(next, secure) }, "");
       }
       const code = INVITE.exec(pathname)?.[1];
-      const token = readCookie(first(req.headers.cookie), COOKIE);
-      const visitor = token !== null && TOKEN.test(token) ? await options.db.findVisitor(hashToken(token)) : null;
+      const visitor = token !== null ? await options.db.findVisitor(hashToken(token)) : null;
+      const known = visitor === null && token !== null ? ((await options.access?.byToken(hashToken(token))) ?? null) : null;
+      const ended = known === null || known.state === "open" ? null : { id: known.id, why: known.state };
       if (code !== undefined) {
         if (visitor !== null) return send(res, 303, { location: "/" }, "");
-        return await invite(code, method, first(req.headers.origin) === publicOrigin, secure, res);
+        // 手上那份到期了，但这是一份还能用的新邀请：照常领取
+        if (ended === null || (await options.db.inviteOpen(code))) return await invite(code, method, place.sameOrigin, secure, res);
       }
       if (visitor !== null && token !== null) return await visit(visitor, token, secure, publicOrigin, req, res);
+      if (ended !== null) return await endedVisit({ why: ended.why, place, req, res, demo: options.demo, remove: () => remove(ended.id) });
+      if (token !== null && known === null && options.access !== undefined) return await exitedVisit(place, req, res, options.demo);
+      if (pathname === SEE_DEMO_PATH) return seeDemo(place, res);
     } catch (error) {
       note({ event: "page_unavailable", page: pageKind(method, pathname), ...errorFacts(error) });
       return send(res, 503, { ...HTML, "retry-after": "10" }, notePage("暂时打不开", "Lumi 这边出了点问题，你的数据没有丢。请过一会儿再试。"));

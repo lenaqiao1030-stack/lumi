@@ -207,7 +207,7 @@ function editRows(data: Record<string, unknown>, goals: readonly Goal[], now: Da
   const from = isRecord(data.from) ? data.from : {};
   const rows: string[] = [];
   for (const key of Object.keys(changes)) {
-    const show = (value: string | null): string => ((key === "until" || key === "deadline") && value !== null ? dayLabel(value, now) : shown(value, goals));
+    const show = (value: string | null): string => ((key === "until" || key === "deadline" || key === "date") && value !== null ? dayLabel(value, now) : shown(value, goals));
     const before = show(nullableText(from, key));
     const afterValue = changes[key];
     const after = show(afterValue === null || typeof afterValue === "string" ? afterValue : null);

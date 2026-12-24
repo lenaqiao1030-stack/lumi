@@ -369,7 +369,7 @@ describe("watches page", () => {
     expect(quiet).toBeLessThan(missed);
     expect(records).toContain("面试改到下周三上午。");
     expect(records).toContain('<a href="https://example.com/news" target="_blank" rel="noopener noreferrer">发布会页面</a>');
-    expect(records).toContain("这次没查成，晚点我再去翻翻。");
+    expect(records).toContain("这次没查成，晚点再查。");
     expect(page.body).not.toContain("悄悄的无更新正文");
     expect(page.body).not.toContain("失败时的原文");
 
@@ -513,7 +513,7 @@ describe("watches page", () => {
     const needed = [
       "你添加的",
       "还没查过",
-      "这次没查成，晚点我再去翻翻。",
+      "这次没查成，晚点再查。",
       "翻了一圈，暂时没有新消息。",
       "随待办完成结束",
       "随待办删除结束",

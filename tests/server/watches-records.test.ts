@@ -135,7 +135,7 @@ describe("watches records", () => {
     expect(addedRow).toContain("12月10日 08:10 · 岗位更新");
     expect(addedRow).toContain("<span>相关</span>");
     expect(addedRow).toContain("<span>弱相关</span>");
-    expect(addedRow).toContain("这次没查成，晚点我再去翻翻。");
+    expect(addedRow).toContain("这次没查成，晚点再查。");
     expect(addedRow).toContain('<a href="https://example.com/job" target="_blank" rel="noopener noreferrer">招聘页</a>');
     expect(addedRow).not.toContain("不该出现");
     expect(addedRow).not.toContain("不写出来");
@@ -262,7 +262,7 @@ describe("P-53 看板写明几点看的", () => {
     const watch = makeWatch({ query: "报名时间" });
     const line = (overrides: Partial<Run>): string => page([watch], [run({ watchId: watch.id, createdAt: today, ...overrides })]);
     expect(line({ outcome: "no_change", body: null })).toContain("<p>今天 09:00 查过：翻了一圈，暂时没有新消息。</p>");
-    expect(line({ status: "failed", outcome: null, body: null })).toContain("<p>今天 09:00 没查成，晚点我再去翻翻。</p>");
+    expect(line({ status: "failed", outcome: null, body: null })).toContain("<p>今天 09:00 没查成，晚点再查。</p>");
     const source = { id: "s1", url: "https://example.com/signup?a=1&b=2", title: "报名页" };
     const link = '<p>今天 09:00 查过：<a href="https://example.com/signup?a=1&amp;b=2" target="_blank" rel="noopener noreferrer">页面有变化，点开看看</a></p>';
     const changed = { outcome: "weak" as const, body: `${PAGE_CHANGED}[s1]`, sources: [source] };

@@ -16,11 +16,13 @@ import {
   type RoutedProvider,
 } from "../model/index.js";
 import { createKimiSearchProvider } from "../tools/index.js";
+import { accessFromEnv } from "./access.js";
 import { modelAttemptLog } from "./attempt-log.js";
 import { createBriefingSchedule } from "./briefing-schedule.js";
 import { DEFAULT_OUTPUT_TOKENS } from "./briefing.js";
 import { BudgetError, createBudget } from "./budget.js";
 import { parseCloudContextCompaction } from "./context-compaction.js";
+import { createClosedHandler } from "./ended.js";
 import { createFastChat, createFastLane, parseChatModel } from "./fast-chat.js";
 import { createPatientFetch } from "./patient-fetch.js";
 import { createSupabaseDb } from "./db.js";
@@ -110,6 +112,7 @@ const log = (text: string): void => {
 
 const demo = createDemoHttpHandler();
 const now = (): Date => new Date();
+const access = accessFromEnv(process.env, now);
 
 function buildCloud(): CloudHandler | null {
   const parsed = envSchema.safeParse(process.env);
@@ -358,6 +361,7 @@ function buildCloud(): CloudHandler | null {
     db,
     budget,
     demo,
+    ...(access === null ? {} : { access }),
     now,
     readAsset: readDemoAsset,
     maxSessions: env.LUMI_MAX_ACTIVE_SESSIONS ?? 30,
@@ -437,6 +441,7 @@ function buildCloud(): CloudHandler | null {
 }
 
 const cloud = buildCloud();
+const closed = access === null ? demo : createClosedHandler({ access, demo, log });
 const port = Number(process.env.PORT ?? "3000");
 const server = createServer((req, res) => {
   if (req.url === "/healthz") {
@@ -444,7 +449,7 @@ const server = createServer((req, res) => {
     res.end("ok");
     return;
   }
-  (cloud ?? demo)(req, res).catch(() => {
+  (cloud ?? closed)(req, res).catch(() => {
     if (!res.headersSent) res.writeHead(500);
     res.end();
   });

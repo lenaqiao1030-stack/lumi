@@ -39,6 +39,12 @@ export function renderAboutPage(
     `<h1>${escapeHtml(COPY.aboutTitle)}</h1>`,
     `<h2>${escapeHtml(COPY.memoryTitle)}${hint(COPY.memoryFileHint(input.loadLines))}</h2>`,
     form,
+    ...(input.hosted === true ? [
+      `<h2>${escapeHtml(COPY.recoveryTitle)}</h2>`,
+      `<p>${escapeHtml(COPY.recoveryText)}</p>`,
+      // 恢复码只在真实版里有，由它自己的入口处理（cloud/http.ts）
+      postForm({ action: "/recovery-code", csrf: input.csrf, fields: {}, buttons: [{ label: COPY.recoveryNew, role: "secondary" }] }),
+    ] : []),
     `<h2>${escapeHtml(COPY.principlesTitle)}</h2>`,
     `<ol>${principles}</ol>`,
     `<p class="muted">${escapeHtml(COPY.version)}</p>`,

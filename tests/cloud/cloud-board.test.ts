@@ -343,7 +343,7 @@ describe("P-49 真实版接上新版看板", () => {
       await client.post(`/i/${CODE}`);
       const code = (await client.get("/recovery-code")).body;
       expect(code).toContain(">复制恢复码</button>");
-      expect(code).toContain("换了浏览器就找不回来");
+      expect(code).toContain("没存或者丢了，就在这个浏览器的「关于 Lumi」里拿一份新的");
       const nonce = /script-src 'nonce-([^']+)'/.exec(code)?.[1] ?? "";
       expect(nonce).not.toBe("");
       expect(code).toContain(`<script nonce="${nonce}">`);

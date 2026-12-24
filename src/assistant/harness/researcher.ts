@@ -102,10 +102,15 @@ function stripFetchHeader(content: string): string {
   return content.slice(splitAt + 2);
 }
 
-function researchOk(status: RunStatus, pagesRead: number): boolean {
-  if (status === "completed") return true;
-  if (pagesRead < 1) return false;
+/** 没搜成或一个网页都没读到，就没有东西可以下结论 */
+function nothingFound(pagesRead: number, searchesStarted: number, searches: number): string | null {
+  if (searchesStarted > 0 && searches === 0) return "搜索都没有成功";
+  return pagesRead < 1 ? "一个网页都没有读到" : null;
+}
+
+function researchOk(status: RunStatus): boolean {
   return (
+    status === "completed" ||
     status === "max_turns" ||
     status === "max_tool_calls" ||
     status === "budget_exhausted" ||
@@ -306,8 +311,9 @@ export async function runResearcher(request: unknown, deps: ResearchDeps): Promi
       },
       clock: { now: deps.now },
     });
+    const nothing = nothingFound(pages.length, searchesStarted, searches);
     const research: Research = {
-      ok: researchOk(result.status, pages.length),
+      ok: nothing === null && researchOk(result.status),
       status: result.status,
       conclusion: result.finalText ?? "",
       pages,
@@ -316,7 +322,7 @@ export async function runResearcher(request: unknown, deps: ResearchDeps): Promi
       reused: false,
       contextStats: { ...contextStats },
     };
-    if (!research.ok) research.detail = result.error ?? result.status;
+    if (!research.ok) research.detail = result.error ?? (researchOk(result.status) && nothing !== null ? nothing : result.status);
     return research;
   } catch (error) {
     return {

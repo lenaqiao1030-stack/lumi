@@ -4,6 +4,7 @@ import { createBudget } from "../../src/cloud/budget.js";
 import type { RecheckOptions } from "../../src/assistant/recheck/index.js";
 import type { EvidenceStore } from "../../src/assistant/harness/evidence.js";
 import type { ToolContextCompactionPolicy } from "../../src/assistant/harness/tool-context.js";
+import type { CloudAccess } from "../../src/cloud/access.js";
 import { createMemoryDb, type CloudDb, type UsageStatus } from "../../src/cloud/db.js";
 import { createQuotaGate } from "../../src/cloud/quota.js";
 import { createDailyRound, type DailyRound } from "../../src/cloud/round.js";
@@ -14,6 +15,7 @@ import { createDemoModel } from "../../src/demo/model.js";
 import { createDemoFetch, createDemoSearch, resolveDemoHost } from "../../src/demo/web.js";
 import { localDate } from "../../src/pa/clock.js";
 import type { ModelClient } from "../../src/agent/index.js";
+import type { SearchProvider } from "../../src/tools/index.js";
 import type { ModelTask } from "../../src/model/index.js";
 
 export const CODE = "invite-code-for-tests";
@@ -118,6 +120,9 @@ export async function withCloud(
   run: (fixture: CloudFixture) => Promise<void>,
   options: {
     db?: CloudDb;
+    /** 传入才分得出到期和停用 */
+    access?: CloudAccess;
+    search?: SearchProvider;
     dailyTokens?: number;
     reports?: SharedReports;
     evidenceStore?: EvidenceStore;
@@ -144,6 +149,7 @@ export async function withCloud(
     db,
     budget,
     now,
+    access: options.access,
     maxSessions: options.maxSessions,
     log: options.log,
     readAsset: () => new Uint8Array([1]),
@@ -171,7 +177,7 @@ export async function withCloud(
                 };
               },
             }),
-        search: budget.wrapSearch(visitorId, "interactive", createDemoSearch()),
+        search: budget.wrapSearch(visitorId, "interactive", options.search ?? createDemoSearch()),
         evidenceStore: options.evidenceStore,
         researchContextCompaction: options.researchContextCompaction,
         reports: options.reports ?? NO_REPORTS,

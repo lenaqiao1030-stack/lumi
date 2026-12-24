@@ -425,7 +425,7 @@ describe("pa worker chat", () => {
     expect(jobs.every((job) => job.status === "failed")).toBe(true);
     const lumi = boot.store
       .read("messages", messagesFileSchema, { version: 1, items: [] })
-      .items.find((item) => item.role === "lumi" && item.text === CHAT_STUCK);
+      .items.find((item) => item.role === "lumi" && item.text === "刚才服务重启了，这句没接住。再说一遍就好。");
     expect(lumi).toBeDefined();
   });
 

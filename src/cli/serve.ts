@@ -250,6 +250,8 @@ export async function runServe(deps: CliDeps): Promise<number> {
   const writingModel = deps.modelForTask?.("final_writing") ?? model;
   const chatSearch = search;
   const quota = deps.hosted?.quota;
+  const caps = deps.hosted?.outputTokens;
+  const capsFor = (kind: "check" | "material") => (caps === undefined ? {} : { researchOutputTokens: caps.research, maxOutputTokens: caps[kind] });
 
   function appendTrace(jobId: string, line: string): void {
     if (!JOB_TRACE.test(jobId)) return;
@@ -285,6 +287,8 @@ export async function runServe(deps: CliDeps): Promise<number> {
                 secrets,
                 contextCompaction: deps.researchContextCompaction,
                 limits: deps.researchLimits,
+                quota,
+                ...capsFor("material"),
                 onResearchContextStats: deps.onResearchContextStats,
               })));
           const result = await execute(input);
@@ -323,6 +327,8 @@ export async function runServe(deps: CliDeps): Promise<number> {
                 secrets,
                 contextCompaction: deps.researchContextCompaction,
                 limits: deps.researchLimits,
+                quota,
+                ...capsFor("material"),
                 onResearchContextStats: deps.onResearchContextStats,
               })));
           const result = await execute(input);
@@ -362,6 +368,8 @@ export async function runServe(deps: CliDeps): Promise<number> {
                 onProgress: next?.onProgress,
                 contextCompaction: deps.researchContextCompaction,
                 limits: deps.researchLimits,
+                quota,
+                ...capsFor("check"),
                 onResearchContextStats: deps.onResearchContextStats,
               };
               return recheck === undefined ? runCheckJob(item, checkDeps) : runRecheck(item, checkDeps, recheckNotes, recheck);
@@ -453,6 +461,7 @@ export async function runServe(deps: CliDeps): Promise<number> {
               trace: traceFor(input.jobId),
               now: () => clock.now(),
               quota: deps.hosted?.quota,
+              ...(caps === undefined ? {} : { maxOutputTokens: caps.chat }),
             }).finally(() => deps.hosted?.onChat(key, "finished"));
           },
     runCheck,
@@ -531,13 +540,15 @@ export async function runServe(deps: CliDeps): Promise<number> {
     for (const point of points) worker.enqueueTimer(point);
     worker.kick();
     return points.length;
-  });
+  }, () => worker.leave());
   scanner.start();
   try {
     await waitForAbort(deps.signal);
   } finally {
     scanner.stop();
     worker.stop();
+    // 收起会话时还没等到的，当场说清楚；别的实例打开时就不用再等
+    if (deps.hosted !== undefined) worker.settleInterrupted();
     dropEndedNotes();
     await server.close();
   }

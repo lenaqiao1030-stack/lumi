@@ -341,6 +341,7 @@ interface StepSource {
   jobs: readonly Job[];
   runs: readonly Run[];
   stops: readonly Stop[];
+  resumes: boolean;
   now: Date;
   noteLive(): void;
 }
@@ -364,7 +365,7 @@ function checkStepsHtml(message: Message, source: StepSource): string {
     if (!id.startsWith("w_")) continue;
     const watch = source.watches.find((item) => item.id === id);
     if (watch === undefined) continue;
-    const view = firstCheckSteps(watch, source.jobs, source.runs, source.now, 10, source.stops);
+    const view = firstCheckSteps(watch, source.jobs, source.runs, source.now, 10, source.stops, source.resumes);
     if (view === null) continue;
     if (view.live) source.noteLive();
     blocks.push(stepsList(view));
@@ -427,6 +428,7 @@ export function renderChatPage(input: ChatPageInput): string {
     jobs: input.jobs,
     runs: input.runs,
     stops: input.stops ?? [],
+    resumes: input.hosted === true,
     now: input.now,
     noteLive() {
       stepsLive = true;

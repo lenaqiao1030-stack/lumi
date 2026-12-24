@@ -28,6 +28,8 @@ export interface RoundOptions {
   lookAfter: CloudHandler["lookAfter"];
   now: () => Date;
   log: (text: string) => void;
+  /** 主模型停着：先不替大家看，过一会儿再来 */
+  paused?: () => boolean;
   concurrency?: number;
   visitorMs?: number;
   pollMs?: number;
@@ -91,6 +93,7 @@ export function createDailyRound(options: RoundOptions): DailyRound {
     const before = await read();
     if (before.owed(0)) {
       if (stopped) return;
+      if (options.paused?.() === true) return retryAt(SOON_MINUTES);
       if (claimedByOther(before.claim, options.now(), null)) return retryAt(SOON_MINUTES);
       caring.add(visitorId);
       const since = options.now().toISOString();

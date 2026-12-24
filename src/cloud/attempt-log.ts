@@ -15,6 +15,8 @@ export function modelAttemptLog(
     status: attempt.status,
     // 从发出到收完，不含预留和结算；没有发出去是 null
     latency_ms: attempt.latencyMs ?? null,
+    // 写到输出上限被截断；没有回答时是 null
+    truncated: attempt.status === "success" ? attempt.truncated === true : null,
     error_kind: attempt.errorKind ?? null,
     input_tokens: attempt.usage?.inputTokens ?? null,
     output_tokens: attempt.usage?.outputTokens ?? null,

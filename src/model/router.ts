@@ -34,6 +34,8 @@ export interface ModelAttemptAudit {
   provider: string;
   status: "success" | "error";
   usage?: ModelResponse["usage"];
+  /** 写到输出上限、没写完 */
+  truncated?: true;
   /** 从发出到收完；没有发出去时没有 */
   latencyMs?: number;
   errorKind?: "transient" | "auth" | "permission" | "quota" | "invalid_response" | "other";
@@ -49,6 +51,10 @@ export interface TaskModelRouterConfig {
   providers: readonly RoutedProvider[];
   routes?: Partial<Record<ModelTask, ModelRoute>>;
   onAttempt?: (attempt: ModelAttemptAudit) => void;
+}
+
+export function truncatedOf(response: ModelResponse): { truncated?: true } {
+  return response.truncated === true ? { truncated: true } : {};
 }
 
 export function attemptErrorKind(error: unknown): NonNullable<ModelAttemptAudit["errorKind"]> {
@@ -100,7 +106,7 @@ export function createTaskModelRouter(config: TaskModelRouterConfig): TaskModelR
         const primary = selected(task);
         try {
           const result = await primary.client.complete(request);
-          config.onAttempt?.({ task, provider: primary.id, status: "success", usage: result.usage, latencyMs: latencyOf(result) });
+          config.onAttempt?.({ task, provider: primary.id, status: "success", usage: result.usage, latencyMs: latencyOf(result), ...truncatedOf(result) });
           return result;
         } catch (error) {
           const kind = attemptErrorKind(error);
@@ -115,7 +121,7 @@ export function createTaskModelRouter(config: TaskModelRouterConfig): TaskModelR
           if (!canFallback) throw error;
           try {
             const result = await fallback.client.complete(request);
-            config.onAttempt?.({ task, provider: fallback.id, status: "success", usage: result.usage, latencyMs: latencyOf(result) });
+            config.onAttempt?.({ task, provider: fallback.id, status: "success", usage: result.usage, latencyMs: latencyOf(result), ...truncatedOf(result) });
             return result;
           } catch (fallbackError) {
             config.onAttempt?.({

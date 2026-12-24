@@ -95,11 +95,12 @@ export function inviteEndedPage(why: Ended): string {
   return page(title, `<h1>${title}</h1><p>${text}</p><div class="acts">${DEMO_LINK}</div>`);
 }
 
-type Availability = Pick<UsageStatus, "state" | "tomorrow">;
+type Availability = Pick<UsageStatus, "state" | "tomorrow" | "guard">;
 
 /** 现在不能说话时的说明；看板照常能用 */
 export function quotaPage(status: Availability): string {
   const rest = "这句没有算进句数。看板上的待办和资料照常能看、能改。";
+  if (status.guard !== undefined) return notePage("Lumi 暂时停用了", "Lumi 暂时停用了，我们在处理。看板上的待办和资料照常能看、能改。");
   if (status.state === "unknown") return notePage("现在说不了话", `过一会儿再试。${rest}`);
   if (status.tomorrow === true) return notePage(status.state === "visitor" ? "今天先聊到这里" : "今天来的人有点多", `明天可以接着说。${rest}`);
   return notePage("这次试用聊到这里了", rest);
@@ -164,7 +165,7 @@ const BAR_STYLE = [
 ].join("");
 
 export function cloudBar(left: number, status: Availability, storage: "saved" | "saving" | "conflict"): string {
-  const talk = status.state === "available" || status.state === "background"
+  const talk = status.guard !== undefined ? "暂时停用了，我们在处理" : status.state === "available" || status.state === "background"
     ? `还能说 ${String(left)} 句`
     : status.state === "unknown"
       ? "现在说不了话，稍后再试"

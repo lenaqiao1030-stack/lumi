@@ -100,7 +100,7 @@ describe("P-60 对话先用快的模型", () => {
 
   it.each([
     [{ status: 429, type: "engine_overloaded_error" }], [{ status: 429, type: "rate_limit_reached_error" }], [{ status: 429, type: "exceeded_current_quota_error" }],
-    [{ status: 503 }], [{ status: 401 }], [{ status: 403 }], [{ status: 404 }],
+    [{ status: 503 }], [{ status: 500 }], [{ status: 502 }], [{ status: 504 }], [{ status: 400, type: "content_filter" }], [{ status: 401 }], [{ status: 403 }], [{ status: 404 }],
   ])("AC-2: 快的回 %j：马上换主模型，退还那次预留，只记主模型一笔，只算一句话", async (reply) => {
     const world = await setup({ quick: reply });
     const started = Date.now();
@@ -113,19 +113,16 @@ describe("P-60 对话先用快的模型", () => {
     expect(await world.used()).toBe(1);
   });
 
-  it.each([[{ status: 500 }], [{ status: 502 }], [{ status: 504 }], ["offline"], ["hang"]] as [Reply][])("AC-2: 快的 %j：换主模型；那次可能花了钱，照旧按预留记，仍只算一句话", async (reply) => {
+  it.each([["offline"], ["hang"]] as [Reply][])("AC-2: 快的 %j：换主模型；那次可能花了钱，按估算的用量记（P-61），仍只算一句话", async (reply) => {
     const world = await setup({ quick: reply });
     expect(await world.say()).toBe("main");
     expect(world.asked).toEqual(["quick", "main"]);
-    expect(world.settled.map((audit) => [audit.provider, audit.basis])).toEqual([["chat", "conservative_failure_reservation"], ["original", "provider_usage"]]);
+    expect(world.settled.map((audit) => [audit.provider, audit.basis])).toEqual([["chat", "estimated_failure_usage"], ["original", "provider_usage"]]);
     expect(world.attempts[0]).toMatchObject({ provider: "chat", status: "error", errorKind: "transient", latencyMs: reply === "hang" ? 30_000 : 0 });
     expect(await world.used()).toBe(1);
   });
 
-  it("AC-2: 400 是这句话的问题，不换；用户取消就停，也不算快的坏了", async () => {
-    const refused = await setup({ quick: { status: 400, type: "content_filter" } });
-    expect(await refused.say()).toMatchObject({ status: 400 });
-    expect(refused.asked).toEqual(["quick"]);
+  it("AC-2: 用户取消就停，也不算快的坏了", async () => {
     const stopped = await setup({ quick: "hang" });
     setTimeout(() => stopped.controller.abort(), 1_000);
     expect(await stopped.say()).toMatchObject({ name: "AbortError" });

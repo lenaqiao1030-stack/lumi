@@ -1,10 +1,11 @@
 import * as agent from "../../agent/index.js";
-import type { ModelClient, RunStatus, ToolCall, ToolDefinition, ToolOutput } from "../../agent/index.js";
+import type { ModelClient, ModelResponse, RunStatus, ToolCall, ToolDefinition, ToolOutput } from "../../agent/index.js";
 import type { Rules } from "../../pa/rules.js";
 import { dateSchema } from "../../schemas/report.js";
 import type { SearchHit, SearchProvider } from "../../tools/index.js";
 import { createWebFetchTool, createWebSearchTool, type FetchDeps, type WebSearchInput } from "../../tools/index.js";
 import { z } from "zod";
+import type { QuotaGate, SpendPlan } from "../quota.js";
 import type { ResearchPage } from "./context.js";
 import { canonicalEvidenceUrl, compactEvidencePages, substantiveEvidenceCount } from "./evidence.js";
 import {
@@ -57,9 +58,22 @@ export interface ResearchDeps {
   contextCompaction?: ToolContextCompactionPolicy;
   onBody?: FetchDeps["onBody"];
   limits?: ResearchLimits;
+  /** 真实版传入：查的过程中看着钱，保证剩下的够写结论 */
+  quota?: Pick<QuotaGate, "blocked" | "spare">;
+  /** 查资料每一步最多输出多少 token */
+  researchOutputTokens?: number;
+  /** 写结论最多输出多少 token；这里只用来估要留多少钱 */
+  maxOutputTokens?: number;
 }
 
 const PAGE_CHARS = 3000;
+/** 写结论的请求里除网页以外的部分，往大里估 */
+const WRITER_BYTES = 8 * 1024;
+/** 查资料的请求里工具说明和外壳，往大里估 */
+const TOOL_BYTES = 3 * 1024;
+/** 再读一个网页，写结论的请求最多大这么多 */
+const NEXT_PAGE_BYTES = PAGE_CHARS * 3;
+const DEFAULT_OUTPUT_TOKENS = 4_096;
 
 function describeError(error: unknown): string {
   if (error instanceof Error && error.message.length > 0) return error.message;
@@ -150,6 +164,10 @@ function searchLimitOutput(): ToolOutput {
   return { content: "搜索次数到了，用已经找到的回答。", trust: "untrusted" };
 }
 
+function moneyLimitOutput(): ToolOutput {
+  return { content: "剩下的要留着写结论，不能再查了。用已经读到的回答。", trust: "untrusted", isError: true };
+}
+
 function duplicateFetchOutput(pagesRead: number): ToolOutput {
   return {
     content:
@@ -184,6 +202,17 @@ export async function runResearcher(request: unknown, deps: ResearchDeps): Promi
   const contextStats = emptyToolContextStats();
   const consumedCallIds = new Set<string>();
 
+  let stoppedForMoney = false;
+  /** 已经读到网页以后，每多做一步都先看：做完还够不够写结论。还没读到时不拦，不然什么也写不出来 */
+  async function canGoOn(step: { calls?: SpendPlan["calls"]; searches?: number; morePageBytes?: number }): Promise<boolean> {
+    if (deps.quota?.spare === undefined || pages.length === 0) return true;
+    const writing = {
+      requestBytes: WRITER_BYTES + Buffer.byteLength(JSON.stringify(pages)) + (step.morePageBytes ?? 0),
+      outputTokens: deps.maxOutputTokens ?? DEFAULT_OUTPUT_TOKENS,
+    };
+    return deps.quota.spare({ calls: [...(step.calls ?? []), writing], searches: step.searches ?? 0 });
+  }
+
   const recordingSearch: SearchProvider = {
     async search(text, opts) {
       const hits = await deps.search.search(text, opts);
@@ -200,6 +229,7 @@ export async function runResearcher(request: unknown, deps: ResearchDeps): Promi
       const key = searchKey(input.query);
       if (successfulQueries.has(key)) return duplicateSearchOutput(substantiveEvidenceCount(pages));
       if (deps.limits !== undefined && searchesStarted >= deps.limits.maxSearches) return searchLimitOutput();
+      if (!(await canGoOn({ searches: 1 }))) return moneyLimitOutput();
       searchesStarted += 1;
       const output = await rawSearchTool.execute(input, ctx);
       // 空结果与失败不缓存，下一轮仍可重试或改写查询。
@@ -220,6 +250,7 @@ export async function runResearcher(request: unknown, deps: ResearchDeps): Promi
     async execute(input, ctx) {
       const key = canonicalEvidenceUrl(input.url);
       if (successfulFetches.has(key)) return duplicateFetchOutput(substantiveEvidenceCount(pages));
+      if (!(await canGoOn({ morePageBytes: NEXT_PAGE_BYTES }))) return moneyLimitOutput();
       const output = await rawFetchTool.execute(input, ctx);
       // 抓取失败不缓存，避免一次网络故障变成错误负缓存。
       if (output.isError !== true && stripFetchHeader(output.content).trim().length > 0) {
@@ -255,7 +286,26 @@ export async function runResearcher(request: unknown, deps: ResearchDeps): Promi
       contextStats.savedBytes += prepared.stats.savedBytes;
       contextStats.compactedMessages += prepared.stats.compactedMessages;
       contextStats.unsafeFallbacks += prepared.stats.unsafeFallbacks;
-      const response = await deps.model.complete({ ...req, messages: prepared.messages });
+      const step = {
+        requestBytes: TOOL_BYTES + Buffer.byteLength(JSON.stringify([req.system, prepared.messages])),
+        outputTokens: deps.researchOutputTokens ?? DEFAULT_OUTPUT_TOKENS,
+      };
+      if (!(await canGoOn({ calls: [step] }))) {
+        stoppedForMoney = true;
+        throw new Error("剩下的钱留给写结论，不再往下查");
+      }
+      let response: ModelResponse;
+      try {
+        response = await deps.model.complete({
+          ...req,
+          messages: prepared.messages,
+          ...(deps.researchOutputTokens === undefined ? {} : { maxOutputTokens: deps.researchOutputTokens }),
+        });
+      } catch (error) {
+        // 看的时候还够、占的时候不够了：也用已经读到的写
+        if (pages.length > 0 && deps.quota?.blocked(error) === true) stoppedForMoney = true;
+        throw error;
+      }
       for (const message of req.messages) {
         if (message.role === "tool") consumedCallIds.add(message.callId);
       }
@@ -312,9 +362,10 @@ export async function runResearcher(request: unknown, deps: ResearchDeps): Promi
       clock: { now: deps.now },
     });
     const nothing = nothingFound(pages.length, searchesStarted, searches);
+    const status: RunStatus = stoppedForMoney && result.status === "error" ? "budget_exhausted" : result.status;
     const research: Research = {
-      ok: nothing === null && researchOk(result.status),
-      status: result.status,
+      ok: nothing === null && researchOk(status),
+      status,
       conclusion: result.finalText ?? "",
       pages,
       searches,
@@ -322,7 +373,7 @@ export async function runResearcher(request: unknown, deps: ResearchDeps): Promi
       reused: false,
       contextStats: { ...contextStats },
     };
-    if (!research.ok) research.detail = result.error ?? (researchOk(result.status) && nothing !== null ? nothing : result.status);
+    if (!research.ok) research.detail = result.error ?? (researchOk(status) && nothing !== null ? nothing : status);
     return research;
   } catch (error) {
     return {

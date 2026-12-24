@@ -4,6 +4,12 @@ import type { SearchProvider } from "../tools/index.js";
 /** 额度不够时为什么停：trial 是这份试用用完了，today 是只有今天的用完了 */
 export type QuotaStop = "trial" | "today";
 
+/** 接下来打算花的：几次模型请求、几次搜索 */
+export interface SpendPlan {
+  calls: readonly { requestBytes: number; outputTokens: number }[];
+  searches: number;
+}
+
 /** 真实版传入。判断「是不是额度拦的」只看错误类型，不看错误文字 */
 export interface QuotaGate {
   /** 剩下的够不够做完一次；够就返回 null */
@@ -12,6 +18,10 @@ export interface QuotaGate {
   blocked(error: unknown): boolean;
   /** 做到一半被拦下，是哪一种 */
   why(error: unknown): Promise<QuotaStop>;
+  /** 剩下的钱够不够这些都做完；查的过程中靠它给写结论留够钱 */
+  spare?(plan: SpendPlan): Promise<boolean>;
+  /** 这个错是不是全站停用拦下的 */
+  closed?(error: unknown): boolean;
 }
 
 export interface QuotaBlocked {
@@ -37,8 +47,9 @@ export async function withQuota<R extends { ok: boolean; tokens: number }>(
   if (early !== null) return { ok: false, error: BLOCKED_TEXT, tokens: 0, blocked: early };
 
   let hit: { error: unknown } | null = null;
-  async function guard<T>(call: () => Promise<T>): Promise<T> {
-    if (hit !== null) throw hit.error;
+  // 查的时候被拦下，写结论还可以再试：写要的钱可能更少
+  async function guard<T>(call: () => Promise<T>, writing = false): Promise<T> {
+    if (hit !== null && !writing) throw hit.error;
     try {
       return await call();
     } catch (error) {
@@ -46,9 +57,9 @@ export async function withQuota<R extends { ok: boolean; tokens: number }>(
       throw error;
     }
   }
-  const watchModel = (model: ModelClient): ModelClient => ({
+  const watchModel = (model: ModelClient, writing: boolean): ModelClient => ({
     ...(model.requestBytes === undefined ? {} : { requestBytes: model.requestBytes.bind(model) }),
-    complete: (request) => guard(() => model.complete(request)),
+    complete: (request) => guard(() => model.complete(request), writing),
   });
   const stop = async (tokens: number): Promise<QuotaBlocked | null> =>
     hit === null ? null : { ok: false, error: BLOCKED_TEXT, tokens, blocked: await gate.why((hit as { error: unknown }).error) };
@@ -56,8 +67,8 @@ export async function withQuota<R extends { ok: boolean; tokens: number }>(
   let result: R;
   try {
     result = await run({
-      model: watchModel(clients.model),
-      writerModel: watchModel(clients.writerModel),
+      model: watchModel(clients.model, false),
+      writerModel: watchModel(clients.writerModel, true),
       search: { search: (query, options) => guard(() => clients.search.search(query, options)) },
     });
   } catch (error) {

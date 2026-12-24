@@ -141,7 +141,7 @@ describe("P-37 真实版：数据库、额度、早报", () => {
     now = new Date(NOW.getTime() + 86_400_000);
     expect(await budget.open()).toBe(true);
 
-    const search = budget.wrapSearch({ search: async () => [] });
+    const search = budget.wrapSearch({ search: async () => [{ title: "t", url: "https://example.com", snippet: "s" }] });
     const opts = { maxResults: 1, signal: request.signal };
     await search.search("a", opts);
     await search.search("b", opts);

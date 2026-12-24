@@ -64,9 +64,16 @@ export interface UsageReservationRequest {
   pricingPolicy?: string | null;
 }
 
+/** 全站停用：哪一种、什么时候开始。旧数据库不返回这两样，就是 null */
+export interface UsageGuard {
+  type: string | null;
+  at: string | null;
+}
+
 export type UsageReservationResult =
   | { state: "reserved"; reservationId: string }
-  | { state: UsageBlockReason; reservationId?: never };
+  /** idempotency 时带上编号：这笔占过、已经过期，还可以退 */
+  | { state: UsageBlockReason; reservationId?: string; guard?: UsageGuard };
 
 export interface UsageAudit {
   actualTokens: number;
@@ -80,7 +87,7 @@ export interface UsageAudit {
   resultCount: number;
   requestBytes: number;
   responseBytes: number;
-  basis: "provider_usage" | "configured_search_estimate" | "conservative_failure_reservation";
+  basis: "provider_usage" | "configured_search_estimate" | "conservative_failure_reservation" | "estimated_failure_usage";
   /** 仅存供应商代号和去敏错误类别，不存模型输入输出。 */
   provider?: string;
   failureCode?: string | null;
@@ -90,12 +97,12 @@ export interface UsageAudit {
   /** 实际超过预留、没超过天花板：按实记账，不停用。不传时预留就是天花板 */
   ceilingTokens?: number;
   ceilingCostMicros?: number | null;
-  costBasis?: "provider_usage_categories" | "provider_usage_worst_input" | "reserved_upper_bound" | "configured_search_max" | null;
+  costBasis?: "provider_usage_categories" | "provider_usage_worst_input" | "reserved_upper_bound" | "configured_search_max" | "estimated_failure_usage" | null;
 }
 
 export interface UsageFailureAudit {
   requestBytes: number;
-  billing: "unknown_on_failure" | "not_sent" | "rejected";
+  billing: "unknown_on_failure" | "not_sent" | "rejected" | "no_result";
   provider?: string;
   failureCode?: string;
   searchRequests?: number;
@@ -116,6 +123,10 @@ export interface UsageStatus {
   trialBackgroundRemaining?: number;
   costLimitMicros?: number;
   costRemainingMicros?: number;
+  /** 正在进行的事占着、还没结算的钱；用掉的部分以外都会还回来 */
+  costHeldMicros?: number;
+  /** 全站停用时才有 */
+  guard?: UsageGuard;
   /** 用完的是当天的份，明天可以接着用；由预算层填 */
   tomorrow?: boolean;
 }
@@ -215,6 +226,8 @@ const reportRow = z.object({
 const reservationRow = z.object({
   state: z.enum(["reserved", "global", "visitor", "background", "idempotency", "guarded", "cost", "pricing"]),
   reservation_id: z.string().uuid().nullable().optional(),
+  guard_type: z.string().nullable().optional(),
+  guard_at: z.string().nullable().optional(),
 });
 const usageStatusRow = z.object({
   state: z.enum(["available", "global", "visitor", "background", "unknown"]),
@@ -227,6 +240,9 @@ const usageStatusRow = z.object({
   trial_background_remaining: z.number().optional(),
   cost_limit_micros: z.number().optional(),
   cost_remaining_micros: z.number().optional(),
+  cost_held_micros: z.number().optional(),
+  guard_type: z.string().nullable().optional(),
+  guard_at: z.string().nullable().optional(),
 });
 const saveFilesRow = z.object({
   state: z.enum(["saved", "conflict"]),
@@ -398,7 +414,11 @@ export function createSupabaseDb(options: {
       });
       return row.state === "reserved" && row.reservation_id !== null && row.reservation_id !== undefined
         ? { state: "reserved", reservationId: row.reservation_id }
-        : { state: row.state as UsageBlockReason };
+        : {
+            state: row.state as UsageBlockReason,
+            ...(typeof row.reservation_id === "string" ? { reservationId: row.reservation_id } : {}),
+            ...(row.state === "guarded" ? { guard: { type: row.guard_type ?? null, at: row.guard_at ?? null } } : {}),
+          };
     },
     async settleUsage(reservationId, audit) {
       await call("结算用量", NOTHING, "POST", "rpc/settle_usage", { p_reservation: reservationId, p_audit: audit });
@@ -433,6 +453,8 @@ export function createSupabaseDb(options: {
         trialBackgroundRemaining: row.trial_background_remaining,
         costLimitMicros: row.cost_limit_micros,
         costRemainingMicros: row.cost_remaining_micros,
+        ...(row.cost_held_micros === undefined ? {} : { costHeldMicros: row.cost_held_micros }),
+        ...(typeof row.guard_type === "string" ? { guard: { type: row.guard_type, at: row.guard_at ?? null } } : {}),
       };
     },
     async recentReports() {
@@ -502,7 +524,7 @@ export function createMemoryDb(invites: readonly MemoryInvite[], now: () => Date
   const reservations = new Map<string, MemoryReservation>();
   const reservationByKey = new Map<string, string>();
   const reports = new Map<string, SharedReportState>();
-  let usageGuarded = false;
+  let usageGuarded: UsageGuard | null = null;
   const messageReservations = new Map<string, "reserved" | "committed" | "released">();
   const reservationFingerprint = (input: UsageReservationRequest): string => JSON.stringify([
     input.visitorId,
@@ -675,7 +697,7 @@ export function createMemoryDb(invites: readonly MemoryInvite[], now: () => Date
       return total;
     },
     async reserveUsage(input) {
-      if (usageGuarded) return { state: "guarded" };
+      if (usageGuarded !== null) return { state: "guarded", guard: usageGuarded };
       const key = `${input.day}:${input.idempotencyKey}`;
       const existingId = reservationByKey.get(key);
       if (existingId !== undefined) {
@@ -711,7 +733,7 @@ export function createMemoryDb(invites: readonly MemoryInvite[], now: () => Date
       const costCeiling = Math.max(reservedCostMicros ?? 0, audit.ceilingCostMicros ?? 0);
       if (reservedCostMicros !== null && reservedCostMicros !== undefined && (audit.actualCostMicros ?? 0) > costCeiling) item.errorCode = "cost_overrun";
       else if (item.audit.actualTokens > Math.max(reservedTokens, audit.ceilingTokens ?? 0)) item.errorCode = "usage_overrun";
-      if (item.errorCode !== null) usageGuarded = true;
+      if (item.errorCode !== null) usageGuarded = { type: item.errorCode, at: now().toISOString() };
     },
     async releaseUsage(reservationId, errorCode) {
       const item = reservations.get(reservationId);
@@ -720,9 +742,10 @@ export function createMemoryDb(invites: readonly MemoryInvite[], now: () => Date
       item.errorCode = errorCode.slice(0, 80);
     },
     async usageStatus(day, visitorId, globalLimit, visitorLimit, backgroundLimit, trialGlobalLimit = globalLimit, interactiveTrialLimit = trialGlobalLimit, visitorTrialLimit = visitorLimit, backgroundTrialLimit = backgroundLimit) {
-      if (usageGuarded) {
+      if (usageGuarded !== null) {
         return {
           state: "global",
+          guard: usageGuarded,
           globalRemaining: 0,
           visitorRemaining: 0,
           backgroundRemaining: 0,

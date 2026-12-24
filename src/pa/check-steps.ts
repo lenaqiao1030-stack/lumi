@@ -1,5 +1,6 @@
 import type { Job, Run, Stop, Watch } from "../schemas/index.js";
 import { COPY } from "../server/copy.js";
+import { firstCheckOwed } from "./catch-up.js";
 import { latestLine, stopLine } from "./watch-view.js";
 
 export type StepState = "done" | "doing";
@@ -14,7 +15,8 @@ export interface CheckStepsView {
   live: boolean;
 }
 
-function earliestCheck(watch: Watch, jobs: readonly Job[]): Job | undefined {
+/** 第一次查的那一回：已经查完的优先，被重启打断的往后放 */
+function firstCheck(watch: Watch, jobs: readonly Job[], runs: readonly Run[]): Job | undefined {
   const matched = jobs.filter(
     (job) => job.kind === "check" && job.targetId === watch.id && job.startedAt >= watch.createdAt,
   );
@@ -25,7 +27,7 @@ function earliestCheck(watch: Watch, jobs: readonly Job[]): Job | undefined {
     if (left.id > right.id) return 1;
     return 0;
   });
-  return matched[0];
+  return matched.find((job) => runs.some((run) => run.jobId === job.id)) ?? matched.find((job) => job.status !== "failed") ?? matched.at(-1);
 }
 
 function withSeen(pagesRead: number, rest: readonly CheckStep[]): CheckStep[] {
@@ -63,12 +65,18 @@ export function firstCheckSteps(
   now: Date,
   waitMinutes: number,
   stops: readonly Stop[] = [],
+  /** 打断的会自己接着查（真实版） */
+  resumes = false,
 ): CheckStepsView | null {
-  const job = earliestCheck(watch, jobs);
+  const job = firstCheck(watch, jobs, runs);
   if (job === undefined) {
     if (watch.status !== "active") return null;
     const elapsed = now.getTime() - new Date(watch.createdAt).getTime();
     if (!Number.isFinite(elapsed) || elapsed > waitMinutes * 60_000) return null;
+    return { steps: [{ state: "doing", text: COPY.stepPrepare }], live: true };
+  }
+  // 被重启打断的，马上会接着查
+  if (resumes && job.status === "failed" && firstCheckOwed(watch, { runs, jobs, stops })) {
     return { steps: [{ state: "doing", text: COPY.stepPrepare }], live: true };
   }
   const pages = job.progress.pagesRead;

@@ -25,6 +25,7 @@ import { BudgetError, createBudget } from "./budget.js";
 import { parseCloudContextCompaction } from "./context-compaction.js";
 import { createClosedHandler } from "./ended.js";
 import { MAIN_PAUSE_MS, createFastChat, createFastLane, guardMain, parseChatModel } from "./fast-chat.js";
+import { withoutOff } from "./env.js";
 import { createPatientFetch } from "./patient-fetch.js";
 import { createProviderQueue } from "./provider-queue.js";
 import { createSupabaseDb } from "./db.js";
@@ -44,6 +45,9 @@ const HOUR = 60 * 60 * 1000;
 const DRAIN_MS = 25_000;
 /** 退出前再给后台的记账一点时间 */
 const LAST_WRITES_MS = 3_000;
+
+/** 留空不能当成 0：早报会变成早上 8 点开 */
+const filled = (rule: z.ZodNumber) => z.string().trim().min(1).transform(Number).pipe(rule);
 
 const envSchema = z.object({
   SUPABASE_URL: z.string().startsWith("https://"),
@@ -79,20 +83,20 @@ const envSchema = z.object({
   LUMI_MAX_ACTIVE_SESSIONS: z.coerce.number().int().min(1).max(100).optional(),
   LUMI_MAX_QUEUE: z.coerce.number().int().min(1).max(500).optional(),
   LUMI_QUEUE_WAIT_MS: z.coerce.number().int().min(100).max(60_000).optional(),
-  LUMI_BRIEFING_UTC_HOUR: z.coerce.number().int().min(0).max(23).optional(),
+  LUMI_BRIEFING_UTC_HOUR: filled(z.number().int().min(0).max(23)).optional(),
   LUMI_BRIEFING_REASONING_EFFORT: z.enum(["low", "high", "max"]).default("low"),
   // 只能调低：调高就超出一天 1.7 元的上限（P-50）
   LUMI_BRIEFING_MAX_OUTPUT_TOKENS: z.coerce.number().int().min(1_000).max(DEFAULT_OUTPUT_TOKENS).default(DEFAULT_OUTPUT_TOKENS),
   LUMI_EVIDENCE_CACHE_ENTRIES: z.coerce.number().int().min(1).max(10_000).optional(),
   LUMI_COST_POLICY_ID: z.string().regex(/^[a-zA-Z0-9._:-]{3,100}$/).optional(),
-  LUMI_ORIGINAL_INPUT_MICROS_PER_MILLION: z.coerce.number().int().nonnegative().optional(),
+  LUMI_ORIGINAL_INPUT_MICROS_PER_MILLION: filled(z.number().int().nonnegative()).optional(),
   LUMI_ORIGINAL_OUTPUT_MICROS_PER_MILLION: z.coerce.number().int().positive().optional(),
-  LUMI_ORIGINAL_CACHED_INPUT_MICROS_PER_MILLION: z.coerce.number().int().nonnegative().optional(),
-  LUMI_ORIGINAL_CACHE_WRITE_MICROS_PER_MILLION: z.coerce.number().int().nonnegative().optional(),
-  LUMI_CANDIDATE_INPUT_MICROS_PER_MILLION: z.coerce.number().int().nonnegative().optional(),
+  LUMI_ORIGINAL_CACHED_INPUT_MICROS_PER_MILLION: filled(z.number().int().nonnegative()).optional(),
+  LUMI_ORIGINAL_CACHE_WRITE_MICROS_PER_MILLION: filled(z.number().int().nonnegative()).optional(),
+  LUMI_CANDIDATE_INPUT_MICROS_PER_MILLION: filled(z.number().int().nonnegative()).optional(),
   LUMI_CANDIDATE_OUTPUT_MICROS_PER_MILLION: z.coerce.number().int().positive().optional(),
-  LUMI_CANDIDATE_CACHED_INPUT_MICROS_PER_MILLION: z.coerce.number().int().nonnegative().optional(),
-  LUMI_CANDIDATE_CACHE_WRITE_MICROS_PER_MILLION: z.coerce.number().int().nonnegative().optional(),
+  LUMI_CANDIDATE_CACHED_INPUT_MICROS_PER_MILLION: filled(z.number().int().nonnegative()).optional(),
+  LUMI_CANDIDATE_CACHE_WRITE_MICROS_PER_MILLION: filled(z.number().int().nonnegative()).optional(),
   /** 先比对再问模型；出问题时填 false 退回每次完整研究 */
   LUMI_RECHECK_ENABLED: z.enum(["true", "false"]).default("true"),
   LUMI_RECHECK_SEARCH_DAYS: z.coerce.number().int().min(1).max(30).default(3),
@@ -100,7 +104,7 @@ const envSchema = z.object({
   /** 每天 09:00 后替没打开页面的访客看一遍；出问题时填 false，只在打开页面时补 */
   LUMI_DAILY_ROUND_ENABLED: z.enum(["true", "false"]).default("true"),
   /** 剩下的钱少于这么多，就不开始检查、备资料和目标研究 */
-  LUMI_CHECK_MIN_COST_MICROS: z.coerce.number().int().nonnegative().default(CHECK_MIN_COST_MICROS),
+  LUMI_CHECK_MIN_COST_MICROS: filled(z.number().int().nonnegative()).default(CHECK_MIN_COST_MICROS),
   LUMI_SEARCH_MAX_COST_MICROS: z.coerce.number().int().positive().optional(),
 }).superRefine((value, ctx) => {
   if (value.LUMI_SIMPLE_TASK_ROUTING_ENABLED === "true" && value.LUMI_CANDIDATE_ENABLED !== "true") {
@@ -129,7 +133,8 @@ const access = accessFromEnv(process.env, now);
 let drainUntil = 0;
 
 function buildCloud(): CloudHandler | null {
-  const parsed = envSchema.safeParse(process.env);
+  const { env: given, off } = withoutOff(process.env);
+  const parsed = envSchema.safeParse(given);
   if (!parsed.success) {
     const names = [...new Set(parsed.error.issues.map((issue) => String(issue.path[0])))];
     log(`真实版没有开启，这些环境变量缺少或不合法：${names.join("、")}`);
@@ -138,7 +143,7 @@ function buildCloud(): CloudHandler | null {
   const env = parsed.data;
   // Kimi 不说档位就按最高档想，又慢又贵；别家没填就不传
   const reasoning = env.LUMI_LLM_REASONING_EFFORT ?? (env.LUMI_LLM_PROVIDER === "kimi" ? "low" : undefined);
-  const contextCompaction = parseCloudContextCompaction(process.env);
+  const contextCompaction = parseCloudContextCompaction(given);
   if (!contextCompaction.ok) {
     log(`真实版没有开启，研究上下文配置不合法：${contextCompaction.invalidKeys.join("、")}`);
     return null;
@@ -155,7 +160,7 @@ function buildCloud(): CloudHandler | null {
     env.LUMI_ORIGINAL_CACHED_INPUT_MICROS_PER_MILLION,
     env.LUMI_ORIGINAL_CACHE_WRITE_MICROS_PER_MILLION,
   ] as const;
-  const chat = parseChatModel(process.env, env.LUMI_LLM_PROVIDER === "kimi" ? "5m" : null);
+  const chat = parseChatModel(given, env.LUMI_LLM_PROVIDER === "kimi" ? "5m" : null);
   if (chat.invalid.length > 0) log(`对话的快模型没有开，改用主模型；这些环境变量缺少或不合法：${chat.invalid.join("、")}`);
   let chatRate = chat.rate;
   let moneyCostPolicy: MoneyCostPolicy | undefined;
@@ -462,6 +467,8 @@ function buildCloud(): CloudHandler | null {
     search_host: new URL(env.LUMI_SEARCH_BASE_URL).host,
     pricing_policy: moneyCostPolicy?.id ?? null,
     briefing: env.LUMI_BRIEFING_UTC_HOUR !== undefined,
+    // 填了 off、当成没填的变量
+    off,
   }));
   const close = handler.close;
   return Object.assign(handler, {

@@ -59,6 +59,7 @@ async function start(extra: Record<string, string | undefined>, refuse: number |
     lines, bodies,
     config: () => JSON.parse(lines.find((line) => line.includes('"cloud_config"')) ?? "{}") as Record<string, unknown>,
     attempts: () => lines.filter((line) => line.includes('"model_attempt"')).map((line) => JSON.parse(line) as Record<string, unknown>),
+    newsOff: () => session?.newsOff,
     ask: (task: (typeof MODEL_TASKS)[number]) => ask(session?.modelForTask?.(task)),
   };
 }
@@ -103,6 +104,12 @@ describe("P-60 线上入口", () => {
     await new Promise((resolve) => setTimeout(resolve, 80));
     expect(answered).toBe(false);
     expect(world.bodies.map((body) => body.model)).toEqual(["quick"]);
+  });
+
+  it("P-65 AC-1: 早报钟点填 off，访客的看板不放早报那张卡，和没有这个变量一样", async () => {
+    const seen: unknown[] = [];
+    for (const hour of [undefined, "off", "3"]) seen.push((await start({ LUMI_BRIEFING_UTC_HOUR: hour })).newsOff());
+    expect(seen).toEqual([true, true, false]);
   });
 
   it.each([

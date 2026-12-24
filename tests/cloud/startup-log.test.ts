@@ -65,6 +65,7 @@ describe("P-43 启动日志", () => {
       search_host: "search.example.com",
       pricing_policy: "price-table-1",
       briefing: false,
+      off: [],
     });
     const all = lines.join("");
     for (const secret of [...Object.values(SECRETS), "/private", "trace=hidden"]) expect(all).not.toContain(secret);
@@ -109,5 +110,72 @@ describe("P-56 思考深度默认低档", () => {
   ])("AC-4: %s 填 %s 时用 %s", async (provider, effort, used) => {
     const lines = await start({ LUMI_LLM_PROVIDER: provider, LUMI_LLM_REASONING_EFFORT: effort });
     expect(config(lines)).toMatchObject({ model: { provider, reasoning: used } });
+  });
+});
+
+describe("P-65 可以不填的变量填 off 等于没填", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
+  });
+
+  /** 去掉时间、用时和这次运行的编号，只比说了什么 */
+  const said = (lines: string[]): string[] => lines.map((line) => String(JSON.parse(line).message).replace(/"duration_ms":\d+/, '"duration_ms":0'));
+  const asked = (): string[] => vi.mocked(fetch).mock.calls.map(([url]) => String(url).split("?")[0] ?? "").sort();
+
+  it.each(["off", " OFF "])("AC-1: 早报钟点填「%s」，启动日志、发出的请求都和没有这个变量一样", async (value) => {
+    const absent = said(await start());
+    const absentCalls = asked();
+    vi.restoreAllMocks();
+    const lines = await start({ LUMI_BRIEFING_UTC_HOUR: value });
+    expect(config(lines)).toMatchObject({ briefing: false, off: ["LUMI_BRIEFING_UTC_HOUR"] });
+    expect(said(lines).map((line) => line.replace('"off":["LUMI_BRIEFING_UTC_HOUR"]', '"off":[]'))).toEqual(absent);
+    expect(asked()).toEqual(absentCalls);
+    expect(asked().filter((url) => url.includes("shared_report"))).toEqual([]);
+  });
+
+  it("AC-1: 没关的时候会去领早报，证明上一条不是空的", async () => {
+    vi.useFakeTimers({ now: new Date("2026-12-24T05:00:00Z"), toFake: ["Date"] });
+    try {
+      await start({ LUMI_BRIEFING_UTC_HOUR: "3", TZ: "Asia/Shanghai" });
+      await vi.waitFor(() => expect(asked().some((url) => url.includes("shared_report"))).toBe(true));
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("AC-2: 别的可选变量也一样：限速回到默认，快模型不开，人数用默认", async () => {
+    const names = ["LUMI_PROVIDER_CONCURRENCY", "LUMI_PROVIDER_RPM", "LUMI_SEARCH_QPS", "LUMI_MAX_ACTIVE_SESSIONS", "LUMI_MAX_QUEUE", "LUMI_QUEUE_WAIT_MS", "LUMI_CHAT_MODEL",
+      "LUMI_CHAT_INPUT_MICROS_PER_MILLION", "LUMI_CHAT_OUTPUT_MICROS_PER_MILLION", "LUMI_CHAT_CACHED_INPUT_MICROS_PER_MILLION", "LUMI_CHAT_CACHE_WRITE_MICROS_PER_MILLION",
+      "LUMI_VISITOR_DAILY_TOKENS", "LUMI_CHECK_MIN_COST_MICROS", "LUMI_RESEARCH_CONTEXT_COMPACTION_ENABLED"];
+    const lines = await start(Object.fromEntries(names.map((name) => [name, "off"])));
+    expect(config(lines)).toMatchObject({ chat_model: null, limits: { concurrency: 14, rpm: 95, search_qps: 3 }, off: [...names].sort() });
+    expect(said(lines)).toContain("真实版已开启");
+    expect(said(lines).join("")).not.toContain("快模型没有开");
+  });
+
+  it("AC-3: 必填的填 off 照旧关掉真实版；备用模型的 off 档照旧是一个档位", async () => {
+    const closed = said(await start({ LUMI_DAILY_TOKENS: "off" })).join("");
+    expect(closed).toContain("不合法：LUMI_DAILY_TOKENS");
+    expect(closed).not.toContain("真实版已开启");
+    vi.restoreAllMocks();
+    const lines = await start({ LUMI_CANDIDATE_ENABLED: "true", LUMI_CANDIDATE_PROVIDER: "deepseek", LUMI_CANDIDATE_MODEL: "small", LUMI_CANDIDATE_BASE_URL: "https://candidate.example.com/v1", LUMI_CANDIDATE_REASONING: "off" });
+    expect(config(lines)).toMatchObject({ candidate: { reasoning: "off" }, off: [] });
+  });
+
+  it.each(["LUMI_RECHECK_ENABLED", "LUMI_DAILY_ROUND_ENABLED"])("AC-3: %s 不填是开着，填 off 报填错，不悄悄打开", async (name) => {
+    expect(said(await start({ [name]: "off" })).join("")).toContain(`不合法：${name}`);
+  });
+
+  it.each(["LUMI_BRIEFING_UTC_HOUR", "LUMI_CHECK_MIN_COST_MICROS", "LUMI_ORIGINAL_INPUT_MICROS_PER_MILLION", "LUMI_ORIGINAL_CACHED_INPUT_MICROS_PER_MILLION",
+    "LUMI_ORIGINAL_CACHE_WRITE_MICROS_PER_MILLION", "LUMI_CANDIDATE_INPUT_MICROS_PER_MILLION", "LUMI_CANDIDATE_CACHED_INPUT_MICROS_PER_MILLION", "LUMI_CANDIDATE_CACHE_WRITE_MICROS_PER_MILLION",
+    "LUMI_PROVIDER_RPM", "LUMI_MAX_QUEUE"])("AC-4: %s 留空不当成 0：说出是哪个，真实版不开", async (name) => {
+    for (const blank of ["", "  "]) {
+      const lines = said(await start({ [name]: blank }));
+      expect(lines.join("")).toContain(`不合法：${name}`);
+      expect(lines).not.toContain("真实版已开启");
+      vi.restoreAllMocks();
+    }
   });
 });

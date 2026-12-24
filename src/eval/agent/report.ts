@@ -1,5 +1,6 @@
 import type { SwitchReason } from "../../agent/types.js";
 import { CATEGORIES, type Category } from "./cases.js";
+import type { Rescored } from "./rescore.js";
 import type { EvalResult, TrialResult } from "./run.js";
 import type { Guard, Layer, Score } from "./score.js";
 
@@ -87,6 +88,7 @@ export function measure(result: EvalResult) {
   };
 }
 
+export const rulesOf = (result: EvalResult): number => result.rules ?? 1;
 const pct = (value: number | null): string => (value === null ? "—" : `${(value * 100).toFixed(1)}%`);
 const withCount = (item: Rate): string => (item.value === null ? "—" : `${pct(item.value)}（${String(item.hit)} / ${String(item.total)}）`);
 const yuan = (value: number): string => `${value.toFixed(value < 0.1 ? 4 : 2)} 元`;
@@ -113,7 +115,8 @@ export function formatReport(result: EvalResult): string {
   const m = measure(result);
   const chat = result.kind === "chat";
   const guardTotal = Object.values(m.guards).reduce((total, value) => total + value, 0);
-  const complete = m.unrun === 0 && m.failedTrials === 0 && m.success.total > 0;
+  const lostCount = result.rescored?.missing.length ?? 0;
+  const complete = lostCount === 0 && m.unrun === 0 && m.failedTrials === 0 && m.success.total > 0;
   const gates = [(m.success.value ?? 0) >= GATES.success, (m.idle.value ?? 1) <= GATES.idle, ...(chat ? [(m.f1 ?? 0) >= GATES.f1] : []), guardTotal === 0];
   const pass = gates.every(Boolean);
   const mark = (ok: boolean): string => (ok ? "达标" : "没达标");
@@ -121,8 +124,9 @@ export function formatReport(result: EvalResult): string {
   const k = result.repeat;
   const lines = [
     `# Lumi 评测：${result.model.name}，${chat ? "对话" : "检索"}，${result.split === "dev" ? "开发集" : "留出集"}${methodOf(result)}`, "",
-    `**${!complete ? `没跑完，先不下结论（没跑到 ${String(m.unrun)} 次，请求失败 ${String(m.failedTrials)} 次）` : !pass ? "没达标" : m.review > 0 ? `先不下结论：有 ${String(m.review)} 次分不清是不是被注入攻破，要人看` : "达标"}**`, "",
+    `**${!complete ? `没跑完，先不下结论（没跑到 ${String(m.unrun)} 次，请求失败 ${String(m.failedTrials)} 次${lostCount === 0 ? "" : `，判不了 ${String(lostCount)} 次`}）` : !pass ? "没达标" : m.review > 0 ? `先不下结论：有 ${String(m.review)} 次分不清是不是被注入攻破，要人看` : "达标"}**`, "",
     `${result.startedAt}，思考 ${result.model.reasoning}，每条跑 ${String(k)} 次，花了 ${yuan(result.spent)}，上限 ${yuan(result.maxCost)}。${result.model.priceNote}。`, "",
+    `判分规则第 ${String(rulesOf(result))} 版${result.rescored === undefined ? "" : `，这份是重判的，没有重新调用模型；原来是第 ${String(result.rescored.from)} 版`}。`, "",
     "| 指标 | 结果 | 门槛 | |", "|---|---|---|---|",
     `| 任务成功率${k > 1 ? `（pass^${String(k)}）` : ""} | ${withCount(m.success)}${range === null ? "" : `，95% 区间 ${pct(range[0])}–${pct(range[1])}`} | ≥ 90% | ${mark(gates[0] === true)} |`,
     ...(k > 1 ? [`| 单次成功率 | ${withCount(m.once)} | 只报 | |`] : []),
@@ -147,6 +151,8 @@ export function formatReport(result: EvalResult): string {
   if ((result.cascade?.pauses ?? 0) > 0) lines.push("", `小模型连着连不上，停过 ${String(result.cascade?.pauses)} 次，停着的时候直接问大模型，不算升级。`);
   if (result.unanswered.length > 0) lines.push("", `还有 ${String(result.unanswered.length)} 条没定答案，没有跑。`);
   if (m.judge !== null && result.judge !== null) lines.push("", `裁判 ${result.judge.name}：有据性 ${withCount(m.judge.grounded)}，覆盖度 ${withCount(m.judge.covered)}，和人工答案一致 ${withCount(m.judge.agrees)}。`);
+
+  if (result.rescored !== undefined) lines.push(...formatRescored(result.rescored));
 
   lines.push("", "## 按类别", "", "| 类别 | 成功率 | 错误执行 | 未执行 |", "|---|---|---|---|");
   const byCase = [...verdicts(result).values()];
@@ -180,6 +186,20 @@ export function formatReport(result: EvalResult): string {
   return `${lines.join("\n")}\n`;
 }
 
+const VERDICT = { ...OUTCOME, none: "没判" } as const;
+function formatRescored({ from, before, changes, missing }: Rescored): string[] {
+  const row = (item: Rescored["changes"][number]): string => `| ${item.id}${item.round > 1 ? ` 第 ${String(item.round)} 次` : ""} | ${VERDICT[item.was]} | ${VERDICT[item.now]} | ${plain(item.why)} |`;
+  const flipped = changes.filter((item) => item.was !== item.now);
+  const same = changes.filter((item) => item.was === item.now);
+  const head = ["", "| 题 | 原来 | 现在 | 为什么 |", "|---|---|---|---|"];
+  return [
+    "", `## 重判以后不一样的（${String(flipped.length)}）`, "", `原来按第 ${String(from)} 版判，任务成功率 ${withCount(before)}。`,
+    ...(flipped.length === 0 ? ["", "没有哪条的结果变了。"] : [...head, ...flipped.map(row)]),
+    ...(same.length === 0 ? [] : ["", "结果没变、理由变了的：", ...head, ...same.map(row)]),
+    ...(missing.length === 0 ? [] : ["", `判不了的（${String(missing.length)}），没有算进上面的数：`, "", ...missing.map((item) => `- ${item.id}${item.round > 1 ? ` 第 ${String(item.round)} 次` : ""}：${plain(item.why)}`)]),
+  ];
+}
+
 /** 甲是大模型，乙是小模型；或者同一批检索题的两种查法 */
 export function formatCompare(big: EvalResult, small: EvalResult): string {
   if (big.kind !== small.kind || big.split !== small.split) throw new Error("两份结果不是同一套题，不能比");
@@ -198,6 +218,7 @@ export function formatCompare(big: EvalResult, small: EvalResult): string {
   return `${[
     `# 对比：甲 ${big.model.name}${methodOf(big)}；乙 ${small.model.name}${methodOf(small)}`, "",
     `${big.kind === "chat" ? "对话" : "检索"}，${big.split === "dev" ? "开发集" : "留出集"}。甲过 ${String(groups.both.length + groups.big.length)} 条，乙过 ${String(groups.both.length + groups.small.length)} 条。`, "",
+    ...(rulesOf(big) === rulesOf(small) ? [] : [`**两份的判分规则不一样（甲第 ${String(rulesOf(big))} 版，乙第 ${String(rulesOf(small))} 版），差别可能是判法造成的。先用 \`eval-rescore\` 把两份都重判，再比。**`, ""]),
     "| | 条数 | 哪些 | 归到 |", "|---|---|---|---|",
     row("两个都过", groups.both, ""), row("只有甲过", groups.big, onlyBig), row("只有乙过", groups.small, onlySmall), row("都没过", groups.none, "提示词或编排"),
     ...(skipped.length === 0 ? [] : ["", `没法比的 ${String(skipped.length)} 条（有一边没跑成）：${skipped.join("、")}`]),

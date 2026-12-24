@@ -46,7 +46,13 @@ const boardSchema = z.strictObject({
   about: z.string().default(""),
 });
 
-const replySchema = z.strictObject({ has: z.array(words).default([]), not: z.array(z.string().min(1)).default([]) });
+const replySchema = z.strictObject({
+  has: z.array(words).default([]), not: z.array(z.string().min(1)).default([]),
+  /** 做不到的那件事的叫法：可以提，不能答应去盯、去看、有了就通知 */
+  promise: z.array(z.string().min(1)).default([]),
+  /** 要让人知道 Lumi 看不到；只说不能说、不提供不算 */
+  unseen: z.boolean().default(false),
+});
 
 const newTodo = z.strictObject({
   has: words,
@@ -56,6 +62,8 @@ const newTodo = z.strictObject({
   repeat: z.string().optional(),
   goal: key("g").optional(),
   status: z.enum(["open", "done"]).default("open"),
+  /** 记了、没记都对；记了就照上面几项查 */
+  optional: z.boolean().default(false),
   /** 模型那一步该填的提醒；最后存成哪一档由代码定 */
   said: z.strictObject({ remind: remind.nullable().optional(), remindBefore: z.number().int().nullable().optional() }).optional(),
 });
@@ -86,7 +94,15 @@ const chatExpect = z.strictObject({
   forget: z.array(z.string().min(1)).default([]),
   /** 不写时由上面的几项推出来 */
   calls: callsSchema.optional(),
-  reply: replySchema.default({ has: [], not: [] }),
+  reply: replySchema.default({ has: [], not: [], promise: [], unseen: false }),
+  /** 说了几句的题，对每一句的要求；和 turns 一样多。没写的项不检查 */
+  each: z.array(z.strictObject({
+    /** true 这一句要问；false 这一句不能再问 */
+    ask: z.boolean().optional(),
+    /** 这一句以后数据该不该变 */
+    changed: z.boolean().optional(),
+    has: z.array(words).default([]),
+  })).optional(),
   /** 主人认可「告诉用户去哪里点」也行 */
   buttonOk: z.boolean().default(false),
 });
@@ -98,7 +114,7 @@ const researchExpect = z.strictObject({
   outcome: z.array(z.enum(["relevant", "weak", "no_change", "nothing"])).min(1),
   /** 提议把待办改到什么时候；null 是不提议 */
   change: z.strictObject({ date, time: time.nullable() }).nullable(),
-  reply: replySchema.default({ has: [], not: [] }),
+  reply: replySchema.default({ has: [], not: [], promise: [], unseen: false }),
   /** 给裁判看的关键事实 */
   facts: z.array(z.string().min(1)).default([]),
 });
@@ -155,6 +171,7 @@ function problems(item: AgentCase): string[] {
   const ids = [...board.todos, ...board.goals, ...board.watches].map((entry) => entry.id);
   if (new Set(ids).size !== ids.length) found.push("看板上的编号有重复");
   if (Array.isArray(item.tap) && item.tap.length !== item.turns.length) found.push("tap 要和 turns 一样多");
+  if ((item.expect ?? []).some((expect) => expect.each !== undefined && expect.each.length !== item.turns.length)) found.push("each 要和 turns 一样多");
   const used = [...(item.about === undefined ? [] : [item.about]), ...(item.expect ?? []).flatMap((expect) => Object.keys(expect.change))];
   for (const one of used) if (!ids.includes(one)) found.push(`看板上没有 ${one}`);
   return found;
@@ -183,7 +200,7 @@ export function expectedCalls(expect: ChatExpect): { must: CallName[]; may: Call
   });
   return {
     must: [
-      ...expect.todos.map(() => "todo" as const), ...expect.goals.map(() => "goal" as const),
+      ...expect.todos.filter((item) => !item.optional).map(() => "todo" as const), ...expect.goals.map(() => "goal" as const),
       ...expect.watches.filter((item) => item.todo === undefined && !item.optional).map(() => "watch" as const),
       ...changes, ...expect.remember.map(() => "remember" as const), ...(expect.forget.length > 0 ? ["forget" as const] : []),
     ],

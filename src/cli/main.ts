@@ -5,6 +5,7 @@ import { dirname } from "node:path";
 import { pathToFileURL } from "node:url";
 import type { AppRequest, AppResponse } from "../server/handler.js";
 import { runEvalAgent } from "./eval-agent.js";
+import { runEvalRescore } from "./eval-rescore.js";
 import { runCli, type CliDeps } from "./run.js";
 
 const BODY_LIMIT = 16 * 1024;
@@ -175,6 +176,7 @@ const launched = entry !== undefined && import.meta.url === pathToFileURL(entry)
 function start(argv: string[], deps: CliDeps): Promise<number> {
   const [command, ...rest] = argv;
   if (command === "eval-agent" || command === "eval-compare") return runEvalAgent(command, rest, deps);
+  if (command === "eval-rescore") return Promise.resolve(runEvalRescore(rest, deps));
   return runCli(argv, deps);
 }
 

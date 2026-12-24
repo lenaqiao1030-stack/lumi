@@ -139,21 +139,26 @@ describe("P-58 额度用完", () => {
     }, options);
   });
 
-  it("AC-3: 查到一半被拦下，不算失败、不重试；额度加上去后，下一次到点自己接着查", async () => {
+  it("AC-3: 查到一半被拦下，不算失败、不重试；额度加上去后，打开页面就接着查，第二天照常（P-66 改）", async () => {
     const { self, options } = world({ watches: [watch] });
     await withCloud(async (fixture) => {
       const client = await self.guest(fixture);
       self.now = DAY_2;
       self.fail = new BudgetError("cost");
       await fixture.round.tick();
+      self.left = { costRemainingMicros: 400_000 };
       expect(self.rounds()).toMatchObject([{ watches: 0, failed: 0, finished: true }]);
       expect([self.asked, await self.items<Run>("runs")]).toEqual([1, []]);
       expect(await pageWith(client, "/watches", TRIAL)).not.toContain("没查成");
 
       self.fail = null;
+      self.left = { costRemainingMicros: 3_000_000 };
       self.now = new Date(2026, 11, 22, 20, 0);
       await client.get("/");
-      expect(self.asked).toBe(1);
+      await pageWith(client, "/watches", "今天 20:00 查过：");
+      const asked = self.asked;
+      await client.get("/");
+      expect([asked > 1, self.asked, (await self.items<Run>("runs")).length]).toEqual([true, asked, 1]);
       self.now = DAY_3;
       await fixture.round.tick();
       const page = await pageWith(client, "/watches", "今天 09:05 查过：");

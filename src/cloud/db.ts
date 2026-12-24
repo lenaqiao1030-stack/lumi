@@ -72,8 +72,8 @@ export interface UsageGuard {
 
 export type UsageReservationResult =
   | { state: "reserved"; reservationId: string }
-  /** idempotency 时带上编号：这笔占过、已经过期，还可以退 */
-  | { state: UsageBlockReason; reservationId?: string; guard?: UsageGuard };
+  /** idempotency 时带上编号：这笔占过、已经过期，还可以退。closed 是邀请停用或到期，不是用完了；旧数据库不返回 */
+  | { state: UsageBlockReason; reservationId?: string; guard?: UsageGuard; closed?: true };
 
 export interface UsageAudit {
   actualTokens: number;
@@ -91,6 +91,7 @@ export interface UsageAudit {
   /** 仅存供应商代号和去敏错误类别，不存模型输入输出。 */
   provider?: string;
   failureCode?: string | null;
+  providerFailure?: true;
   actualCostMicros?: number | null;
   providerModel?: string | null;
   pricingPolicy?: string | null;
@@ -110,6 +111,8 @@ export interface UsageFailureAudit {
   providerCacheTtl?: "5m" | "1h";
   pricingPolicy?: string;
   reservedCostMicros?: number;
+  /** 断线、超时、5xx；一天的次数靠它数回来 */
+  providerFailure?: true;
 }
 
 export interface UsageStatus {
@@ -129,6 +132,8 @@ export interface UsageStatus {
   guard?: UsageGuard;
   /** 用完的是当天的份，明天可以接着用；由预算层填 */
   tomorrow?: boolean;
+  /** 不是用完了，是今天对方坏的次数太多；由预算层填 */
+  tooManyFailures?: true;
 }
 
 export interface CloudDb {
@@ -171,6 +176,8 @@ export interface CloudDb {
     visitorTrialLimit?: number,
     backgroundTrialLimit?: number,
   ): Promise<UsageStatus>;
+  /** 这一天对方坏了几次（断线、超时、5xx），同一份邀请合在一起数；subject 是这份邀请的代号 */
+  failuresOn(visitorId: string, day: string): Promise<{ subject: string; count: number }>;
   /** 最近几天的早报，新的在前；失败记录也会返回，供产品明确标注。 */
   recentReports(): Promise<SharedReport[]>;
   saveReport(report: SharedReport): Promise<void>;
@@ -226,6 +233,7 @@ const reportRow = z.object({
 const reservationRow = z.object({
   state: z.enum(["reserved", "global", "visitor", "background", "idempotency", "guarded", "cost", "pricing"]),
   reservation_id: z.string().uuid().nullable().optional(),
+  closed: z.boolean().optional(),
   guard_type: z.string().nullable().optional(),
   guard_at: z.string().nullable().optional(),
 });
@@ -244,6 +252,7 @@ const usageStatusRow = z.object({
   guard_type: z.string().nullable().optional(),
   guard_at: z.string().nullable().optional(),
 });
+const subjectRow = z.object({ invites: z.object({ cost_subject: z.string().nullable() }) });
 const saveFilesRow = z.object({
   state: z.enum(["saved", "conflict"]),
   versions: z.record(z.string(), z.number().int()).optional(),
@@ -417,6 +426,7 @@ export function createSupabaseDb(options: {
         : {
             state: row.state as UsageBlockReason,
             ...(typeof row.reservation_id === "string" ? { reservationId: row.reservation_id } : {}),
+            ...(row.closed === true ? { closed: true as const } : {}),
             ...(row.state === "guarded" ? { guard: { type: row.guard_type ?? null, at: row.guard_at ?? null } } : {}),
           };
     },
@@ -456,6 +466,14 @@ export function createSupabaseDb(options: {
         ...(row.cost_held_micros === undefined ? {} : { costHeldMicros: row.cost_held_micros }),
         ...(typeof row.guard_type === "string" ? { guard: { type: row.guard_type, at: row.guard_at ?? null } } : {}),
       };
+    },
+    async failuresOn(visitorId, day) {
+      const owners = await call("查邀请", z.array(subjectRow), "GET", `visitors?select=invites(cost_subject)&id=${eq(visitorId)}`);
+      const subject = owners[0]?.invites.cost_subject ?? null;
+      const whose = subject === null ? `visitor_id=${eq(visitorId)}` : `cost_subject=${eq(subject)}`;
+      const rows = await call("数今天坏了几次", z.array(z.object({ id: z.string() })), "GET",
+        `usage_reservations?select=id&day=${eq(day)}&${whose}&audit->>providerFailure=eq.true&limit=100`);
+      return { subject: subject ?? visitorId, count: rows.length };
     },
     async recentReports() {
       const rows = await call("读早报", z.array(reportRow), "GET", "shared_reports?select=day,content,status,error_code,attempt,lease_expires_at&order=day.desc&limit=5");
@@ -515,6 +533,9 @@ interface MemoryReservation {
   state: "reserved" | "settled" | "released";
   audit: UsageAudit | null;
   errorCode: string | null;
+  /** 哪份邀请的；访客删了数据也还在 */
+  subject: string | null;
+  providerFailure: boolean;
 }
 
 export function createMemoryDb(invites: readonly MemoryInvite[], now: () => Date = () => new Date()): CloudDb {
@@ -720,7 +741,7 @@ export function createMemoryDb(invites: readonly MemoryInvite[], now: () => Date
       if (input.scope === "background" && (current.dailyBackground + input.reservedTokens > input.backgroundLimit || current.trialBackground + input.reservedTokens > backgroundTrialLimit)) return { state: "background" };
       if (input.visitorId !== null && (current.dailyVisitor + input.reservedTokens > input.visitorLimit || current.trialVisitor + input.reservedTokens > visitorTrialLimit)) return { state: "visitor" };
       const id = crypto.randomUUID();
-      reservations.set(id, { id, input, state: "reserved", audit: null, errorCode: null });
+      reservations.set(id, { id, input, state: "reserved", audit: null, errorCode: null, subject: input.visitorId === null ? null : (byId(input.visitorId)?.code ?? input.visitorId), providerFailure: false });
       reservationByKey.set(key, id);
       return { state: "reserved", reservationId: id };
     },
@@ -735,11 +756,18 @@ export function createMemoryDb(invites: readonly MemoryInvite[], now: () => Date
       else if (item.audit.actualTokens > Math.max(reservedTokens, audit.ceilingTokens ?? 0)) item.errorCode = "usage_overrun";
       if (item.errorCode !== null) usageGuarded = { type: item.errorCode, at: now().toISOString() };
     },
-    async releaseUsage(reservationId, errorCode) {
+    async releaseUsage(reservationId, errorCode, audit) {
       const item = reservations.get(reservationId);
       if (item === undefined || item.state !== "reserved") return;
       item.state = "released";
       item.errorCode = errorCode.slice(0, 80);
+      item.providerFailure = audit?.providerFailure === true;
+    },
+    async failuresOn(visitorId, day) {
+      const subject = byId(visitorId)?.code ?? visitorId;
+      const failed = [...reservations.values()].filter((item) =>
+        item.input.day === day && item.subject === subject && (item.providerFailure || item.audit?.providerFailure === true));
+      return { subject, count: failed.length };
     },
     async usageStatus(day, visitorId, globalLimit, visitorLimit, backgroundLimit, trialGlobalLimit = globalLimit, interactiveTrialLimit = trialGlobalLimit, visitorTrialLimit = visitorLimit, backgroundTrialLimit = backgroundLimit) {
       if (usageGuarded !== null) {

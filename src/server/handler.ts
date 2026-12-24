@@ -3,7 +3,7 @@ import { localDate } from "../pa/clock.js";
 import { EMPTY_MEMORY_MD } from "../pa/memory-md.js";
 import { readNewsCard } from "../pa/chat.js";
 import { enqueue, isLiveBriefTodo, latestListMaterial, newId, type EnqueueInput } from "../pa/index.js";
-import type { LiveWork } from "../pa/watch-view.js";
+import type { LiveWork, ShownStop } from "../pa/watch-view.js";
 import { relateNews, type NewsRelation } from "../pa/news-related.js";
 import type { Rules } from "../pa/rules.js";
 import {
@@ -12,7 +12,6 @@ import {
   goalsFileSchema,
   jobsFileSchema,
   stopsFileSchema,
-  type Stop,
   materialsFileSchema,
   messagesFileSchema,
   noticesFileSchema,
@@ -93,6 +92,8 @@ export interface HandlerContext {
   newsWriting?: () => boolean;
   /** 真实版没开早报时传 true:看板不放早报这张卡;有往期才留一个入口 */
   newsOff?: boolean;
+  /** 今天对方坏的次数太多：停在那里的追踪写这个原因，不说额度用完 */
+  tooManyFailures?: () => boolean;
   /** 真实版传 true:早报里和你的目标、待办、追踪有关的排最前并标出来 */
   newsForYou?: boolean;
   /** 真实版传入：人多时在排队的对话和检查 */
@@ -524,8 +525,9 @@ export function createHandler(ctx: HandlerContext): (req: AppRequest) => Promise
     return new Set([...last].filter(([id, failed]) => failed && again.has(id)).map(([id]) => id));
   }
 
-  function ownStops(): Stop[] {
-    return ctx.store.read("stops", stopsFileSchema, { version: 1, items: [] }).items.filter((item) => item.userId === ctx.userId);
+  function ownStops(): ShownStop[] {
+    const own = ctx.store.read("stops", stopsFileSchema, { version: 1, items: [] }).items.filter((item) => item.userId === ctx.userId);
+    return ctx.tooManyFailures?.() === true ? own.map((item) => (item.reason === "today" ? { ...item, reason: "failures" } : item)) : own;
   }
 
   /** 一件事都还没交给 Lumi */

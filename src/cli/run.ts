@@ -240,12 +240,16 @@ export interface CliDeps {
     csrfToken: string;
     /** 一句话开始问模型、问完(不管成没成) */
     onChat: (auditTaskId: string, stage: "started" | "finished") => void;
+    /** 问模型之前先把这句存好；返回 false 是别处正好也在说，这句不问了 */
+    saveFirst?: () => Promise<boolean>;
     /** 今天的早报正在写 */
     newsWriting?: () => boolean;
     /** 没配早报钟点：看板不放早报这张卡，只留往期入口 */
     newsOff?: boolean;
-    /** 每天 09:00 的追踪和事前备资料由真实版自己安排：交给它一个「把今天欠的补上」，返回补了几件；再给一个「要停了，别再开始新的」 */
-    onStart?: (catchUp: () => number, leave: () => void) => void;
+    /** 每天 09:00 的追踪和事前备资料由真实版自己安排：交给它一个「把今天欠的补上」，返回补了几件，lifted 是额度够了、要接着做的那几件；再给一个「要停了，别再开始新的」 */
+    onStart?: (catchUp: (lifted?: readonly string[]) => number, leave: () => void) => void;
+    /** 今天对方坏的次数太多，不再替这位发请求了 */
+    tooManyFailures?: () => boolean;
     /** 复查时先比对上次的网页，变了才问模型 */
     recheck?: RecheckOptions;
     /** 检查、备资料、目标研究开始前先看额度；不够就不开始 */

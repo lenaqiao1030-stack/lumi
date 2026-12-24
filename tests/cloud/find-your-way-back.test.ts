@@ -371,3 +371,31 @@ describe("P-63 找得到回来的路", () => {
     }, { db, now: () => now, search: { search: async () => { throw new Error("搜索 429"); } } });
   });
 });
+
+describe("P-66 删数据时说得准", () => {
+  it("AC-8: 删的时候出错，说不确定；凭码再删说没有找到；旧标签页再点一次也说可能已经删掉了", async () => {
+    const { self, db, access } = guarded(3);
+    let broken = false;
+    const shaky: CloudDb = { ...db, async deleteVisitor(id) { if (broken) throw new Error("断了"); await db.deleteVisitor(id); } };
+    await withCloud(async ({ visitor }) => {
+      const client = visitor();
+      await client.join();
+      const code = codeOn((await client.get("/recovery-code")).body);
+      broken = true;
+      const failed = await client.post("/my-data/delete");
+      expect(failed.status).toBe(503);
+      expect(failed.body).toContain("不确定删掉没有");
+      expect(failed.body).not.toContain("没有丢");
+      broken = false;
+      const old = client.at(Number(new URL(client.origin).port));
+      expect((await client.post("/my-data/delete")).status).toBe(303);
+      for (const tab of [old, client]) {
+        const again = await tab.post("/my-data/delete");
+        expect([again.status, again.body.includes("可能已经删掉了"), again.body.includes("别的手机")]).toEqual([404, true, false]);
+      }
+      const byCode = await visitor().post("/recover/delete", { code, sure: "1" });
+      expect([byCode.status, byCode.body.includes("没有找到")]).toEqual([404, true]);
+      expect(self.removed).toHaveLength(1);
+    }, { db: shaky, access });
+  });
+});

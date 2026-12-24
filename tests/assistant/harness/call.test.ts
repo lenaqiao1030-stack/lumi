@@ -37,6 +37,15 @@ describe("harness call", () => {
     }
   });
 
+  it("P-66 AC-7: 结论写到上限被截断，不原样再问：带一句写短一点，写了一半的不带回去", async () => {
+    const model = new FakeModelClient([{ ...textResponse('{"body":"写到一半'), truncated: true }, textResponse(validJson("短的[s1]"))]);
+    const result = await runWriter("probe", ctxForWriter(), schema, baseCallDeps({ model }));
+    expect(result).toMatchObject({ ok: true, attempts: 2, value: { body: "短的[s1]" } });
+    const [first, second] = model.requests;
+    expect(second?.messages.slice(0, -1)).toEqual(first?.messages.slice(0, 1));
+    expect(second?.messages.at(-1)?.content).toContain("这次写短一点");
+  });
+
   it("AC-1: 模型返回 ```json 代码块时 runWriter 返回 ok", async () => {
     const model = new FakeModelClient([textResponse(`\`\`\`json\n${validJson("块内[s1]")}\n\`\`\``)]);
     const result = await runWriter("probe", ctxForWriter(), schema, baseCallDeps({ model }));

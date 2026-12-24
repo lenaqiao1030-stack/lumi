@@ -476,7 +476,11 @@ export async function runServe(deps: CliDeps): Promise<number> {
               quota: deps.hosted?.quota,
               ...(caps === undefined ? {} : { maxOutputTokens: caps.chat }),
             });
-            return (turns === undefined ? answer() : turns.chat(answer)).finally(() => deps.hosted?.onChat(key, "finished"));
+            const ask = async (): Promise<Awaited<ReturnType<typeof answer>> | { ok: false; error: string; tokens: number; unsaved: true }> =>
+              (await deps.hosted?.saveFirst?.()) === false
+                ? { ok: false, error: "别处同时也在说，没有问", tokens: 0, unsaved: true }
+                : turns === undefined ? answer() : turns.chat(answer);
+            return ask().finally(() => deps.hosted?.onChat(key, "finished"));
           },
     runCheck,
     runBrief,
@@ -521,6 +525,7 @@ export async function runServe(deps: CliDeps): Promise<number> {
     newsForYou: deps.hosted !== undefined,
     newsWriting: deps.hosted?.newsWriting,
     newsOff: deps.hosted?.newsOff,
+    tooManyFailures: deps.hosted?.tooManyFailures,
     turns,
     rules: parsedRules.rules,
     worker,
@@ -550,8 +555,13 @@ export async function runServe(deps: CliDeps): Promise<number> {
     for (const point of overdueSource.due(readTimerData(), at - 86_400_000, at, parsedRules.rules)) worker.enqueueTimer(point);
     worker.kick();
   }
-  deps.hosted?.onStart?.(() => {
+  deps.hosted?.onStart?.((lifted = []) => {
     const points = owedToday(readCatchUpData(store, user.userId), clock.now(), parsedRules.rules);
+    // 追踪欠不欠，上面已经算过；资料和清单当天停过就不再算欠，在这里接着做
+    for (const targetId of lifted) {
+      if (targetId.startsWith("w_") || points.some((point) => point.targetId === targetId)) continue;
+      points.push({ kind: targetId.startsWith("g_") ? "list" : "brief", targetId, scheduledFor: clock.now().toISOString() });
+    }
     for (const point of points) worker.enqueueTimer(point);
     worker.kick();
     return points.length;

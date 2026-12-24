@@ -203,22 +203,26 @@ export interface WorkerRules {
 
 type ChatRun =
   | { ok: true; output: ChatOutput; tokens: number }
-  | { ok: false; error: string; tokens: number; busy?: true; down?: true; closed?: true; blocked?: QuotaStop };
+  | { ok: false; error: string; tokens: number; busy?: true; down?: true; closed?: true; unsaved?: true; blocked?: QuotaStop };
 
 const CHAT_STUCK = "这句我没想明白，卡住了。";
 const CHAT_BUSY = "现在人有点多，我没排上。过一会儿再说一遍就好。";
 const CHAT_DOWN = "我这边暂时连不上，这句没接住。过一会儿再说一遍就好。";
+const CHAT_UNSAVED = "另一个窗口正好也在说，这句没接住，也没有算进句数。再说一遍就好。";
 const CHAT_RESTARTED = "刚才服务重启了，这句没接住。再说一遍就好。";
 const CHAT_CLOSED = "Lumi 暂时停用了，我们在处理。看板上的待办和资料照常能看、能改。";
 const CHAT_QUOTA_TRIAL = "这次试用聊到这里了。看板上的待办和资料照常能看、能改。";
+const CHAT_FAILURES = "今天连不上的次数太多，明天再来。这句没有算进句数，看板上的待办和资料照常能看、能改。";
 const CHAT_QUOTA_TODAY = "今天先聊到这里，明天可以接着说。看板上的待办和资料照常能看、能改。";
 
 /** 没答成时说什么：自己的额度不够、对方太忙或用不了，都不是没听懂 */
 function chatFailText(result: Record<string, unknown>): string {
   if (result.blocked === "trial") return CHAT_QUOTA_TRIAL;
   if (result.blocked === "today") return CHAT_QUOTA_TODAY;
+  if (result.blocked === "failures") return CHAT_FAILURES;
   if (result.closed === true) return CHAT_CLOSED;
   if (result.busy === true) return CHAT_BUSY;
+  if (result.unsaved === true) return CHAT_UNSAVED;
   return result.down === true ? CHAT_DOWN : CHAT_STUCK;
 }
 const CHECK_UNCONFIGURED = "未配置追踪";
@@ -978,13 +982,16 @@ export function createWorker(ctx: WorkerContext): Worker {
     return clipped.length === 0 ? "检查失败" : clipped;
   }
 
-  function blockedOf(result: CheckRun | BriefRun | ListRun): { blocked?: QuotaStop } {
-    return result.ok || result.blocked === undefined ? {} : { blocked: result.blocked };
+  function blockedOf(result: CheckRun | BriefRun | ListRun): { blocked?: QuotaStop; ended?: true } {
+    if (result.ok) return {};
+    if (result.ended === true) return { ended: true };
+    return result.blocked === undefined ? {} : { blocked: result.blocked };
   }
 
   /** 额度不够停下的记一条，页面照它说明；没被拦下就把旧的去掉 */
   function noteStop(targetId: string, raw: Record<string, unknown>, at: string): boolean {
-    const reason = raw.blocked === "trial" || raw.blocked === "today" ? raw.blocked : null;
+    // 今天坏的次数太多，也是明天接着查；存成 today，旧版本也认得
+    const reason = raw.blocked === "failures" ? "today" : raw.blocked === "trial" || raw.blocked === "today" ? raw.blocked : null;
     const file = ctx.store.read("stops", stopsFileSchema, { version: 1, items: [] });
     const others = file.items.filter((item) => item.userId !== ctx.userId || item.targetId !== targetId);
     if (reason !== null) {
@@ -1599,8 +1606,8 @@ export function createWorker(ctx: WorkerContext): Worker {
       const iso = now.toISOString();
       const raw = isRecord(payload.result) ? payload.result : {};
       const tokens = tokenCount(raw.tokens);
-      if (stopped && !payload.ok) {
-        // 用户叫停的，不是没查成：不留失败记录
+      if ((stopped || raw.ended === true) && !payload.ok) {
+        // 用户叫停的，或者邀请停用、到期了，不是没查成：不留失败记录，恢复以后接着查
         replaceJob(finishJob(job, false, tokens, iso));
         succeed(event.id);
         pumpQueue();
@@ -1723,6 +1730,12 @@ export function createWorker(ctx: WorkerContext): Worker {
     if (job !== undefined && job.kind === "material" && job.status === "running" && job.targetId !== null) {
       const at = ctx.clock.now().toISOString();
       const facts = isRecord(payload.result) ? payload.result : {};
+      if (facts.ended === true) {
+        replaceJob(finishJob(job, false, tokenCount(facts.tokens), at));
+        succeed(event.id);
+        pumpQueue();
+        return;
+      }
       if (noteStop(job.targetId, facts, at)) {
         replaceJob(finishJob(job, true, tokenCount(facts.tokens), at));
         succeed(event.id);
@@ -2027,7 +2040,7 @@ export function createWorker(ctx: WorkerContext): Worker {
     const error = result.ok ? null : clip(result.error, ERROR_CHARS);
     const payload = result.ok
       ? { job: "chat" as const, jobId, ok: true, result: { output: result.output, tokens: result.tokens }, error }
-      : { job: "chat" as const, jobId, ok: false, result: { tokens: result.tokens, ...(result.busy === true ? { busy: true } : {}), ...(result.down === true ? { down: true } : {}), ...(result.closed === true ? { closed: true } : {}), ...(result.blocked === undefined ? {} : { blocked: result.blocked }) }, error };
+      : { job: "chat" as const, jobId, ok: false, result: { tokens: result.tokens, ...(result.busy === true ? { busy: true } : {}), ...(result.down === true ? { down: true } : {}), ...(result.closed === true ? { closed: true } : {}), ...(result.unsaved === true ? { unsaved: true } : {}), ...(result.blocked === undefined ? {} : { blocked: result.blocked }) }, error };
     appendEvent({ userId: ctx.userId, type: "job_done", payload });
   }
 

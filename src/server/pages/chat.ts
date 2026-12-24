@@ -1,9 +1,10 @@
 import { localDate } from "../../pa/clock.js";
 import { defaultUntil } from "../../pa/chat.js";
 import { firstCheckSteps, type CheckStepsView } from "../../pa/check-steps.js";
+import type { ShownStop } from "../../pa/watch-view.js";
 import { timeLabel } from "../../pa/todos.js";
 import { escapeHtml } from "../../page/render.js";
-import type { Goal, Job, Message, Run, Stop, Todo, Watch } from "../../schemas/index.js";
+import type { Goal, Job, Message, Run, Todo, Watch } from "../../schemas/index.js";
 import { clock, COPY, dayLabel } from "../copy.js";
 import { postForm } from "./parts.js";
 import { renderPage, type PageInput } from "./layout.js";
@@ -18,7 +19,7 @@ export interface ChatPageInput {
   watches: readonly Watch[];
   jobs: readonly Job[];
   runs: readonly Run[];
-  stops?: readonly Stop[];
+  stops?: readonly ShownStop[];
   context: { title: string; value: string } | null;
   defaultDays: number;
   /** ahead：排队等着回答时，前面还有几位 */
@@ -343,7 +344,7 @@ interface StepSource {
   watches: readonly Watch[];
   jobs: readonly Job[];
   runs: readonly Run[];
-  stops: readonly Stop[];
+  stops: readonly ShownStop[];
   resumes: boolean;
   lining: ReadonlySet<string> | undefined;
   now: Date;

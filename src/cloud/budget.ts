@@ -7,6 +7,7 @@ import { actualModelMicros, ceilingModelMicros, hasCacheConflict, modelMicros, r
 import { localDate } from "../pa/clock.js";
 import type { SearchHit, SearchProvider } from "../tools/index.js";
 import { CloudDbError, type CloudDb, type UsageAudit, type UsageBlockReason, type UsageFailureAudit, type UsageGuard, type UsageReservationRequest, type UsageScope, type UsageStatus } from "./db.js";
+import { isProviderFailure, type FailureCap } from "./failures.js";
 import { waitUnlessStopped } from "./patient-fetch.js";
 
 /** 搜索接口不返回 token，用配置的等价内部单位预留；这不是供应商账单。 */
@@ -22,9 +23,10 @@ const HOLD_WAIT_MS = 30_000;
 const HOLD_POLL_MS = 500;
 
 export class BudgetError extends Error {
-  readonly reason: UsageBlockReason | "unknown";
+  /** closed：邀请停用或到期了；failures：今天对方坏的次数太多 */
+  readonly reason: UsageBlockReason | "unknown" | "closed" | "failures";
 
-  constructor(reason: UsageBlockReason | "unknown" = "global") {
+  constructor(reason: BudgetError["reason"] = "global") {
     const message = reason === "visitor"
       ? "你今天的体验额度用完了"
       : reason === "background"
@@ -35,6 +37,10 @@ export class BudgetError extends Error {
             ? "用量记录超过上界，已暂停新的付费调用"
           : reason === "cost"
             ? "这份试用的三元总额度已不足，未发出请求"
+          : reason === "closed"
+            ? "这份试用已经停用或到期，未发出请求"
+          : reason === "failures"
+            ? "今天连不上的次数太多，未发出请求"
           : reason === "pricing"
             ? "当前调用没有可核对的价格上界，未发出请求"
         : reason === "unknown"
@@ -92,6 +98,8 @@ export interface BudgetOptions {
   onSpend?: (spend: { visitorId: string | null; kind: "model" | "search"; costMicros: number }) => void;
   /** 发现全站停用时说一声；每次发现都会说，由外面限次数 */
   onGuard?: (guard: UsageGuard) => void;
+  /** 传入才限一天坏几次 */
+  failures?: FailureCap;
   /** 钱被占着时最多等多久；测试用 */
   holdWaitMs?: number;
   now: () => Date;
@@ -227,6 +235,7 @@ function failureAudit(input: {
     basis: input.estimated === true ? "estimated_failure_usage" : "conservative_failure_reservation",
     provider: input.provider,
     failureCode: failureCode(input.error),
+    ...(isProviderFailure(input.error) ? { providerFailure: true as const } : {}),
     actualCostMicros: input.reservedCostMicros ?? null,
     providerModel: input.modelId ?? null,
     pricingPolicy: input.pricingPolicy ?? null,
@@ -243,6 +252,7 @@ function failureAudit(input: {
  * 3. 对方明确回了错误就是没有答，退还预留。断线、超时的用量不知道，按估算的用量结算；
  *    回了 200 但看不懂的，按预留结算。重试和回退都是另一笔预留。
  * 4. 钱只是被正在进行的事占着时不算用完：等它结算，最多 30 秒。
+ * 5. 对方断线、超时、5xx 一天满 20 次，当天不再替这份邀请发请求。
  */
 export function createBudget(options: BudgetOptions): Budget {
   const visitorLimit = options.visitorDailyTokens ?? options.dailyTokens;
@@ -308,7 +318,19 @@ export function createBudget(options: BudgetOptions): Budget {
     return reserveModelMicros(options.moneyCostPolicy, "original", rate?.modelId, rate?.cacheTtl ?? undefined, requestBytes, outputTokens);
   }
 
+  const failedTooOften = async (visitorId: string | null): Promise<boolean> =>
+    visitorId !== null && (await options.failures?.over(visitorId)) === true;
+  function noteFailure(visitorId: string | null, error: unknown): void {
+    if (visitorId !== null && isProviderFailure(error)) options.failures?.hit(visitorId);
+  }
+
   async function status(visitorId: string | null, scope: UsageScope): Promise<UsageStatus> {
+    const found = await moneyStatus(visitorId, scope);
+    if (found.state !== "available" || !(await failedTooOften(visitorId))) return found;
+    return { ...found, state: "visitor", tomorrow: true, tooManyFailures: true };
+  }
+
+  async function moneyStatus(visitorId: string | null, scope: UsageScope): Promise<UsageStatus> {
     if (!atomic(options.db)) return legacyStatus();
     try {
       const found = await readStatus(options.db, visitorId);
@@ -360,6 +382,7 @@ export function createBudget(options: BudgetOptions): Budget {
       if (found.state !== "available") throw new BudgetError(found.state);
       return "legacy";
     }
+    if (await failedTooOften(input.visitorId)) throw new BudgetError("failures");
     const request: UsageReservationRequest = {
       day: localDate(options.now()),
       idempotencyKey: crypto.randomUUID(),
@@ -387,6 +410,7 @@ export function createBudget(options: BudgetOptions): Budget {
         throw error;
       });
       if (found.state === "reserved") return found.reservationId;
+      if (found.closed === true) throw new BudgetError("closed");
       if (found.state === "guarded") options.onGuard?.(found.guard ?? { type: null, at: null });
       if (found.state !== "cost" || !input.patient || !(await heldEnough(db, input))) throw new BudgetError(found.state);
       if (Date.now() >= deadline) throw markCallNotSent(new ModelUnavailableError("busy", "钱还被正在进行的事占着"));
@@ -451,6 +475,7 @@ export function createBudget(options: BudgetOptions): Budget {
       ...(metadata?.cacheTtl === undefined ? {} : { providerCacheTtl: metadata.cacheTtl }),
       ...(reservedCostMicros === null || reservedCostMicros === undefined ? {} : { reservedCostMicros }),
       failureCode: failureCode(error),
+      ...(isProviderFailure(error) ? { providerFailure: true as const } : {}),
       searchRequests: search ? 0 : undefined,
     });
   }
@@ -530,6 +555,7 @@ export function createBudget(options: BudgetOptions): Budget {
             ), ceilingTokens, ceilingCostMicros }, visitorId);
             return response;
           } catch (error) {
+            noteFailure(visitorId, error);
             if (isCallNotSent(error)) {
               // 瞬时 HTTP 类错误可能由路由器回退；保留同一句的占位，
               // 成功回退只会幂等确认一次。真实本地预检错误会立即释放。
@@ -581,6 +607,7 @@ export function createBudget(options: BudgetOptions): Budget {
             await settle(reservation, searchAudit(results, Buffer.byteLength(query), searchEstimate, reservedCostMicros, options.moneyCostPolicy?.id), visitorId);
             return results;
           } catch (error) {
+            noteFailure(visitorId, error);
             if (isCallNotSent(error)) {
               await releaseMessage(visitorId, opts.auditTaskId);
               await releaseNotSent(reservation, Buffer.byteLength(query), "search", error, true, undefined, reservedCostMicros);

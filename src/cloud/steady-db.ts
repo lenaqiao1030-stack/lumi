@@ -13,12 +13,15 @@ const RESERVE_WAITS_MS = [300, 1_000] as const;
 const GRACE_MS = 1_500;
 /** 数据库明确说不行的（不是连不上），重试也不会好 */
 const REFUSED_TRIES = 10;
+/** 要停了：重试不再越隔越久 */
+const LAST_RETRY_MS = 300;
 
 export interface SteadyDb extends CloudDb {
   /** 等后台的记账都写进去，最多等这么久；全部写完返回 true */
   settled(maxMs: number): Promise<boolean>;
 }
 
+/** 后台重试不该拖着进程不退；真要退出时由 settled 撑住 */
 const pause = (ms: number): Promise<void> => new Promise((resolve) => {
   setTimeout(resolve, ms).unref();
 });
@@ -32,6 +35,22 @@ export function createSteadyDb(db: CloudDb, options: { log?: (text: string) => v
   const retryMs = options.retryMs ?? RETRY_MS;
   /** 同一件事按先后写：先确认、后释放，不能反过来 */
   const chains = new Map<string, Promise<void>>();
+  /** 有人在等都写完：正隔着时间的马上再试 */
+  let hurrying = 0;
+  const waiting = new Set<() => void>();
+
+  function untilRetry(ms: number): Promise<void> {
+    return new Promise((resolve) => {
+      const go = (): void => {
+        clearTimeout(timer);
+        waiting.delete(go);
+        resolve();
+      };
+      const timer = setTimeout(go, hurrying > 0 ? Math.min(ms, LAST_RETRY_MS) : ms);
+      timer.unref();
+      waiting.add(go);
+    });
+  }
 
   async function untilDone(action: string, write: () => Promise<void>): Promise<void> {
     for (let count = 0; ; count += 1) {
@@ -45,7 +64,7 @@ export function createSteadyDb(db: CloudDb, options: { log?: (text: string) => v
           return;
         }
         if (count === 0) options.log?.(JSON.stringify({ event: "bookkeeping_delayed", action, status: error instanceof CloudDbError ? error.status : null }));
-        await pause(retryMs[Math.min(count, retryMs.length - 1)] ?? 30_000);
+        await untilRetry(retryMs[Math.min(count, retryMs.length - 1)] ?? 30_000);
       }
     }
   }
@@ -87,12 +106,23 @@ export function createSteadyDb(db: CloudDb, options: { log?: (text: string) => v
     },
     async settled(maxMs) {
       const deadline = Date.now() + maxMs;
-      while (chains.size > 0) {
-        const left = deadline - Date.now();
-        if (left <= 0) return false;
-        await Promise.race([Promise.all(chains.values()), pause(Math.min(left, 200))]);
+      hurrying += 1;
+      for (const go of [...waiting]) go();
+      // 这个定时器不能 unref：没有别的事撑着时，进程会当场退出，账就没写上
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const late = new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, maxMs);
+      });
+      try {
+        while (chains.size > 0) {
+          if (Date.now() >= deadline) return false;
+          await Promise.race([Promise.all(chains.values()), late]);
+        }
+        return true;
+      } finally {
+        clearTimeout(timer);
+        hurrying -= 1;
       }
-      return true;
     },
   };
 }

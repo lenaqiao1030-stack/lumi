@@ -1,6 +1,6 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { CloudAccess, InviteState } from "./access.js";
-import { deletePage, endedPage, exitedPage, inviteEndedPage, notePage, recoverDeletePage } from "./pages.js";
+import { brokenPage, deletePage, endedPage, exitedPage, inviteEndedPage, notePage, recoverDeletePage } from "./pages.js";
 import {
   COOKIE, first, HTML, INVITE, namedCookie, placeOf, readBody, readCookie, SEE_DEMO_COOKIE, SEE_DEMO_PATH, SEE_DEMO_SECONDS, send, TOKEN, hashToken,
   type Handler, type Place,
@@ -74,7 +74,7 @@ export function createClosedHandler(options: { access: CloudAccess; demo: Handle
       }
     } catch {
       options.log?.(JSON.stringify({ event: "page_unavailable", page: "closed" }));
-      return send(res, 503, { ...HTML, "retry-after": "10" }, notePage("暂时打不开", "Lumi 这边出了点问题，你的数据没有丢。请过一会儿再试。"));
+      return send(res, 503, { ...HTML, "retry-after": "10" }, brokenPage(place));
     }
     if (place.pathname === "/recover" || place.pathname === "/recover/delete") return send(res, STATUS.closed, HTML, endedPage("closed", { recovery: true }));
     if (place.pathname === SEE_DEMO_PATH) return seeDemo(place, res);
@@ -87,6 +87,7 @@ export async function removeByRecovery(access: CloudAccess, body: string, remove
   const fields = new URLSearchParams(body);
   const code = fields.get("code") ?? "";
   const found = TOKEN.test(code) ? await access.byRecovery(hashToken(code)) : null;
+  if (found === null && TOKEN.test(code)) return send(res, 404, HTML, notePage("没有找到", "可能已经删掉了。"));
   if (found === null || found.state === "open") return send(res, 403, HTML, notePage("没有删除", "请重新输入恢复码再试。"));
   const other = await holdsOther(access, place, found.id);
   if (fields.get("sure") !== "1") return send(res, 200, HTML, recoverDeletePage(code, other));
@@ -104,6 +105,8 @@ export async function holdsOther(access: CloudAccess, place: Place, id: string):
 /** 口令认不出来：说明已经退出，不直接掉进演示。cookie 留着，下次打开还是这一页 */
 export async function exitedVisit(place: Place, req: IncomingMessage, res: ServerResponse, demo: Handler): Promise<void> {
   if (place.pathname === SEE_DEMO_PATH) return seeDemo(place, res);
+  // 旧标签页里又点了一次删除
+  if (place.pathname === "/my-data/delete" && place.method === "POST") return send(res, 404, HTML, notePage("没有找到你的内容", "可能已经删掉了。"));
   if (readCookie(first(req.headers.cookie), SEE_DEMO_COOKIE) !== null) return demo(req, res);
   send(res, 403, HTML, exitedPage());
 }

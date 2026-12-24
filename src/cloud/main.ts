@@ -24,8 +24,9 @@ import { DEFAULT_OUTPUT_TOKENS } from "./briefing.js";
 import { BudgetError, createBudget } from "./budget.js";
 import { parseCloudContextCompaction } from "./context-compaction.js";
 import { createClosedHandler } from "./ended.js";
-import { MAIN_PAUSE_MS, createFastChat, createFastLane, guardMain, parseChatModel } from "./fast-chat.js";
+import { MAIN_PAUSE_MAX_MS, MAIN_PAUSE_MS, createFastChat, createFastLane, guardMain, parseChatModel } from "./fast-chat.js";
 import { withoutOff } from "./env.js";
+import { createFailureCap } from "./failures.js";
 import { createPatientFetch } from "./patient-fetch.js";
 import { createProviderQueue } from "./provider-queue.js";
 import { createSupabaseDb } from "./db.js";
@@ -194,6 +195,7 @@ function buildCloud(): CloudHandler | null {
     chatRate = null;
   }
   let round: DailyRound | null = null;
+  const failures = createFailureCap({ db, now });
   let budget: ReturnType<typeof createBudget>;
   try {
     budget = createBudget({
@@ -212,6 +214,7 @@ function buildCloud(): CloudHandler | null {
       ...(moneyCostPolicy === undefined ? {} : { moneyCostPolicy }),
       onSpend: (spend) => round?.spent(spend),
       onGuard: createGuardLog({ now, log }),
+      failures,
       now,
     });
   } catch {
@@ -242,8 +245,8 @@ function buildCloud(): CloudHandler | null {
     ...(chatRate.cacheTtl === "5m" ? { cache: { ttl: "5m" as const } } : {}),
   }));
   const chatLane = createFastLane({ now, log });
-  // 主模型也坏了：对话、查资料、写结论一起停一分钟，到点只放一个去试
-  const mainLane = createFastLane({ now, log, pauseMs: MAIN_PAUSE_MS, event: "main_model_paused" });
+  // 主模型也坏了：对话、查资料、写结论一起停一分钟，到点只放一个去试；一直试不成就停得更久
+  const mainLane = createFastLane({ now, log, pauseMs: MAIN_PAUSE_MS, maxPauseMs: MAIN_PAUSE_MAX_MS, event: "main_model_paused" });
   const rawCandidate = env.LUMI_CANDIDATE_ENABLED !== "true"
     ? null
     : measureLatency(createProviderClient({
@@ -383,7 +386,7 @@ function buildCloud(): CloudHandler | null {
   const recheck: RecheckOptions = {
     searchEveryDays: env.LUMI_RECHECK_SEARCH_DAYS,
     maxOutputTokens: env.LUMI_RECHECK_MAX_OUTPUT_TOKENS,
-    outOfBudget: (error) => error instanceof BudgetError && error.reason !== "unknown" && error.reason !== "idempotency",
+    outOfBudget: (error) => error instanceof BudgetError && error.reason !== "unknown" && error.reason !== "idempotency" && error.reason !== "closed",
   };
   const handler = createCloudHandler({
     db,
@@ -418,6 +421,7 @@ function buildCloud(): CloudHandler | null {
           paused: () => mainLane.paused(),
         }),
         graceMs: () => drainUntil - Date.now(),
+        tooManyFailures: () => failures.known(visitorId),
         paused: () => mainLane.paused(),
         turns: providers.visitor(),
         reports,
@@ -441,7 +445,7 @@ function buildCloud(): CloudHandler | null {
   setInterval(purge, 12 * HOUR).unref();
   setInterval(() => void handler.sweep(), 60_000).unref();
   if (env.LUMI_DAILY_ROUND_ENABLED === "true") {
-    const daily = createDailyRound({ db, lookAfter: (id, work) => handler.lookAfter(id, work), now, log, paused: () => mainLane.paused() });
+    const daily = createDailyRound({ db, lookAfter: (id, work) => handler.lookAfter(id, work), now, log, paused: () => mainLane.paused(), shaky: () => mainLane.shaky() });
     round = daily;
     void daily.tick();
     setInterval(() => void daily.tick(), 60_000).unref();
@@ -477,7 +481,7 @@ function buildCloud(): CloudHandler | null {
       await close();
       // 断开的那几笔可能这时才开始记账
       await new Promise((resolve) => setTimeout(resolve, 50));
-      if (!(await db.settled(LAST_WRITES_MS))) log("退出时还有记账没写完，过期后按预留记");
+      if (!(await db.settled(Math.max(LAST_WRITES_MS, drainUntil - Date.now())))) log("退出时还有记账没写完，过期后按预留记");
     },
   });
 }

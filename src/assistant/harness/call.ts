@@ -28,6 +28,8 @@ const ISSUE_LIMIT = 20;
 const ISSUE_CHARS = 200;
 const FORMAT_PREFIX =
   "输出格式:只输出一个 JSON 对象，不要输出 JSON 以外的文字。这个对象必须符合下面的 JSON Schema,字段名必须完全一致:\n";
+/** 写到上限被截断：原样再问还是会写满，所以换个要求；写了一半的不带回去，省下那部分输入 */
+const WRITE_SHORTER = "刚才写得太长，写到上限被截断了。这次写短一点：只留最要紧的几点，每段都压短，整份重写，只输出 JSON。";
 const SCHEMA_REMINDER = "字段名和类型以系统提示里的 JSON Schema 为准。";
 
 export function formatInstruction(schema: ZodType): string | null {
@@ -144,6 +146,7 @@ async function runCall<T>(
   deps: CallDeps,
   timeoutSec: number,
   checkTokens: boolean,
+  salvage?: (text: string) => T,
 ): Promise<CallResult<T>> {
   const usage = emptyUsage();
   let attempts = 0;
@@ -264,9 +267,17 @@ async function runCall<T>(
           rawText: response.text,
         };
       }
+      const cut = response.truncated === true;
+      if (cut && salvage !== undefined) {
+        return { ok: true, value: salvage(response.text), usage: snapshot(usage), attempts, rawText: response.text };
+      }
       if (attempts > retries) return fail("invalid_output", bounded.join("\n"));
       if (checkTokens && usage.inputTokens + usage.outputTokens >= deps.rules.writer.maxTokens) {
         return fail("invalid_output", "token 已用完");
+      }
+      if (cut) {
+        messages.push({ role: "user", content: WRITE_SHORTER });
+        continue;
       }
       messages.push({ role: "assistant", content: response.text, toolCalls: [] });
       messages.push({ role: "user", content: repairMessage(bounded, instruction) });
@@ -285,8 +296,10 @@ export function runAssistant<T>(
   ctx: BuiltContext,
   schema: ZodType<T>,
   deps: CallDeps,
+  /** 写到上限被截断时，用已经写出来的部分；不再重问 */
+  salvage?: (text: string) => T,
 ): Promise<CallResult<T>> {
-  return runCall("assistant", "assistant", ctx, schema, deps, deps.rules.assistant.timeoutSec, false);
+  return runCall("assistant", "assistant", ctx, schema, deps, deps.rules.assistant.timeoutSec, false, salvage);
 }
 
 export function runWriter<T>(

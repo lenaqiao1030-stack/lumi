@@ -1,8 +1,8 @@
 import type { ModelClient } from "../agent/index.js";
 import type { SearchProvider } from "../tools/index.js";
 
-/** 额度不够时为什么停：trial 是这份试用用完了，today 是只有今天的用完了 */
-export type QuotaStop = "trial" | "today";
+/** 为什么停：trial 是这份试用用完了，today 是只有今天的用完了，failures 是今天对方坏的次数太多 */
+export type QuotaStop = "trial" | "today" | "failures";
 
 /** 接下来打算花的：几次模型请求、几次搜索 */
 export interface SpendPlan {
@@ -22,6 +22,10 @@ export interface QuotaGate {
   spare?(plan: SpendPlan): Promise<boolean>;
   /** 这个错是不是全站停用拦下的 */
   closed?(error: unknown): boolean;
+  /** 这个错是不是因为这份邀请停用或到期了；不是用完，恢复以后接着做 */
+  ended?(error: unknown): boolean;
+  /** 现在的额度够不够重新开始；只看一眼，不等 */
+  enough?(): Promise<boolean>;
 }
 
 export interface QuotaBlocked {
@@ -31,7 +35,16 @@ export interface QuotaBlocked {
   blocked: QuotaStop;
 }
 
+/** 做到一半，这份邀请停用或到期了 */
+export interface QuotaEnded {
+  ok: false;
+  error: string;
+  tokens: number;
+  ended: true;
+}
+
 const BLOCKED_TEXT = "额度不够，没有做";
+const ENDED_TEXT = "这份试用停用或到期了，没有做完";
 
 /**
  * 先看额度，不够就不开始；做到一半被拦下，后面的调用不再发出去。
@@ -41,7 +54,7 @@ export async function withQuota<R extends { ok: boolean; tokens: number }>(
   gate: QuotaGate | undefined,
   clients: { model: ModelClient; writerModel: ModelClient; search: SearchProvider },
   run: (clients: { model: ModelClient; writerModel: ModelClient; search: SearchProvider }) => Promise<R>,
-): Promise<R | QuotaBlocked> {
+): Promise<R | QuotaBlocked | QuotaEnded> {
   if (gate === undefined) return run(clients);
   const early = await gate.before();
   if (early !== null) return { ok: false, error: BLOCKED_TEXT, tokens: 0, blocked: early };
@@ -53,7 +66,7 @@ export async function withQuota<R extends { ok: boolean; tokens: number }>(
     try {
       return await call();
     } catch (error) {
-      if (gate?.blocked(error) === true) hit = { error };
+      if (gate?.blocked(error) === true || gate?.ended?.(error) === true) hit = { error };
       throw error;
     }
   }
@@ -61,8 +74,12 @@ export async function withQuota<R extends { ok: boolean; tokens: number }>(
     ...(model.requestBytes === undefined ? {} : { requestBytes: model.requestBytes.bind(model) }),
     complete: (request) => guard(() => model.complete(request), writing),
   });
-  const stop = async (tokens: number): Promise<QuotaBlocked | null> =>
-    hit === null ? null : { ok: false, error: BLOCKED_TEXT, tokens, blocked: await gate.why((hit as { error: unknown }).error) };
+  const stop = async (tokens: number): Promise<QuotaBlocked | QuotaEnded | null> => {
+    if (hit === null) return null;
+    const { error } = hit as { error: unknown };
+    if (gate.ended?.(error) === true) return { ok: false, error: ENDED_TEXT, tokens, ended: true };
+    return { ok: false, error: BLOCKED_TEXT, tokens, blocked: await gate.why(error) };
+  };
 
   let result: R;
   try {

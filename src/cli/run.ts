@@ -26,6 +26,7 @@ import {
 import { z } from "zod";
 import { userIdSchema } from "../schemas/index.js";
 import type { AppRequest, AppResponse } from "../server/handler.js";
+import type { FeedbackBox } from "../pa/feedback.js";
 import type { UndoRegistry } from "../pa/undo.js";
 import type { Store } from "../store/index.js";
 import type { EvidenceStore } from "../assistant/harness/evidence.js";
@@ -268,6 +269,8 @@ export interface CliDeps {
     outputTokens?: { chat: number; research: number; check: number; material: number };
     /** 人多时排队：对话先走，检查和备资料排到了才开始 */
     turns?: Turns;
+    /** 用户点「不对」：存到开发者能看到的地方 */
+    feedback?: FeedbackBox;
   };
   /** 真实版传入全站共用的早报;不传时自己检索和写作 */
   runBriefing?: () => Promise<{ reportId: string | null; error?: string }>;

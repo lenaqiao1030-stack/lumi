@@ -116,7 +116,7 @@ export interface SessionOptions {
   handover?: { waitMs: number; pollMs: number };
   /** 不是访客自己打开的：不更新「最近来过」 */
   quiet?: boolean;
-  db: Pick<CloudDb, "touchVisitor" | "loadVersionedFiles" | "saveVersionedFiles"> & Partial<Pick<CloudDb, "releaseMessage" | "fileVersions">>;
+  db: Pick<CloudDb, "touchVisitor" | "loadVersionedFiles" | "saveVersionedFiles"> & Partial<Pick<CloudDb, "releaseMessage" | "fileVersions" | "saveFeedback" | "removeFeedback">>;
   /** 表单口令；同一位访客每次打开都一样，旧页面上的按钮才不会失效 */
   csrfToken?: string;
   env: Record<string, string | undefined>;
@@ -401,6 +401,10 @@ export async function openCloudSession(options: SessionOptions): Promise<CloudSe
       async saveFirst() {
         await flush();
         return storage !== "conflict";
+      },
+      feedback: {
+        save: async (feedback) => options.db.saveFeedback?.(options.visitorId, feedback),
+        remove: async (replyId) => options.db.removeFeedback?.(options.visitorId, replyId),
       },
       turns: options.turns,
       outputTokens: SESSION_OUTPUT_TOKENS,

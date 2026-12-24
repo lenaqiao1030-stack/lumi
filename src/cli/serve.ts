@@ -542,6 +542,7 @@ export async function runServe(deps: CliDeps): Promise<number> {
     newsOff: deps.hosted?.newsOff,
     modelNames: deps.hosted?.modelNames,
     tooManyFailures: deps.hosted?.tooManyFailures,
+    feedback: deps.hosted?.feedback,
     turns,
     rules: parsedRules.rules,
     worker,

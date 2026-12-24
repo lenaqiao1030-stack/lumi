@@ -21,7 +21,8 @@ export type StoreName =
   | "memory"
   | "settings"
   | "clock"
-  | "undo";
+  | "undo"
+  | "feedback";
 
 export class StoreCorruptError extends Error {
   readonly fileName: string;

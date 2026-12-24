@@ -11,6 +11,7 @@ import { clock, COPY } from "../copy.js";
 import { postForm } from "./parts.js";
 import { renderPage, type PageInput } from "./layout.js";
 import { deleteNote } from "./todos.js";
+import { renderWrong } from "./wrong.js";
 
 export interface ChatPageInput {
   dialog?: string;
@@ -37,6 +38,8 @@ export interface ChatPageInput {
   hosted?: boolean;
   /** 还在排队、没开始查的追踪 */
   lining?: ReadonlySet<string>;
+  /** 真实版传入：这条回复点过「不对」没有 */
+  told?: (replyId: string) => boolean;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -507,6 +510,10 @@ export function renderChatPage(input: ChatPageInput): string {
       input.messages,
     );
     blocks.push(`<article class="${kind}"><p>${escapeHtml(message.text)}</p>${card}</article>`);
+  }
+  const last = visible.at(-1);
+  if (input.told !== undefined && input.running === null && last?.role === "lumi" && last.jobId !== null) {
+    blocks.push(renderWrong({ replyId: last.id, told: input.told(last.id), ret: input.context === null ? "/chat" : `/chat?ctx=${input.context.value}`, csrf: input.csrf }));
   }
   if (input.running !== null) blocks.push(thinking(input.running, input.now, input.slowHintSec));
   if (input.running === null || input.hosted === true) blocks.push(sendForm(input.csrf, input.context?.value ?? null, input.running !== null));

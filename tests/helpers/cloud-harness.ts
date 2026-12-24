@@ -15,6 +15,7 @@ import { createDailyRound, type DailyRound } from "../../src/cloud/round.js";
 import { createCloudHandler, type CloudHandler } from "../../src/cloud/http.js";
 import type { SharedReports } from "../../src/cloud/reports.js";
 import { openCloudSession } from "../../src/cloud/session.js";
+import { createSignals } from "../../src/cloud/signals.js";
 import { createDemoModel } from "../../src/demo/model.js";
 import { createDemoFetch, createDemoSearch, resolveDemoHost } from "../../src/demo/web.js";
 import { localDate } from "../../src/pa/clock.js";
@@ -172,8 +173,10 @@ export async function withCloud(
   const now = options.now ?? ((): Date => NOW);
   const today = (): string => localDate(now());
   const budget = createBudget({ db, dailyTokens: options.dailyTokens ?? 1_000_000, now, onSpend: (spend) => round.spent(spend) });
+  const signals = createSignals({ db, now, log: options.log ?? (() => {}) });
   const handler = createCloudHandler({
     db,
+    signals,
     budget,
     now,
     access: options.access,
@@ -228,7 +231,7 @@ export async function withCloud(
       });
     },
   });
-  const round = createDailyRound({ db, lookAfter: (id, work) => handler.lookAfter(id, work), now, log: options.log ?? (() => {}), pollMs: 5, paused: options.paused, crowded: options.crowded });
+  const round = createDailyRound({ db, lookAfter: (id, work) => handler.lookAfter(id, work), count: (id) => signals.tally(id), now, log: options.log ?? (() => {}), pollMs: 5, paused: options.paused, crowded: options.crowded });
   const server = createServer((req, res) => void handler(req, res));
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const port = (server.address() as AddressInfo).port;

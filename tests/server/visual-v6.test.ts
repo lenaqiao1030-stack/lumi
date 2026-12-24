@@ -37,8 +37,8 @@ const CSP =
 const SKY = '<div class="sky" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></div>';
 
 const ASSET_HASHES: Record<string, string> = {
-  "src/server/theme.ts": "6dd7ab2b418f3b0be74136fb93f6a33fb7862ede2ae22a50925a0f2082398559",
-  "public/lumi.js": "a2042d5a5548beacf33c82ef10e9c01bd2eac236f4d63d764d653e04eb9de153",
+  "src/server/theme.ts": "9bbf38e99e4ef0ab9194b5f1a1308b4ed68905371723da23203d6fdf5d5ed48d",
+  "public/lumi.js": "fd0ba0419bc41d346510fbf7998aace17fc613ed7a94dd566adee05436cdd043",
   "tests/helpers/page-script.ts": "9c23dca618506be7c405cb7e967af5065ba2fb535a4cec0003ad04effc081b5f",
   "public/sfx/add.mp3": "9d696e6f4d7e3418fe804e70a68e70f59f8ff6e4a56d384a34b3b6cb22d5deb7",
   "public/sfx/ask.mp3": "b4ce4a95af861bac19c4ff3f5f4b67aa987f35ddecb7c822dfc8656dafd1b91b",

@@ -1,5 +1,7 @@
 import { z } from "zod";
 import type { RouteChoice, RouteKind, SwitchReason } from "../agent/index.js";
+import type { ReplyFeedback } from "../pa/feedback.js";
+import type { VisitorDay } from "../pa/signals.js";
 
 /** 真实版要存的东西。线上是 Supabase，测试和本机预览用内存。 */
 
@@ -171,6 +173,13 @@ export interface CloudDb {
   saveVersionedFiles(visitorId: string, files: ReadonlyMap<string, VersionedFileChange>): Promise<Map<string, number>>;
   deleteVisitor(visitorId: string): Promise<void>;
   purgeVisitors(days: number): Promise<number>;
+  /** 从访客数据里算出来的每天几个数；整行覆盖，重算不会翻倍 */
+  saveVisitorDays(visitorId: string, days: readonly VisitorDay[]): Promise<void>;
+  /** 这一天打开过；带毫秒就再记一次「多久看见回答」 */
+  noteVisitorDay(visitorId: string, day: string, tookMs: number | null): Promise<void>;
+  /** 同一条回复只收一次，再发不改 */
+  saveFeedback(visitorId: string, feedback: ReplyFeedback): Promise<void>;
+  removeFeedback(visitorId: string, replyId: string): Promise<void>;
   /** 旧用量接口只为滚动升级兼容；新代码不以它做放行判断。 */
   addUsage(day: string, tokens: number): Promise<number>;
   reserveUsage(input: UsageReservationRequest): Promise<UsageReservationResult>;
@@ -414,6 +423,36 @@ export function createSupabaseDb(options: {
     async purgeVisitors(days) {
       return call("清理过期", z.number().int(), "POST", "rpc/purge_visitors", { p_days: days });
     },
+    async saveVisitorDays(visitorId, days) {
+      await call("记每天的数", NOTHING, "POST", "rpc/save_visitor_days", {
+        p_visitor: visitorId,
+        p_rows: days.map((item) => ({
+          day: item.day,
+          cards_given: item.cardsGiven,
+          cards_accepted: item.cardsAccepted,
+          turns_clear: item.turnsClear,
+          turns_rephrased: item.turnsRephrased,
+          asks_total: item.asksTotal,
+          asks_wanted: item.asksWanted,
+          asks_unwanted: item.asksUnwanted,
+        })),
+      });
+    },
+    async noteVisitorDay(visitorId, day, tookMs) {
+      await call("记打开过", NOTHING, "POST", "rpc/note_visitor_day", { p_visitor: visitorId, p_day: day, p_took_ms: tookMs });
+    },
+    async saveFeedback(visitorId, feedback) {
+      await call("收反馈", NOTHING, "POST", "reply_feedback?on_conflict=visitor_id,reply_id", {
+        visitor_id: visitorId,
+        reply_id: feedback.replyId,
+        reason: feedback.reason,
+        said: feedback.said,
+        answered: feedback.answered,
+      }, "resolution=ignore-duplicates,return=minimal");
+    },
+    async removeFeedback(visitorId, replyId) {
+      await call("撤回反馈", NOTHING, "DELETE", `reply_feedback?visitor_id=${eq(visitorId)}&reply_id=${eq(replyId)}`, undefined, "return=minimal");
+    },
     async addUsage(day, tokens) {
       return call("记用量", z.number(), "POST", "rpc/add_usage", { p_day: day, p_tokens: tokens });
     },
@@ -554,7 +593,17 @@ interface MemoryReservation {
   providerFailure: boolean;
 }
 
-export function createMemoryDb(invites: readonly MemoryInvite[], now: () => Date = () => new Date()): CloudDb {
+/** 内存版记下的数和反馈，按「访客:日期」「访客:回复」放；测试从这里看 */
+export interface MemorySignals {
+  days: Map<string, VisitorDay & { opened: boolean; tookMs: number[] }>;
+  feedback: Map<string, ReplyFeedback>;
+}
+
+export function createMemoryDb(
+  invites: readonly MemoryInvite[],
+  now: () => Date = () => new Date(),
+  signals: MemorySignals = { days: new Map(), feedback: new Map() },
+): CloudDb {
   const visitors = new Map<string, MemoryVisitor>();
   const files = new Map<string, Map<string, { content: string; version: number }>>();
   const legacyUsage = new Map<string, number>();
@@ -723,10 +772,32 @@ export function createMemoryDb(invites: readonly MemoryInvite[], now: () => Date
     },
     async deleteVisitor(visitorId) {
       files.delete(visitorId);
+      for (const kept of [signals.days, signals.feedback]) for (const key of kept.keys()) if (key.startsWith(`${visitorId}:`)) kept.delete(key);
       for (const [hash, item] of visitors) if (item.id === visitorId) visitors.delete(hash);
     },
     async purgeVisitors() {
       return 0;
+    },
+    async saveVisitorDays(visitorId, days) {
+      if (byId(visitorId) === undefined) return;
+      for (const item of days) {
+        const key = `${visitorId}:${item.day}`;
+        signals.days.set(key, { ...item, opened: signals.days.get(key)?.opened ?? false, tookMs: signals.days.get(key)?.tookMs ?? [] });
+      }
+    },
+    async noteVisitorDay(visitorId, day, tookMs) {
+      if (byId(visitorId) === undefined) return;
+      const key = `${visitorId}:${day}`;
+      const found = signals.days.get(key) ?? { day, cardsGiven: 0, cardsAccepted: 0, turnsClear: 0, turnsRephrased: 0, asksTotal: 0, asksWanted: 0, asksUnwanted: 0, opened: true, tookMs: [] };
+      signals.days.set(key, { ...found, opened: true, tookMs: tookMs === null || found.tookMs.length >= 200 ? found.tookMs : [...found.tookMs, tookMs] });
+    },
+    async saveFeedback(visitorId, feedback) {
+      if (byId(visitorId) === undefined) throw new CloudDbError("收反馈", 409);
+      const key = `${visitorId}:${feedback.replyId}`;
+      if (!signals.feedback.has(key)) signals.feedback.set(key, feedback);
+    },
+    async removeFeedback(visitorId, replyId) {
+      signals.feedback.delete(`${visitorId}:${replyId}`);
     },
     async addUsage(day, tokens) {
       const total = (legacyUsage.get(day) ?? 0) + Math.max(0, tokens);

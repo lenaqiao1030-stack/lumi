@@ -28,6 +28,7 @@ export function renderAboutPage(
     input.hosted === true ? COPY.principleRemindHosted : COPY.principleRemind,
     input.hosted === true ? COPY.principle5Hosted : COPY.principle5,
     ...(input.hosted === true ? [sentToModels(input.modelNames ?? [])] : []),
+    ...(input.hosted === true ? [COPY.principleNumbers, COPY.principleWrong] : []),
   ]
     .map((line) => `<li>${escapeHtml(line)}</li>`)
     .join("");

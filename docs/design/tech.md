@@ -237,6 +237,8 @@ A3 的一句话结论由 A2 的判断、A4 的写作顺带产出,不单独调模
 | GET /goals/:id | 目标详情 | 同样支持 ?material= |
 | GET /todos/:id | 待办详情 | 资料第一份默认展开 |
 | GET /chat | 对话页 | ?ctx=todo:t\_x / goal:g\_x / news:b\_x:c1 / material:m\_x / watch:w\_x 带上下文;有进行中的长任务时每 2 秒自动刷新;真实版由脚本当场换上,不整页重开,断线时留着旧内容、写「没连上,正在重试」 |
+| POST /feedback/:id/send、undo | 只有真实版:最近一条回复的「不对」和撤回 | reason=misheard / misremembered / undone / other;没存进去回 503 |
+| POST /took | 只有真实版:从发出到看见回答的毫秒数 | 由 cloud/http.ts 处理,回 204 |
 | GET /watches | 追踪 | 你添加的 / 自动添加 / 已结束 |
 | GET /about | 关于 Lumi | 关于你、记忆、工作原则 |
 | GET /news | AI 早报 · 往期 | ?q= 搜索;?filter=todo / goal 筛选 |
@@ -579,6 +581,14 @@ type ListOutput = {
 - 花费按 evals/agent/models.json 的价目表算,每次调用前先按最贵的情况留出钱,留不出就停。
 - 限流时等一等再问,不算产品的错;超时、断线记成请求失败,不混进成功率。
 - 换模型时用 `eval-compare` 比两份结果:大模型也过不了的是提示词或编排的问题,只有小模型过不了的是模型能力的问题。
+
+### 8.6 线上指标(真实版,P-75)
+
+- 六个指标由 `src/pa/signals.ts` 从已存的对话、点过的按钮、建议里数出来,不用模型;请求失败率和成本由视图直接读 `usage_reservations`。规则见 `specs/P-75-online-metrics.md`。
+- 每位访客每天一行 `visitor_days`,只有次数和毫秒。会话收起时、每天那一轮各重算最近 7 天,整行覆盖。都在后台做,失败只记日志。
+- `select * from public.online_metrics where span = '周'` 出周报,比例写成「9 / 10」。
+- 最近一条回复下面的「不对」:选了原因才发,只存这一句、这条回答、原因、时间(`reply_feedback`),能撤回。
+- 两张表都跟着访客一起删、一起到期清掉。
 
 ## 9 rules.json:所有可调的数
 

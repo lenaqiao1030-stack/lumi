@@ -149,8 +149,8 @@
     const main = doc.querySelector("main");
     if (!main) return;
     main.setAttribute("aria-live", "polite"); // 读屏念新加的那几句
-    const IN_CHAT = /^\/(chat|cards\/[^/]+\/(confirm|decline)|watches\/[^/]+\/remove|undo\/[^/]+)$/;
-    const plain = (node) => node.outerHTML.replace(/(name="nonce" value=")[^"]*/g, "$1").replace(/ tabindex="-1"/g, "");
+    const IN_CHAT = /^\/(chat|cards\/[^/]+\/(confirm|decline)|watches\/[^/]+\/remove|undo\/[^/]+|feedback\/[^/]+\/(send|undo))$/;
+    const plain = (node) => node.outerHTML.replace(/(name="nonce" value=")[^"]*/g, "$1").replace(/ tabindex="-1"/g, "").replace(/<details open="">/g, "<details>");
     const sendForm = (from) => Array.from(from.children).find((node) => node.matches('form[action="/chat"]')) || null;
     const boxOf = (from) => {
       const form = sendForm(from);
@@ -167,6 +167,9 @@
     let refocus = "";
     let misses = 0; // 连着几次没连上
     let unsure = null; // 交了几次都没回音的那句：可能已经到了，看到最新的对话才知道
+    let asked = null; // 刚发出去的那句，等着看见回答：只有真实版记，记的只有毫秒
+    /** 「不对」正展开着、还没选：页面自己更新时不收起、不挪走 */
+    const choosing = () => main.querySelector(".wrong > details[open]");
     const isLow = () => innerHeight + scrollY > doc.body.scrollHeight - 80;
     const note = () => {
       const box = boxOf(main);
@@ -201,11 +204,13 @@
       }
       const added = [];
       let at = main.firstElementChild;
+      // 「不对」展开着，而新内容里那条回复已经不是最近的了：先留着，新的接在它下面
+      const held = (node) => sent === null && node !== null && node.matches(".wrong") && node.contains(choosing()) && fresh.querySelector(`.wrong[data-reply="${node.dataset.reply}"]`) === null;
       const dropTo = (end) => {
         while (at && at !== end) {
           const gone = at;
           at = at.nextElementSibling;
-          gone.remove();
+          if (!held(gone)) gone.remove();
         }
       };
       for (const node of Array.from(fresh.children)) {
@@ -217,6 +222,7 @@
           at = hit.nextElementSibling;
           continue;
         }
+        if (held(at)) at = at.nextElementSibling;
         const made = doc.importNode(node, true);
         main.insertBefore(made, at);
         added.push(made);
@@ -259,6 +265,7 @@
     // 页面藏到后台就不看了，回到前台马上看一次
     const away = () => seen !== "" && doc.hidden;
     doc.addEventListener("visibilitychange", () => {
+      if (doc.hidden) asked = null;
       if (seen !== "" && !doc.hidden && !sending && (every > 0 || misses > 0)) refresh();
     });
     function show(res, html, sent, acted, stay = false) {
@@ -268,9 +275,12 @@
       // 「已经过了撤销的时间」只说一次，下次刷新不再带着它
       here = url.pathname + dropLate(url.search);
       const low = isLow();
+      const open = sent === null ? choosing() : null;
+      const top = open ? open.getBoundingClientRect().top : 0;
       // 你在往上翻旧的，定时刷新就不把你拽回来
       const added = swap(next, sent);
-      if (added.length > 0 && (low || (sent !== null && !stay))) toBottom();
+      if (open && open.isConnected) window.scrollBy(0, open.getBoundingClientRect().top - top);
+      else if (added.length > 0 && (low || (sent !== null && !stay))) toBottom();
       // 你点了卡片、移除、撤销，或者 Lumi 当场做了什么（带「移除」或「撤销」的那条）：外面的看板也该变了
       const auto = (node) => node.querySelector('form[action^="/watches/"], form[action^="/undo/"]') !== null;
       if (acted || added.some(auto)) tell("changed");
@@ -279,7 +289,19 @@
       sayLost("");
       note();
       plan(next, res);
+      tookNow();
       return true;
+    }
+    /** 回答已经在页面上了：记下从发出到现在多久。中途藏到后台、一直没连上的不算 */
+    function tookNow() {
+      if (asked === null || every === 1) return;
+      const said = Array.from(main.querySelectorAll(".msg-user > p")).pop();
+      const last = Array.from(main.querySelectorAll("article")).pop();
+      if (!said || said.textContent !== asked.text || !last.matches(".msg-lumi")) return;
+      const ms = Math.round(performance.now() - asked.at);
+      asked = null;
+      // 换页也发得出去；没发到就算了
+      fetch("/took", { method: "POST", body: new URLSearchParams({ ms: String(ms) }), keepalive: true }).catch(() => {});
     }
     /** 没连上：旧内容留着，隔一会儿再看，越隔越久，最多 5 秒 */
     function retry() {
@@ -348,8 +370,10 @@
         if (unsure !== null || (url === "/chat" && (!again || again.value.trim() === ""))) return;
       }
       const fields = new FormData(form);
+      const wrong = url.startsWith("/feedback/");
       const box = url === "/chat" ? form.querySelector("[name=text]") : null;
       const sent = box ? box.value : "";
+      if (box) asked = seen !== "" && !doc.hidden ? { text: sent.replace(/\r\n?/g, "\n").trim(), at: performance.now() } : null;
       sending = true;
       turn += 1;
       clearTimeout(timer);
@@ -369,6 +393,7 @@
         }
         form.removeAttribute("aria-busy");
         if (got === null) {
+          asked = null;
           // 一直连不上：字留在输入框里，自己接着看，连上就知道到没到
           sending = false;
           if (box) unsure = sent;
@@ -377,7 +402,7 @@
           return;
         }
         // 撤销只改那一条，你翻到哪就留在哪
-        if (!show(got.res, got.html, sent, url !== "/chat", url.startsWith("/undo/"))) throw new Error("page");
+        if (!show(got.res, got.html, sent, url !== "/chat" && !wrong, wrong || url.startsWith("/undo/"))) throw new Error("page");
       } catch {
         form.removeAttribute("aria-busy");
         if (landed !== "") {
@@ -401,6 +426,22 @@
       event.preventDefault();
       if (!sending) submit(form, event.submitter);
     });
+    // 「不对」展开的那一行别藏在输入框后面
+    main.addEventListener("toggle", (event) => {
+      const row = event.target;
+      if (row !== choosing()) return;
+      const form = sendForm(main);
+      const over = row.getBoundingClientRect().bottom + 16 - (form ? form.getBoundingClientRect().top : innerHeight);
+      if (over > 0) window.scrollBy(0, over);
+    }, true);
+    // 先收起它，再按一次才关小窗
+    doc.addEventListener("keydown", (event) => {
+      const row = event.key === "Escape" && !inIme(event) ? choosing() : null;
+      if (row === null) return;
+      event.preventDefault();
+      row.open = false;
+      row.querySelector("summary").focus({ preventScroll: true });
+    }, true);
     unstash();
     const box = boxOf(main);
     const typed = tab.get("typed");

@@ -1,5 +1,6 @@
 import { visibleSuggestions } from "../pa/attention.js";
 import { localDate } from "../pa/clock.js";
+import { feedbackFor, markTold, unmarkTold, wasTold, type FeedbackBox } from "../pa/feedback.js";
 import { EMPTY_MEMORY_MD } from "../pa/memory-md.js";
 import { readNewsCard } from "../pa/chat.js";
 import { enqueue, isLiveBriefTodo, latestListMaterial, newId, type EnqueueInput } from "../pa/index.js";
@@ -22,6 +23,7 @@ import {
   type Briefing,
   type Report,
 } from "../schemas/index.js";
+import { wrongReasonSchema } from "../schemas/feedback.js";
 import type { Store } from "../store/index.js";
 import { COPY, dateLabel } from "./copy.js";
 import { renderAboutPage } from "./pages/about.js";
@@ -101,6 +103,8 @@ export interface HandlerContext {
   newsForYou?: boolean;
   /** 真实版传入：人多时在排队的对话和检查 */
   turns?: { chatAhead(): number | null; lining(): ReadonlySet<string> };
+  /** 真实版传入：收「不对」。不传就没有这个按钮 */
+  feedback?: FeedbackBox;
   rules: Rules;
   worker: { kick(): void; waitFor(eventId: string, timeoutMs: number): Promise<void>; queued?(): string[] };
   readReport: (reportId: string) => Report | null;
@@ -812,6 +816,7 @@ export function createHandler(ctx: HandlerContext): (req: AppRequest) => Promise
       undoActive: (undoId) => undoShown(undoId) !== null,
       panel,
       hosted: ctx.hosted,
+      told: ctx.feedback === undefined ? undefined : (replyId) => wasTold(ctx.store, replyId),
     });
   }
 
@@ -846,6 +851,29 @@ export function createHandler(ctx: HandlerContext): (req: AppRequest) => Promise
       back,
       false,
     );
+  }
+
+  /** 先存到开发者那边，存好了才说「已收到」；撤回先删那边的 */
+  async function postFeedback(box: FeedbackBox, replyId: string, action: string, fields: URLSearchParams): Promise<AppResponse> {
+    const back = redirect(303, safeRet(fields.get("ret")));
+    try {
+      if (action === "undo") {
+        await box.remove(replyId);
+        unmarkTold(ctx.store, replyId);
+        return back;
+      }
+      const reason = wrongReasonSchema.safeParse(fields.get("reason"));
+      if (!reason.success) return badForm();
+      const messages = ctx.store.read("messages", messagesFileSchema, { version: 1, items: [] }).items.filter((item) => item.userId === ctx.userId);
+      const feedback = feedbackFor(messages, replyId, reason.data);
+      if (feedback === null) return notFound();
+      if (wasTold(ctx.store, replyId)) return back;
+      await box.save(feedback);
+      markTold(ctx.store, replyId, reason.data, ctx.clock.now());
+      return back;
+    } catch {
+      return html(503, renderStatusPage(COPY.wrongFailed, "other"));
+    }
   }
 
   async function postCard(messageId: string, action: "confirm" | "decline", fields: URLSearchParams): Promise<AppResponse> {
@@ -897,6 +925,8 @@ export function createHandler(ctx: HandlerContext): (req: AppRequest) => Promise
         if (nonce === null || !FORM_NONCE.test(nonce)) return badForm();
       }
       if (chatPost) return postChat(fields);
+      const wrongPost = /^\/feedback\/(c_[a-z0-9]{12})\/(send|undo)$/.exec(target.pathname);
+      if (wrongPost !== null && ctx.feedback !== undefined) return postFeedback(ctx.feedback, wrongPost[1] ?? "", wrongPost[2] ?? "", fields);
       if (route.kind === "about") return postAbout(fields);
       if (watchPost !== null) {
         const watchId = watchPost[1];

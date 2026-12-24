@@ -10,6 +10,7 @@ import { createFacts, FACTS_MS, type Availability, type Changes } from "./facts.
 import { brokenPage, cloudBar, deletePage, inviteFullPage, invitePage, notePage, quotaPage, recoverEndedPage, recoverPage, recoveryCodePage } from "./pages.js";
 import type { Pressure } from "./pressure.js";
 import { SESSION_PORT, type CloudSession } from "./session.js";
+import type { Signals } from "./signals.js";
 import { COOKIE, createAssets, first, hashToken, HTML, INVITE, namedCookie, placeOf, readBody, readCookie, sameTag, SEE_DEMO_PATH, send, sendIcon, TOKEN, type Handler, type Place } from "./web.js";
 
 export { readCookie } from "./web.js";
@@ -52,6 +53,8 @@ export interface CloudOptions {
   changes?: Changes;
   /** 忙不过来时让页面隔久一点再来 */
   pressure?: Pick<Pressure, "waitSec" | "turn" | "enter">;
+  /** 记每天那几个数。都在后台做，这里从不等它 */
+  signals?: Signals;
   /** 隔多久和数据库对一次；测试用 */
   recheckMs?: number;
   maxSessions?: number;
@@ -132,6 +135,7 @@ export function createCloudHandler(options: CloudOptions): CloudHandler {
   const maxQueue = options.maxQueue ?? DEFAULT_MAX_QUEUE;
   const queueWaitMs = options.queueWaitMs ?? DEFAULT_QUEUE_WAIT_MS;
   let activeRequests = 0;
+  let leaving = false;
   const waiting: Array<(granted: boolean) => void> = [];
   const nowMs = (): number => options.now().getTime();
   const note = (fields: Record<string, string | number | null>): void => options.log?.(JSON.stringify(fields));
@@ -173,14 +177,14 @@ export function createCloudHandler(options: CloudOptions): CloudHandler {
 
   function drop(id: string, entry: Entry): Promise<void> {
     if (sessions.get(id) === entry) sessions.delete(id);
-    const done = shut(entry).finally(() => {
+    const done = shut(id, entry).finally(() => {
       if (closing.get(id) === done) closing.delete(id);
     });
     closing.set(id, done);
     return done;
   }
 
-  async function shut(entry: Entry): Promise<void> {
+  async function shut(id: string, entry: Entry): Promise<void> {
     let session: CloudSession;
     try {
       session = await entry.session;
@@ -191,6 +195,8 @@ export function createCloudHandler(options: CloudOptions): CloudHandler {
       await session.close();
       const storage = session.storageStatus();
       if (storage !== "saved") note({ event: "session_not_saved", storage });
+      // 替访客打开的那种由每天那一轮算；要退出时不算，下次收起或那一轮会补上
+      if (!entry.quiet && !leaving) void options.signals?.tally(id);
     } catch (error) {
       note({ event: "session_not_saved", ...errorFacts(error) });
     }
@@ -348,6 +354,13 @@ export function createCloudHandler(options: CloudOptions): CloudHandler {
     }
     if (DEMO_ONLY.has(pathname)) return send(res, 303, { location: "/" }, "");
 
+    if (pathname === "/took") {
+      // 页面量好的「从发出到看见回答」，只有一个毫秒数
+      if (method !== "POST" || origin !== publicOrigin) return send(res, 403, { "cache-control": "no-store" }, "");
+      options.signals?.took(visitor.id, Number(new URLSearchParams(body).get("ms")));
+      return send(res, 204, { "cache-control": "no-store" }, "");
+    }
+
     // 只有说一句话才问模型；看板上的动作都不走这里的额度和句数检查
     const fields = new URLSearchParams(body);
     const chatKey = method === "POST" && pathname === "/chat" && (fields.get("text") ?? "").trim().length > 0 ? `chat:${fields.get("nonce") ?? ""}` : null;
@@ -363,6 +376,9 @@ export function createCloudHandler(options: CloudOptions): CloudHandler {
       const wait = waitHeader();
       if (await unchanged(visitor, path, seen)) return send(res, 204, { ...wait, "cache-control": "no-store" }, "");
     }
+
+    // 页面自己来问有没有变化的不算打开
+    if (seen === undefined) options.signals?.opened(visitor.id);
 
     if (!(await acquire())) return send(res, 503, { ...HTML, "retry-after": "10" }, notePage("现在人有点多", "请过十秒再打开。"));
     let leave: (() => void) | undefined;
@@ -545,6 +561,7 @@ export function createCloudHandler(options: CloudOptions): CloudHandler {
       }
     },
     async close() {
+      leaving = true;
       await Promise.all([...sessions].map(([id, entry]) => drop(id, entry)));
       await Promise.all(closing.values());
     },

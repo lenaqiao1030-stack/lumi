@@ -341,3 +341,57 @@ describe("P-62 页面上怎么说", () => {
     free();
   });
 });
+
+describe("P-64 被挡过以后更快放行", () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ now: NOW });
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("AC-6: 先放一个去试，发出去 3 秒没被挡就放别人，不用等它整个答完", async () => {
+    const { chat, sent, replies } = setup({}, 20_000);
+    replies.push({ status: 429, type: "rate_limit_reached_error", headers: { "retry-after": "2" } });
+    const all = Promise.all(many(4, (index) => chat(String(index)).catch(() => "")));
+    // 四个一起出去；第一个回来说太快，等 2 秒
+    await vi.advanceTimersByTimeAsync(20_000);
+    const more = Promise.all(many(3, (index) => chat(`后来${String(index)}`).catch(() => "")));
+    await vi.advanceTimersByTimeAsync(2_100);
+    expect(sent.slice(4)).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(2_800);
+    expect(sent.slice(4)).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(200);
+    expect(sent.slice(4)).toHaveLength(4);
+    await vi.runAllTimersAsync();
+    await Promise.all([all, more]);
+  });
+
+  it("AC-6: 试的那个后来还是被挡，就再停一次，再放一个去试", async () => {
+    const { chat, sent, replies } = setup({}, 5_000);
+    const limited = { status: 429, type: "rate_limit_reached_error", headers: { "retry-after": "2" } };
+    replies.push(limited, limited);
+    const all = Promise.all(many(3, (index) => chat(String(index)).catch(() => "")));
+    await vi.runAllTimersAsync();
+    await all;
+    const again = sent.slice(3).map((item) => item.at);
+    expect(again.length).toBeGreaterThanOrEqual(2);
+    expect((again[1] ?? 0) - (again[0] ?? 0)).toBeGreaterThanOrEqual(3_000);
+    const after = chat("之后");
+    await vi.runAllTimersAsync();
+    expect(await after).toBe("ok");
+  });
+
+  it("AC-4: 处理器忙的时候，查资料同时最多开 2 件，对话照常；缓过来自己多开", async () => {
+    let crowded = true;
+    const { work, chat, state, names } = setup({ crowded: () => crowded }, 5_000);
+    const all = Promise.all([...many(6, (index) => work(`w${String(index)}`, true)), chat("chat")]);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(names().sort()).toEqual(["chat", "w0", "w1"]);
+    crowded = false;
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(state.now).toBe(7);
+    await vi.runAllTimersAsync();
+    await all;
+  });
+});

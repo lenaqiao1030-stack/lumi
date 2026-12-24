@@ -50,6 +50,25 @@ export function send(res: ServerResponse, status: number, headers: Record<string
   res.end(body);
 }
 
+/** 脚本和音效：内容一样就不重发。标签按内容算，部署了新的自然就变 */
+export function createAssets(read: (name: string) => Uint8Array | null): (name: string) => { bytes: Uint8Array; etag: string } | null {
+  const kept = new Map<string, { bytes: Uint8Array; etag: string }>();
+  return (name) => {
+    const found = kept.get(name);
+    if (found !== undefined) return found;
+    const bytes = read(name);
+    if (bytes === null) return null;
+    const made = { bytes, etag: `"${createHash("sha256").update(bytes).digest("base64url").slice(0, 22)}"` };
+    kept.set(name, made);
+    return made;
+  };
+}
+
+/** 中间的代理压缩以后会加上 W/ */
+export function sameTag(asked: string | undefined, etag: string): boolean {
+  return asked !== undefined && asked.split(",").some((one) => one.trim().replace(/^W\//, "") === etag);
+}
+
 export function hashToken(token: string): string {
   return createHash("sha256").update(token).digest("hex");
 }

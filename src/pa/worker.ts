@@ -355,6 +355,8 @@ export function createWorker(ctx: WorkerContext): Worker {
   let leaving = false;
   let pumping = false;
   let kickAgain = false;
+  /** 看过、没有要做的那一份；内容没变时读出来还是它，不用再翻一遍 */
+  let idleFile: EventsFile | null = null;
   let timer: ReturnType<typeof setInterval> | null = null;
   const workQueue: PendingWork[] = [];
 
@@ -2859,8 +2861,13 @@ export function createWorker(ctx: WorkerContext): Worker {
   }
 
   async function runOnce(): Promise<boolean> {
-    const event = nextOwn(readEvents());
-    if (event === null) return false;
+    const file = readEvents();
+    if (file === idleFile) return false;
+    const event = nextOwn(file);
+    if (event === null) {
+      idleFile = file;
+      return false;
+    }
     try {
       handle(event);
     } catch (error) {

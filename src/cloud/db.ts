@@ -157,6 +157,8 @@ export interface CloudDb {
   saveFiles(visitorId: string, files: ReadonlyMap<string, string>): Promise<void>;
   /** 传 paths 就只读这几个文件 */
   loadVersionedFiles(visitorId: string, paths?: readonly string[]): Promise<LoadedFiles>;
+  /** 只问每个文件到第几版，不取内容 */
+  fileVersions?(visitorId: string): Promise<Map<string, number>>;
   saveVersionedFiles(visitorId: string, files: ReadonlyMap<string, VersionedFileChange>): Promise<Map<string, number>>;
   deleteVisitor(visitorId: string): Promise<void>;
   purgeVisitors(days: number): Promise<number>;
@@ -219,6 +221,7 @@ const recentVisitorRow = z.object({
   invites: z.object({ disabled: z.boolean(), expires_at: z.string().nullable() }),
 });
 const inviteRow = z.object({ disabled: z.boolean(), expires_at: z.string().nullable(), revoked_at: z.string().nullable().optional() });
+const versionRow = z.object({ path: z.string(), version: z.number().int() });
 const fileRow = z.object({ path: z.string(), content: z.string(), version: z.number().int().optional() });
 /** 只写不读的请求 */
 const NOTHING = z.unknown();
@@ -384,6 +387,10 @@ export function createSupabaseDb(options: {
         files: new Map(rows.map((row) => [row.path, row.content])),
         versions: new Map(rows.map((row) => [row.path, row.version ?? 0])),
       };
+    },
+    async fileVersions(visitorId) {
+      const rows = await call("查版本", z.array(versionRow), "GET", `visitor_files?select=path,version&visitor_id=${eq(visitorId)}`);
+      return new Map(rows.map((row) => [row.path, row.version]));
     },
     async saveVersionedFiles(visitorId, files) {
       if (files.size === 0) return new Map();

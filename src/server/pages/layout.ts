@@ -6,6 +6,7 @@ const CSP = "default-src 'none'; style-src 'unsafe-inline'; script-src 'self'; i
 const SKY = '<div class="sky" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></div>';
 
 const LIVE_SECONDS = 4;
+const THEME = themeCss();
 
 export type Nav = "board" | "watches" | "about" | "other" | "hidden";
 
@@ -29,6 +30,8 @@ export interface PageInput {
   /** 页面开在对话面板里:刷新交给脚本,不整页重开 */
   panel?: boolean;
   page?: string;
+  /** 真实版：有脚本时由脚本来看，没变就不重开；没有脚本才整页重开 */
+  hosted?: boolean;
 }
 
 function isGoal(bubble: Bubble): bubble is { kind: "goal"; ctx: string } {
@@ -61,16 +64,17 @@ function bubbleHtml(bubble: Bubble): string {
   return `<a class="bubble" href="${escapeHtml(href)}"><span>${escapeHtml(lines[0])}</span><span>${escapeHtml(lines[1])}</span></a>`;
 }
 
-function refreshTag(refresh: boolean | number | undefined, panel = false): string {
+function refreshTag(refresh: boolean | number | undefined, panel = false, hosted = false): string {
   if (refresh === true) return '<meta http-equiv="refresh" content="15">';
   if (typeof refresh === "number" && Number.isInteger(refresh) && refresh > 0) {
+    if (hosted && !panel) return `<noscript><meta http-equiv="refresh" content="${String(refresh)}"></noscript>${refreshTag(refresh, true)}`;
     return `<meta ${panel ? 'name="lumi-refresh"' : 'http-equiv="refresh"'} content="${String(refresh)}">`;
   }
   return "";
 }
 
 export function renderPage(input: PageInput): string {
-  const refresh = input.live === true ? refreshTag(LIVE_SECONDS, true) : refreshTag(input.refresh, input.panel);
+  const refresh = input.live === true ? refreshTag(LIVE_SECONDS, true) : refreshTag(input.refresh, input.panel, input.hosted);
   return [
     "<!DOCTYPE html>",
     '<html lang="zh-CN">',
@@ -80,7 +84,7 @@ export function renderPage(input: PageInput): string {
     `<meta http-equiv="Content-Security-Policy" content="${CSP}">`,
     refresh,
     `<title>${escapeHtml(input.title)}</title>`,
-    `<style>${themeCss()}</style>`,
+    `<style>${THEME}</style>`,
     '<script src="/assets/lumi.js" defer></script>',
     "</head>",
     `<body data-page="${escapeHtml(input.page ?? input.nav)}">${SKY}`,

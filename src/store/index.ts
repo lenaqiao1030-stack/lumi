@@ -108,6 +108,44 @@ function parseStored<T>(fileName: string, text: string, schema: ZodType<T>, extr
   return parsed.data;
 }
 
+function freeze(value: unknown): void {
+  if (typeof value !== "object" || value === null || Object.isFrozen(value)) return;
+  Object.freeze(value);
+  for (const one of Object.values(value)) freeze(one);
+}
+
+/**
+ * 内容没变就不再解析、校验：后台每秒、页面每次都要读同样的几份。
+ * 读出来的是同一个对象，所以冻住，谁直接改它会当场报错。
+ */
+function createReader(): {
+  read<T>(name: StoreName, text: string, schema: ZodType<T>, extras?: string): T;
+  wrote(name: StoreName, text: string, schema: ZodType, extras?: string): void;
+} {
+  const parsed = new Map<StoreName, { text: string; extras: string | undefined; schema: ZodType; value: unknown }>();
+  /** 自己刚按这个格式校验过再写下的，读回来不用再校验 */
+  const checked = new Map<StoreName, { text: string; extras: string | undefined; schema: ZodType }>();
+  const joined = (text: string, extras: string | undefined): unknown => {
+    const json: unknown = JSON.parse(text);
+    return extras === undefined ? json : mergeExtras(json, parseExtras(extras));
+  };
+  return {
+    read<T>(name: StoreName, text: string, schema: ZodType<T>, extras?: string): T {
+      const kept = parsed.get(name);
+      if (kept !== undefined && kept.schema === schema && kept.text === text && kept.extras === extras) return kept.value as T;
+      const own = checked.get(name);
+      const value = own !== undefined && own.schema === schema && own.text === text && own.extras === extras ? (joined(text, extras) as T) : parseStored(`${name}.json`, text, schema, extras);
+      freeze(value);
+      parsed.set(name, { text, extras, schema, value });
+      checked.delete(name);
+      return value;
+    },
+    wrote(name, text, schema, extras) {
+      checked.set(name, { text, extras, schema });
+    },
+  };
+}
+
 function readUtf8(fs: FsLike, path: string): string | undefined {
   try {
     return fs.readFileSync(path, "utf8");
@@ -126,13 +164,13 @@ function textPath(dataDir: string, name: TextName): string {
 }
 
 export function createFileStore(dataDir: string, fs: FsLike = nodeFs): Store {
+  const reader = createReader();
   return {
     read<T>(name: StoreName, schema: ZodType<T>, empty: T): T {
-      const fileName = `${name}.json`;
-      const text = readUtf8(fs, join(dataDir, fileName));
+      const text = readUtf8(fs, join(dataDir, `${name}.json`));
       if (text === undefined) return empty;
       const more = EXTRAS_OF[name];
-      return parseStored(fileName, text, schema, more === undefined ? undefined : readUtf8(fs, join(dataDir, `${more}.json`)));
+      return reader.read(name, text, schema, more === undefined ? undefined : readUtf8(fs, join(dataDir, `${more}.json`)));
     },
     write<T>(name: StoreName, schema: ZodType<T>, value: T): void {
       const parsed = schema.parse(value);
@@ -144,14 +182,19 @@ export function createFileStore(dataDir: string, fs: FsLike = nodeFs): Store {
       };
       const more = EXTRAS_OF[name];
       if (more === undefined) {
-        save(name, serialize(parsed));
+        const text = serialize(parsed);
+        save(name, text);
+        reader.wrote(name, text, schema);
         return;
       }
       const { file, extras } = splitExtras(parsed);
-      const text = serialize(extras);
+      const extra = serialize(extras);
       const before = readUtf8(fs, join(dataDir, `${more}.json`));
-      if (before === undefined ? extras.items.length > 0 : before !== text) save(more, text);
-      save(name, serialize(file));
+      const apart = before !== undefined || extras.items.length > 0;
+      if (apart && before !== extra) save(more, extra);
+      const text = serialize(file);
+      save(name, text);
+      reader.wrote(name, text, schema, apart ? extra : undefined);
     },
     readText(name, empty) {
       const text = readUtf8(fs, textPath(dataDir, name));

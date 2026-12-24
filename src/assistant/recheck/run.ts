@@ -29,6 +29,13 @@ const ROLE = [
   "body 只说现在是什么样。",
 ].join("\n");
 
+let line: Promise<void> = Promise.resolve();
+/** 给一页做指纹之前让出一次；几条追踪一起查完时，也是一页一页来 */
+function breathe(): Promise<void> {
+  line = line.then(() => new Promise((resolve) => setTimeout(resolve, 0)));
+  return line;
+}
+
 export interface RecheckOptions {
   searchEveryDays?: number;
   missedDaysLimit?: number;
@@ -80,8 +87,7 @@ export async function runRecheck(input: CheckJobInput, deps: PipelineDeps, notes
     options.onResult?.({ path, ok: run.ok, unpaid });
     return run;
   };
-  const noteOf = (url: string, title: string, lines: readonly PageLine[]): PageNote => {
-    const at = deps.now();
+  const noteOf = (url: string, title: string, lines: readonly PageLine[], at = deps.now()): PageNote => {
     return { url, title: clip(title.trim(), 200) || clip(url, 200), seenAt: at.toISOString(), ...markPage(lines, terms, at) };
   };
 
@@ -95,16 +101,22 @@ export async function runRecheck(input: CheckJobInput, deps: PipelineDeps, notes
 
   /** 原来的完整研究；顺手记下读过的网页，供下次比对 */
   async function full(): Promise<CheckRun> {
-    const read = new Map<string, PageNote>();
+    const seen = new Map<string, { url: string; lines: PageLine[]; at: Date }>();
     const run = await runCheck(input, {
       ...deps,
       onBody(url, body) {
         deps.onBody?.(url, body);
         const lines = linesOf(body);
-        if (!isUnreadable(lines)) read.set(canonicalEvidenceUrl(url), noteOf(url, url, lines));
+        if (!isUnreadable(lines)) seen.set(canonicalEvidenceUrl(url), { url, lines, at: deps.now() });
       },
     });
-    if (run.ok && read.size > 0) {
+    if (run.ok && seen.size > 0) {
+      const read = new Map<string, PageNote>();
+      // 一页要算不少：做完一页让出一次，别的请求插得进来
+      for (const [key, page] of seen) {
+        await breathe();
+        read.set(key, noteOf(page.url, page.url, page.lines, page.at));
+      }
       const titles = new Map(run.sources.map((source) => [canonicalEvidenceUrl(source.url), source.title]));
       const pages = [...read].map(([key, page]) => ({ page: { ...page, title: clip(titles.get(key) ?? page.title, 200) }, cited: titles.has(key) }));
       const rank = (item: (typeof pages)[number]): number => (item.cited ? 2 : 0) + (item.page.excerpt.length > 0 ? 1 : 0);

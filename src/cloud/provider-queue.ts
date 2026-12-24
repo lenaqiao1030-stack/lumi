@@ -29,6 +29,11 @@ const TELL_AFTER_MS = 5_000;
 /** 对方没说等多久时，最多隔这么久再试一次 */
 const MAX_GUESS_MS = 10_000;
 const MAX_ASKED_MS = 60_000;
+/** 被挡过以后先放一个去试；发出去这么久没被挡，就是好了 */
+const PROBE_MS = 3_000;
+/** 处理器忙的时候，同时最多查几件、隔多久再看一次还忙不忙 */
+const CROWDED_ACTIVE = 2;
+const CROWDED_POLL_MS = 1_000;
 
 const clocks = new AsyncLocalStorage<readonly Pausable[]>();
 useClockScope({ get: () => clocks.getStore() ?? [], run: (list, fn) => clocks.run(list, fn) });
@@ -61,6 +66,8 @@ interface GateOptions {
   active: readonly [number, number, number];
   perWindow: readonly [number, number, number];
   windowMs: number;
+  probeMs: number;
+  crowded?: () => boolean;
 }
 
 function shares(total: number): readonly [number, number, number] {
@@ -142,6 +149,7 @@ class Gate {
     for (const level of [0, 1, 2] as const) {
       if (level > rank) break;
       if (this.below(level) >= this.options.active[level]) return null;
+      if (level === 1 && this.below(1) >= CROWDED_ACTIVE && this.options.crowded?.() === true) return CROWDED_POLL_MS;
       const counted = this.sent.filter((item) => item.rank >= level);
       const oldest = counted[counted.length - this.options.perWindow[level]];
       if (oldest !== undefined) wait = Math.max(wait, oldest.at + this.options.windowMs - now);
@@ -169,8 +177,21 @@ class Gate {
 
   private start(waiter: Waiter, now: number): void {
     const { rank } = waiter.turn;
-    const probe = this.careful;
-    if (probe) this.probing = true;
+    let probe = this.careful;
+    const passed = (): void => {
+      if (!probe) return;
+      probe = false;
+      this.probing = false;
+      this.careful = false;
+    };
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    if (probe) {
+      this.probing = true;
+      timer = setTimeout(() => {
+        passed();
+        this.pump();
+      }, this.options.probeMs);
+    }
     this.active[rank] += 1;
     this.sent.push({ at: now, rank });
     let done = false;
@@ -178,11 +199,13 @@ class Gate {
       if (done) return;
       done = true;
       this.active[rank] -= 1;
-      if (probe) this.probing = false;
+      if (timer !== null) clearTimeout(timer);
       if (limited !== null) {
+        if (probe) this.probing = false;
+        probe = false;
         this.careful = true;
         this.blockedUntil = Math.max(this.blockedUntil, performance.now() + limited);
-      } else if (probe) this.careful = false;
+      } else passed();
       this.pump();
     });
   }
@@ -197,6 +220,9 @@ export interface ProviderQueueOptions {
   chatWaitMs?: number;
   windowMs?: { model: number; search: number };
   tellAfterMs?: number;
+  probeMs?: number;
+  /** 处理器忙不过来：先让说话的人，查资料少开几件 */
+  crowded?: () => boolean;
 }
 
 export interface ProviderQueue {
@@ -208,11 +234,12 @@ export interface ProviderQueue {
 export function createProviderQueue(options: ProviderQueueOptions): ProviderQueue {
   const chatWaitMs = options.chatWaitMs ?? CHAT_WAIT_MS;
   const tellAfterMs = options.tellAfterMs ?? TELL_AFTER_MS;
+  const probeMs = options.probeMs ?? PROBE_MS;
   const slots = shares(options.concurrency);
-  const model = new Gate({ active: slots, perWindow: shares(options.rpm), windowMs: options.windowMs?.model ?? MINUTE_MS });
-  const search = new Gate({ active: [Infinity, Infinity, Infinity], perWindow: [options.searchQps, options.searchQps, options.searchQps], windowMs: options.windowMs?.search ?? SECOND_MS });
+  const model = new Gate({ active: slots, perWindow: shares(options.rpm), windowMs: options.windowMs?.model ?? MINUTE_MS, probeMs });
+  const search = new Gate({ active: [Infinity, Infinity, Infinity], perWindow: [options.searchQps, options.searchQps, options.searchQps], windowMs: options.windowMs?.search ?? SECOND_MS, probeMs });
   // 查资料要问好几次：先开始的先做完，不让一百件一起做到一半
-  const starts = new Gate({ active: [Infinity, slots[1], slots[2]], perWindow: [Infinity, Infinity, Infinity], windowMs: 1 });
+  const starts = new Gate({ active: [Infinity, slots[1], slots[2]], perWindow: [Infinity, Infinity, Infinity], windowMs: 1, probeMs, crowded: options.crowded });
   const current = new AsyncLocalStorage<Turn>();
   let order = 0;
   const turnOf = (rank: Rank): Turn => ({ rank, order: ++order, startedAt: performance.now(), waitedMs: 0 });

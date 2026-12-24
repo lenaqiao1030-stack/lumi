@@ -228,7 +228,12 @@ function convertMessage(message: Message): Record<string, unknown> {
   }
 }
 
+/** 同一个工具每次请求都一样，只生成一次 */
+const knownParameters = new WeakMap<z.ZodType, Record<string, unknown>>();
+
 function parametersOf(schema: z.ZodType, toolName: string, secret: string): Record<string, unknown> {
+  const known = knownParameters.get(schema);
+  if (known !== undefined) return known;
   let generated: unknown;
   try {
     generated = z.toJSONSchema(schema, { io: "input" });
@@ -238,6 +243,7 @@ function parametersOf(schema: z.ZodType, toolName: string, secret: string): Reco
   if (!isRecord(generated)) {
     throw configError(secret, `工具 ${toolName} 的 inputSchema 不能转换为 JSON Schema 对象`);
   }
+  knownParameters.set(schema, generated);
   return generated;
 }
 

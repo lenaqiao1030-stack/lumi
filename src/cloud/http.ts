@@ -1,13 +1,15 @@
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { AppRequest, AppResponse } from "../server/handler.js";
 import type { CloudAccess } from "./access.js";
 import type { Budget } from "./budget.js";
 import type { CloudDb, Visitor } from "./db.js";
 import { CODE_ELSEWHERE, endedVisit, exitedVisit, holdsOther, removeByRecovery, seeDemo, sendInviteEnded } from "./ended.js";
+import { createFacts, FACTS_MS, type Availability, type Changes } from "./facts.js";
 import { brokenPage, cloudBar, deletePage, inviteFullPage, invitePage, notePage, quotaPage, recoverEndedPage, recoverPage, recoveryCodePage } from "./pages.js";
+import type { Pressure } from "./pressure.js";
 import { SESSION_PORT, type CloudSession } from "./session.js";
-import { COOKIE, first, hashToken, HTML, INVITE, namedCookie, placeOf, readBody, readCookie, SEE_DEMO_PATH, send, TOKEN, type Handler, type Place } from "./web.js";
+import { COOKIE, createAssets, first, hashToken, HTML, INVITE, namedCookie, placeOf, readBody, readCookie, sameTag, SEE_DEMO_PATH, send, TOKEN, type Handler, type Place } from "./web.js";
 
 export { readCookie } from "./web.js";
 
@@ -43,12 +45,20 @@ export interface CloudOptions {
   access?: CloudAccess;
   readAsset: (name: string) => Uint8Array | null;
   now: () => Date;
+  /** 传入才留着访客和额度 15 秒；不传就每次都问数据库 */
+  changes?: Changes;
+  /** 忙不过来时让页面隔久一点再来 */
+  pressure?: Pick<Pressure, "waitSec" | "turn" | "enter">;
+  /** 隔多久和数据库对一次；测试用 */
+  recheckMs?: number;
   maxSessions?: number;
   maxQueue?: number;
   queueWaitMs?: number;
   /** 打不开、没存上时记一行；内容里不会有正文、编号和口令 */
   log?: (text: string) => void;
 }
+
+const leftOf = (visitor: Visitor): number => visitor.messagesLimit - visitor.messagesUsed;
 
 export type CloudHandler = Handler & {
   /** 收起空闲的访客；定时调用 */
@@ -65,6 +75,12 @@ interface Entry {
   active: number;
   /** 每天那一轮替访客打开的，本人还没来 */
   quiet: boolean;
+  /** 混进版本号里：换了实例、重新打开以后，旧的版本号都对不上，也猜不出别的 */
+  salt: string;
+  /** 上次和数据库对过的时刻 */
+  checkedAt: number;
+  /** 别的实例改过，手上的旧了 */
+  stale: boolean;
 }
 
 type PageKind = "invite" | "recovery" | "chat" | "board_action" | "board";
@@ -91,7 +107,15 @@ function withBar(html: string, bar: string): string {
   return html.slice(0, at) + bar + html.slice(at);
 }
 
+/** 版本号放进页面，脚本下次带着它来问 */
+function withSeen(html: string, seen: string): string {
+  return html.replace('<meta charset="utf-8">', `<meta charset="utf-8"><meta name="lumi-seen" content="${seen}">`);
+}
+
 export function createCloudHandler(options: CloudOptions): CloudHandler {
+  const facts = options.changes === undefined ? null : createFacts({ db: options.db, budget: options.budget, changes: options.changes, keepMs: options.recheckMs });
+  const recheckMs = options.recheckMs ?? FACTS_MS;
+  const assets = createAssets(options.readAsset);
   const sessions = new Map<string, Entry>();
   /** 正在收起的：等它存完再重新打开，免得读到旧数据 */
   const closing = new Map<string, Promise<void>>();
@@ -125,6 +149,11 @@ export function createCloudHandler(options: CloudOptions): CloudHandler {
       timer.unref();
       waiting.push(finish);
     });
+  }
+
+  function waitHeader(): Record<string, string> {
+    const wait = options.pressure?.waitSec() ?? 0;
+    return wait === 0 ? {} : { "x-lumi-wait": String(wait) };
   }
 
   function release(): void {
@@ -189,7 +218,7 @@ export function createCloudHandler(options: CloudOptions): CloudHandler {
       return found;
     }
     const session = (closing.get(id) ?? Promise.resolve()).then(() => options.openSession(id, { quiet }));
-    const entry: Entry = { session, lastSeen: nowMs(), active: 0, quiet };
+    const entry: Entry = { session, lastSeen: nowMs(), active: 0, quiet, salt: randomBytes(16).toString("hex"), checkedAt: performance.now(), stale: false };
     entry.session.catch(() => {
       if (sessions.get(id) === entry) sessions.delete(id);
     });
@@ -239,6 +268,44 @@ export function createCloudHandler(options: CloudOptions): CloudHandler {
     return { why: found.state, other: await holdsOther(options.access, place, found.id) };
   }
 
+  /** 隔 15 秒和数据库对一次：别的实例改过就返回 false */
+  async function current(entry: Entry, session: CloudSession): Promise<boolean> {
+    if (entry.stale) return false;
+    if (session.current === undefined || performance.now() - entry.checkedAt < recheckMs) return true;
+    entry.checkedAt = performance.now();
+    try {
+      if (!(await session.current())) entry.stale = true;
+    } catch {
+      // 数据库一时不通：先用手上的，下次再对
+    }
+    return !entry.stale;
+  }
+
+  /** 按状态条的原文算：以后它多写了什么，也不会漏掉变化 */
+  function seenOf(entry: Entry, path: string, mark: string, bar: string): string {
+    return createHash("sha256").update(JSON.stringify([entry.salt, path, mark, bar])).digest("base64url").slice(0, 22);
+  }
+
+  /** 这一页和访客手上的一样：不用画，也不用查数据库（每 15 秒对一次的除外） */
+  async function unchanged(visitor: Visitor, path: string, seen: string): Promise<boolean> {
+    const entry = sessions.get(visitor.id);
+    if (facts === null || entry === undefined || entry.quiet) return false;
+    entry.active += 1;
+    entry.lastSeen = nowMs();
+    try {
+      const session = await entry.session;
+      if (session.mark === undefined || session.storageStatus() === "conflict" || !(await current(entry, session))) return false;
+      await session.prepare?.(true);
+      const availability = await facts.usage(visitor.id);
+      const storage = session.storageStatus();
+      // 刚改完、还在等着存的不算：很快就存好了
+      const shown = storage === "saving" && session.saveLate?.() !== true ? "saved" : storage;
+      return seenOf(entry, path, session.mark(), cloudBar(Math.max(0, leftOf(visitor)), availability, shown)) === seen;
+    } finally {
+      entry.active -= 1;
+    }
+  }
+
   async function visit(visitor: Visitor, token: string, secure: boolean, publicOrigin: string, req: IncomingMessage, res: ServerResponse): Promise<void> {
     const method = (req.method ?? "GET").toUpperCase();
     const path = req.url ?? "/";
@@ -282,7 +349,16 @@ export function createCloudHandler(options: CloudOptions): CloudHandler {
       if (!CHAT_KEY.test(chatKey)) return send(res, 400, HTML, notePage("没有发出去", "请刷新后再试。"));
     }
 
+    const seen = method === "GET" ? first(req.headers["x-lumi-seen"]) : undefined;
+    if (seen !== undefined) {
+      const wait = waitHeader();
+      if (await unchanged(visitor, path, seen)) return send(res, 204, { ...wait, "cache-control": "no-store" }, "");
+      // 整页的对话只问变没变，变了由浏览器自己重开
+      if (req.headers["x-lumi-peek"] !== undefined) return send(res, 200, { ...wait, ...HTML, "x-lumi-changed": "1" }, "");
+    }
+
     if (!(await acquire())) return send(res, 503, { ...HTML, "retry-after": "10" }, notePage("现在人有点多", "请过十秒再打开。"));
+    let leave: (() => void) | undefined;
     let entry: Entry | null = null;
     /** 打开这位访客的会话；stale 是已经落后的那一份，先收起再从数据库重新打开 */
     const open = async (stale?: CloudSession): Promise<CloudSession | null> => {
@@ -299,8 +375,10 @@ export function createCloudHandler(options: CloudOptions): CloudHandler {
       return next.session;
     };
     try {
+      leave = await options.pressure?.enter(chatKey !== null ? 0 : 1);
       let session = await open();
-      if (session !== null && (session.storageStatus() === "conflict" || (chatKey !== null && !(await latest(session))))) session = await open(session);
+      const mine = entry as Entry | null;
+      if (session !== null && mine !== null && (session.storageStatus() === "conflict" || (method === "GET" && !(await current(mine, session))) || (chatKey !== null && !(await latest(session))))) session = await open(session);
       if (session === null) return send(res, 503, { ...HTML, "retry-after": "10" }, notePage("现在人有点多", "请过十秒再打开。"));
 
       const undoId = method === "POST" ? UNDO.exec(pathname)?.[1] : undefined;
@@ -314,10 +392,19 @@ export function createCloudHandler(options: CloudOptions): CloudHandler {
       delete headers.cookie;
       if (headers.origin !== undefined) headers.origin = headers.origin === publicOrigin ? LOCAL_ORIGIN : "null";
       const appReq: AppRequest = { method, path, headers, body };
-      let left = visitor.messagesLimit - visitor.messagesUsed;
+      let left = leftOf(visitor);
       if (chatKey !== null) {
         left = await options.db.reserveMessage(visitor.id, chatKey, new Date(nowMs() + 10 * 60 * 1000).toISOString());
         if (left < 0) return send(res, 429, HTML, notePage("体验的句数用完了", "你的待办、追踪和资料都还在，可以照常查看和修改。"));
+      }
+      // 画之前记下版本：画的时候又变了，下次来问就对不上，会再画一次
+      let mark: string | undefined;
+      let availability: Availability | undefined;
+      if (method === "GET" && facts !== null) {
+        await session.prepare?.();
+        availability = await facts.usage(visitor.id);
+        await options.pressure?.turn();
+        mark = session.mark?.();
       }
       let response: AppResponse;
       try {
@@ -344,11 +431,15 @@ export function createCloudHandler(options: CloudOptions): CloudHandler {
       const contentType = out["content-type"];
       if (typeof contentType !== "string" || !contentType.startsWith("text/html")) return send(res, response.status, out, response.body);
       if (session.storageStatus() === "saving") await session.flush();
-      const availability = await options.budget.status(visitor.id, "interactive");
-      send(res, response.status, out, withBar(response.body, cloudBar(Math.max(0, left), availability, session.storageStatus())));
+      availability ??= await options.budget.status(visitor.id, "interactive");
+      const bar = cloudBar(Math.max(0, left), availability, session.storageStatus());
+      const shown = withBar(response.body, bar);
+      const last = entry as Entry | null;
+      send(res, response.status, { ...out, ...waitHeader() }, mark === undefined || last === null || response.status !== 200 ? shown : withSeen(shown, seenOf(last, path, mark, bar)));
     } finally {
       const last = entry as Entry | null;
       if (last !== null) last.active -= 1;
+      leave?.();
       release();
     }
   }
@@ -368,10 +459,12 @@ export function createCloudHandler(options: CloudOptions): CloudHandler {
     if (pathname.startsWith("/assets/")) {
       // 脚本和音效谁来要都一样，不用打开任何人的数据
       const name = pathname.slice("/assets/".length);
-      const bytes = method === "GET" && /^(?:lumi\.js|sfx\/[a-z]+\.mp3)$/.test(name) ? options.readAsset(name) : null;
-      if (bytes === null) return send(res, 404, { "content-type": "text/plain; charset=utf-8" }, "");
+      const asset = method === "GET" && /^(?:lumi\.js|sfx\/[a-z]+\.mp3)$/.test(name) ? assets(name) : null;
+      if (asset === null) return send(res, 404, { "content-type": "text/plain; charset=utf-8" }, "");
       const type = name.endsWith(".js") ? "text/javascript; charset=utf-8" : "audio/mpeg";
-      return send(res, 200, { "content-type": type, "cache-control": "no-cache", "x-content-type-options": "nosniff" }, bytes);
+      const headers = { "cache-control": "no-cache", etag: asset.etag };
+      if (sameTag(first(req.headers["if-none-match"]), asset.etag)) return send(res, 304, headers, "");
+      return send(res, 200, { ...headers, "content-type": type, "x-content-type-options": "nosniff" }, asset.bytes);
     }
 
     try {
@@ -401,13 +494,20 @@ export function createCloudHandler(options: CloudOptions): CloudHandler {
         return send(res, 303, { location: "/", "set-cookie": cookie(next, secure) }, "");
       }
       const code = INVITE.exec(pathname)?.[1];
-      const visitor = token !== null ? await options.db.findVisitor(hashToken(token)) : null;
+      // 只是看的，15 秒内问过就不再问；要改东西、说话的每次都问
+      const find = facts !== null && method === "GET" ? facts.visitor : options.db.findVisitor;
+      const visitor = token !== null ? await find(hashToken(token)) : null;
       const known = visitor === null && token !== null ? ((await options.access?.byToken(hashToken(token))) ?? null) : null;
       const ended = known === null || known.state === "open" ? null : { id: known.id, why: known.state };
       if (code !== undefined) {
         if (visitor !== null) return send(res, 303, { location: "/" }, "");
         // 手上那份到期了，但这是一份还能用的新邀请：照常领取
-        if (ended === null || (await options.db.inviteOpen(code))) return await invite(code, method, place.sameOrigin, secure, res);
+        const leave = await options.pressure?.enter(2);
+        try {
+          if (ended === null || (await options.db.inviteOpen(code))) return await invite(code, method, place.sameOrigin, secure, res);
+        } finally {
+          leave?.();
+        }
       }
       if (visitor !== null && token !== null) return await visit(visitor, token, secure, publicOrigin, req, res);
       if (ended !== null) return await endedVisit({ why: ended.why, place, req, res, demo: options.demo, remove: () => remove(ended.id) });
@@ -424,6 +524,7 @@ export function createCloudHandler(options: CloudOptions): CloudHandler {
 
   return Object.assign(handle, {
     async sweep() {
+      facts?.sweep();
       const cutoff = nowMs() - IDLE_MS;
       for (const [id, entry] of [...sessions]) {
         if (entry.lastSeen < cutoff && (await idle(entry))) await drop(id, entry);

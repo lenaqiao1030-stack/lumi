@@ -27,6 +27,15 @@
     return d.getFullYear() + "-" + (d.getMonth() + 1) + "-" + d.getDate();
   };
 
+  /* ---------- 真实版的页面带着版本号：再来看的时候带上，没变就只回一句「没变」。演示和本地版没有，照旧 ---------- */
+  const seenOf = (from) => {
+    const tag = from.querySelector('meta[name="lumi-seen"]');
+    return tag ? tag.getAttribute("content") || "" : "";
+  };
+  const lookAt = (url, seen, peek) => (seen === "" ? fetch(url) : fetch(url, { headers: peek ? { "x-lumi-seen": seen, "x-lumi-peek": "1" } : { "x-lumi-seen": seen } }));
+  // 服务器忙的时候会说至少隔几秒再来
+  const waitFor = (res, seconds) => Math.max(seconds, Number(res.headers.get("x-lumi-wait")) || 0); // 只在有版本号的页面里用
+
   let picked = -1000; // 上一次选完字的时刻
   doc.addEventListener("compositionend", (event) => {
     picked = event.timeStamp;
@@ -77,6 +86,8 @@
     let sending = false;
     let turn = 0; // 你一点按钮，之前取的刷新就作废
     let timer = 0;
+    let seen = seenOf(doc);
+    let every = 0; // 隔几秒看一次；0 是不用看
     let draft = ""; // 输入框暂时不在时，你没发出去的字
     let refocus = "";
 
@@ -143,12 +154,21 @@
       return added;
     }
     /** 服务器说几秒后再看一次（Lumi 还在想，或者第一次追踪还在跑） */
-    function plan(from) {
-      clearTimeout(timer);
+    function plan(from, res) {
       const tag = from.querySelector('meta[name="lumi-refresh"], meta[http-equiv="refresh"]');
-      const seconds = tag ? Number(tag.getAttribute("content")) : 0;
-      if (seconds > 0) timer = setTimeout(refresh, seconds * 1000);
+      every = tag ? Number(tag.getAttribute("content")) : 0;
+      seen = seenOf(from);
+      later(res && seen !== "" ? waitFor(res, every) : every);
     }
+    function later(seconds) {
+      clearTimeout(timer);
+      if (every > 0) timer = setTimeout(refresh, seconds * 1000);
+    }
+    // 页面藏到后台就不看了，回到前台马上看一次
+    const away = () => seen !== "" && doc.hidden;
+    doc.addEventListener("visibilitychange", () => {
+      if (seen !== "" && !doc.hidden && !sending && every > 0) refresh();
+    });
     function show(res, html, sent, acted) {
       const next = parse(html);
       const url = new URL(res.url);
@@ -162,15 +182,21 @@
       const auto = (node) => node.querySelector('form[action^="/watches/"], form[action^="/undo/"]') !== null;
       if (acted || added.some(auto)) tell("changed");
       history.replaceState(null, "", here);
-      plan(next);
+      plan(next, res);
       return true;
     }
     async function refresh() {
-      const my = turn;
+      clearTimeout(timer);
+      if (away()) return;
+      const my = ++turn;
       try {
-        const res = await fetch(here);
+        const res = await lookAt(here, seen);
         const html = await res.text();
         if (my !== turn) return;
+        if (res.status === 204) {
+          later(waitFor(res, every));
+          return;
+        }
         if (show(res, html, null, false)) return;
       } catch {
         // 网断了：旧内容留着，过一会儿再看
@@ -631,7 +657,7 @@
     });
     // Lumi 在想的时候页面隔 2 秒重开一次：你在往上翻旧的，就留在原处
     addEventListener("pagehide", () => {
-      if (moved || low() || doc.querySelector('meta[http-equiv="refresh"]') === null) return;
+      if (moved || low() || doc.querySelector('meta[http-equiv="refresh"], meta[name="lumi-refresh"]') === null) return;
       try {
         sessionStorage.setItem("lumi:chat-at", String(Math.round(scrollY)));
       } catch {
@@ -645,8 +671,37 @@
     const tag = from.querySelector('meta[name="lumi-refresh"]');
     return tag ? Number(tag.getAttribute("content")) || 0 : 0;
   };
+  // 整页的对话（真实版）：只问变没变，变了才重开
+  if (isChatPage && liveSeconds(doc) > 0 && seenOf(doc) !== "") {
+    const every = liveSeconds(doc);
+    let timer = 0;
+    let looks = 0;
+    const look = async () => {
+      clearTimeout(timer);
+      if (doc.hidden) return;
+      const my = ++looks;
+      let seconds = 4;
+      try {
+        const res = await lookAt(location.href, seenOf(doc), true);
+        if (my !== looks) return;
+        if (res.status !== 204) {
+          location.reload();
+          return;
+        }
+        seconds = waitFor(res, every);
+      } catch {
+        /* 网断了：过一会儿再看 */
+      }
+      if (my === looks) timer = setTimeout(look, seconds * 1000);
+    };
+    timer = setTimeout(look, every * 1000);
+    doc.addEventListener("visibilitychange", () => {
+      if (!doc.hidden) look();
+    });
+  }
   if (!isChatPage && !onBoard && liveSeconds(doc) > 0) {
     let seconds = liveSeconds(doc);
+    let seen = seenOf(doc);
     let timer = 0;
     const same = (node) => node.outerHTML.replace(/(name="nonce" value=")[^"]*/g, "$1").replace(/ open=""/g, "");
     const words = (node) => Array.from(node.childNodes, (one) => (one.nodeType === 3 ? one.data : "")).join("|");
@@ -668,17 +723,20 @@
     const look = async () => {
       clearTimeout(timer);
       if (doc.hidden || seconds === 0) return;
+      let wait = seconds;
       try {
-        const res = free() ? await fetch(location.href) : null;
-        const next = res !== null && res.ok ? new DOMParser().parseFromString(await res.text(), "text/html") : null;
+        const res = free() ? await lookAt(location.href, seen) : null;
+        if (res !== null && seen !== "") wait = waitFor(res, seconds);
+        const next = res !== null && res.ok && res.status !== 204 ? new DOMParser().parseFromString(await res.text(), "text/html") : null;
         if (next !== null && next.body.dataset.page === pageName && next.querySelector("main") && free()) {
           patch(doc.querySelector("main"), next.querySelector("main"));
           seconds = liveSeconds(next);
+          seen = seenOf(next);
         }
       } catch {
         /* 网断了：下次再看 */
       }
-      if (seconds > 0) timer = setTimeout(look, seconds * 1000);
+      if (seconds > 0) timer = setTimeout(look, Math.max(wait, seconds) * 1000);
     };
     timer = setTimeout(look, seconds * 1000);
     doc.addEventListener("visibilitychange", () => {
@@ -2061,26 +2119,30 @@ void main(){
     let later = 0;
     let live = liveSeconds(doc) > 0; // 有正在查的，查完为止
     let looks = 0;
+    let seen = location.search === "" ? seenOf(doc) : ""; // 只对「/」这一页有用
     // 第一次查资料要一两分钟：关上对话后的 3 分钟里，每 10 秒看一次有没有结果
     const look = async () => {
       clearTimeout(later);
       const my = ++looks; // 又看了一次，上一次取回来的就不用了
+      let wait = 10;
       const still = () => my === looks && !doc.hidden && !acting && sheet.hidden && pick === null && phase === "app";
       if (still()) {
         try {
-          const res = await fetch("/");
+          const res = await lookAt("/", seen);
+          if (seen !== "") wait = waitFor(res, wait);
           const html = res.ok ? await res.text() : "";
           if (html !== "" && still()) {
             const bar = new DOMParser().parseFromString(html, "text/html").querySelector("body > .lumi-cloud-bar");
             if (bar) doc.querySelector("body > .lumi-cloud-bar").replaceWith(doc.importNode(bar, true));
             live = html.includes('<meta name="lumi-refresh"');
+            seen = (/<meta name="lumi-seen" content="([^"]*)"/.exec(html) || ["", ""])[1];
             syncBoard(html, "");
           }
         } catch {
           /* 下次再看 */
         }
       }
-      if (my === looks && !doc.hidden && (live || performance.now() < until)) later = setTimeout(look, 10000);
+      if (my === looks && !doc.hidden && (live || performance.now() < until)) later = setTimeout(look, wait * 1000);
     };
     if (live) later = setTimeout(look, 10000);
     doc.addEventListener("lumi:chat-changed", look);

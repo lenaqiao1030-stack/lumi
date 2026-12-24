@@ -2,7 +2,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import type { CloudAccess, InviteState } from "./access.js";
 import { brokenPage, deletePage, endedPage, exitedPage, inviteEndedPage, notePage, recoverDeletePage } from "./pages.js";
 import {
-  COOKIE, first, HTML, INVITE, namedCookie, placeOf, readBody, readCookie, SEE_DEMO_COOKIE, SEE_DEMO_PATH, SEE_DEMO_SECONDS, send, TOKEN, hashToken,
+  COOKIE, first, HTML, INVITE, namedCookie, placeOf, readBody, readCookie, SEE_DEMO_COOKIE, SEE_DEMO_PATH, SEE_DEMO_SECONDS, send, sendIcon, TOKEN, hashToken,
   type Handler, type Place,
 } from "./web.js";
 
@@ -59,7 +59,8 @@ export function createClosedHandler(options: { access: CloudAccess; demo: Handle
   return async (req, res) => {
     const place = placeOf(req);
     // 说明页不用脚本；演示要的脚本和音效照旧给
-    if (place.pathname.startsWith("/assets/") || place.pathname === "/favicon.ico") return demo(req, res);
+    if (sendIcon(place.pathname, res)) return;
+    if (place.pathname.startsWith("/assets/")) return demo(req, res);
     const code = INVITE.exec(place.pathname)?.[1];
     try {
       const visitor = place.token === null ? null : await access.byToken(hashToken(place.token));

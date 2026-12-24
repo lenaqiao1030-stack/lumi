@@ -70,7 +70,7 @@ describe("P-63 找得到回来的路", () => {
       expect(invite).toContain('<a class="btn-secondary" href="/recover" target="_top">用恢复码继续</a>');
       await old.post(`/i/${CODE}`);
       const page = (await old.get("/recovery-code")).body;
-      expect(page).toContain("换手机或浏览器时用得上：在新的那边打开你的邀请链接，点「用恢复码继续」");
+      expect(page).toContain("换手机或浏览器时用它接着用，内容都在。它只显示这一次。");
       const fresh = visitor();
       expect((await fresh.post("/recover", { code: codeOn(page) })).status).toBe(303);
       expect((await fresh.get("/")).body).toContain("真实试用");

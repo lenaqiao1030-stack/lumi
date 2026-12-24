@@ -22,6 +22,80 @@
     },
   };
   const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  // 演示有自己的步骤和节奏：下面这些「记着、接着、重试」都不动它
+  const demo = doc.querySelector(".lumi-demo-bar") !== null;
+  /** 只在这个标签页里记着，关掉就没了 */
+  const tab = {
+    get(key) {
+      try {
+        return demo ? null : JSON.parse(sessionStorage.getItem("lumi:" + key) || "null");
+      } catch {
+        return null;
+      }
+    },
+    set(key, value) {
+      try {
+        if (!demo) sessionStorage.setItem("lumi:" + key, JSON.stringify(value));
+      } catch {
+        /* 存不了就算了 */
+      }
+    },
+  };
+
+  /* ---------- 连不上：旧内容留着，说一句，自己再试 ---------- */
+  const LOST = "没连上，正在重试";
+  let lostNote = null;
+  let lostTimer = 0;
+  /** 空字符串就是收起；brief：过几秒自己收起 */
+  function sayLost(text, brief = false) {
+    clearTimeout(lostTimer);
+    if (text === "") {
+      if (lostNote !== null) lostNote.remove();
+      lostNote = null;
+      return;
+    }
+    if (lostNote === null) {
+      lostNote = doc.createElement("p");
+      lostNote.className = "lumi-lost";
+      lostNote.setAttribute("role", "status");
+      doc.body.append(lostNote);
+    }
+    lostNote.textContent = text;
+    if (brief) lostTimer = setTimeout(() => sayLost(""), 8000);
+  }
+  /** 服务器自己的毛病（5xx）和断线一样，过一会儿会好 */
+  const down = (res) => res === null || res.status >= 500;
+  /** 取一页；断了、太久没回都返回 null。带上版本号，没变就只回一句 204 */
+  async function getPage(url, seen = "") {
+    try {
+      const res = await fetch(url, { signal: AbortSignal.timeout(20000), headers: seen === "" ? {} : { "x-lumi-seen": seen } });
+      return { res, html: await res.text() };
+    } catch {
+      return { res: null, html: "" };
+    }
+  }
+  /** 你点的这一步：没连上就隔一会儿再交。内容和编号都一样，交几次也只算一次；一直不行返回 null */
+  async function steady(ask) {
+    for (const ms of [700, 1500, 3000, 6000, 0]) {
+      try {
+        const res = await ask();
+        const html = await res.text();
+        if (!down(res)) {
+          sayLost("");
+          return { res, html };
+        }
+      } catch {
+        /* 断线：下面再试 */
+      }
+      if (ms === 0) return null;
+      sayLost(LOST);
+      await wait(ms);
+    }
+    return null;
+  }
+  const dropLate = (search) => search.replace(/([?&])undone=[^&]*&?/, "$1").replace(/[?&]$/, "");
+  // 「已经过了撤销的时间」只说一次，刷新不再说
+  if (!demo && /[?&]undone=/.test(location.search)) history.replaceState(null, "", location.pathname + dropLate(location.search));
   const today = () => {
     const d = new Date();
     return d.getFullYear() + "-" + (d.getMonth() + 1) + "-" + d.getDate();
@@ -32,7 +106,6 @@
     const tag = from.querySelector('meta[name="lumi-seen"]');
     return tag ? tag.getAttribute("content") || "" : "";
   };
-  const lookAt = (url, seen, peek) => (seen === "" ? fetch(url) : fetch(url, { headers: peek ? { "x-lumi-seen": seen, "x-lumi-peek": "1" } : { "x-lumi-seen": seen } }));
   // 服务器忙的时候会说至少隔几秒再来
   const waitFor = (res, seconds) => Math.max(seconds, Number(res.headers.get("x-lumi-wait")) || 0); // 只在有版本号的页面里用
 
@@ -54,9 +127,10 @@
       // 输入法用回车选字不算发送
       if (inIme(event)) return;
       event.preventDefault();
-      if (event.repeat || going || box.value.trim() === "") return;
       const form = box.closest("form");
-      form.requestSubmit(form.querySelector('button[type="submit"]'));
+      const button = form.querySelector('button[type="submit"]');
+      if (event.repeat || going || box.value.trim() === "" || button.disabled) return;
+      form.requestSubmit(button);
     });
     // 小窗里的对话不换页，由它自己挡住重复发送
     if (window.top === window) {
@@ -69,8 +143,9 @@
     }
   }
 
-  /* ---------- 面板里的对话：旧内容一直留着，新内容到了直接换上 ---------- */
-  function chatInPlace(toBottom, tell) {
+  /* ---------- 小窗和整页的对话：旧内容一直留着，新内容到了直接换上 ----------
+     place：翻到的地方记在哪个名字下；restore：打开时要不要回到那里 */
+  function chatInPlace(toBottom, tell, place, restore) {
     const main = doc.querySelector("main");
     if (!main) return;
     main.setAttribute("aria-live", "polite"); // 读屏念新加的那几句
@@ -90,6 +165,14 @@
     let every = 0; // 隔几秒看一次；0 是不用看
     let draft = ""; // 输入框暂时不在时，你没发出去的字
     let refocus = "";
+    let misses = 0; // 连着几次没连上
+    let unsure = null; // 交了几次都没回音的那句：可能已经到了，看到最新的对话才知道
+    const isLow = () => innerHeight + scrollY > doc.body.scrollHeight - 80;
+    const note = () => {
+      const box = boxOf(main);
+      tab.set("typed", box ? box.value : draft);
+      tab.set(place, isLow() ? null : Math.round(scrollY));
+    };
 
     /** 只动变了的那几条；输入框是同一个，光标和正在打的字都不受影响 */
     function swap(next, sent) {
@@ -100,6 +183,11 @@
       const inForm = keep !== null && keep.contains(had);
       const inMain = main.contains(had);
       const box = boxOf(main);
+      if (unsure !== null) {
+        const last = Array.from(fresh.querySelectorAll(".msg-user > p")).pop();
+        if (sent === null && last && last.textContent === unsure.trim()) sent = unsure;
+        unsure = null;
+      }
       if (box) {
         draft = sent !== null && box.value === sent ? "" : box.value;
         if (box.value !== draft) box.value = draft;
@@ -107,6 +195,9 @@
       if (keep && form) {
         for (const old of keep.querySelectorAll('input[type="hidden"]')) old.remove();
         for (const one of Array.from(form.querySelectorAll('input[type="hidden"]')).reverse()) keep.prepend(doc.importNode(one, true));
+        // Lumi 在答的时候能打字、不能发
+        const button = keep.querySelector('button[type="submit"]');
+        if (button) button.disabled = form.querySelector("button[disabled]") !== null;
       }
       const added = [];
       let at = main.firstElementChild;
@@ -148,7 +239,8 @@
         const one = next.querySelector("body > " + part);
         if (old && one && plain(old) === plain(one)) continue;
         if (old && one) old.replaceWith(doc.importNode(one, true));
-        else if (old) old.remove();
+        // 定时刷新不收走提示条，到时间它自己收
+        else if (old && (part !== ".toast" || sent !== null)) old.remove();
         else if (one && part === ".toast") doc.body.append(doc.importNode(one, true));
       }
       return added;
@@ -167,42 +259,54 @@
     // 页面藏到后台就不看了，回到前台马上看一次
     const away = () => seen !== "" && doc.hidden;
     doc.addEventListener("visibilitychange", () => {
-      if (seen !== "" && !doc.hidden && !sending && every > 0) refresh();
+      if (seen !== "" && !doc.hidden && !sending && (every > 0 || misses > 0)) refresh();
     });
-    function show(res, html, sent, acted) {
+    function show(res, html, sent, acted, stay = false) {
       const next = parse(html);
       const url = new URL(res.url);
       if (!res.ok || url.pathname !== "/chat" || !next.querySelector("main")) return false;
-      here = url.pathname + url.search;
-      const low = innerHeight + scrollY > doc.body.scrollHeight - 80;
+      // 「已经过了撤销的时间」只说一次，下次刷新不再带着它
+      here = url.pathname + dropLate(url.search);
+      const low = isLow();
       // 你在往上翻旧的，定时刷新就不把你拽回来
       const added = swap(next, sent);
-      if (added.length > 0 && (low || sent !== null)) toBottom();
+      if (added.length > 0 && (low || (sent !== null && !stay))) toBottom();
       // 你点了卡片、移除、撤销，或者 Lumi 当场做了什么（带「移除」或「撤销」的那条）：外面的看板也该变了
       const auto = (node) => node.querySelector('form[action^="/watches/"], form[action^="/undo/"]') !== null;
       if (acted || added.some(auto)) tell("changed");
       history.replaceState(null, "", here);
+      misses = 0;
+      sayLost("");
+      note();
       plan(next, res);
       return true;
+    }
+    /** 没连上：旧内容留着，隔一会儿再看，越隔越久，最多 5 秒 */
+    function retry() {
+      clearTimeout(timer);
+      timer = setTimeout(refresh, Math.min(5000, 2000 * 2 ** misses));
+      misses += 1;
     }
     async function refresh() {
       clearTimeout(timer);
       if (away()) return;
       const my = ++turn;
-      try {
-        const res = await lookAt(here, seen);
-        const html = await res.text();
-        if (my !== turn) return;
-        if (res.status === 204) {
-          later(waitFor(res, every));
-          return;
-        }
-        if (show(res, html, null, false)) return;
-      } catch {
-        // 网断了：旧内容留着，过一会儿再看
-        if (my === turn) timer = setTimeout(refresh, 4000);
+      // 有一句不知道到没到，就要看到全文，不能只问变没变
+      const { res, html } = await getPage(here, unsure === null ? seen : "");
+      if (my !== turn) return;
+      if (down(res)) {
+        sayLost(LOST);
+        retry();
         return;
       }
+      if (res.status === 204) {
+        misses = 0;
+        sayLost("");
+        later(waitFor(res, every));
+        return;
+      }
+      if (show(res, html, null, false)) return;
+      // 登录失效这类：真的要换页
       stash("", false);
       location.reload();
     }
@@ -235,6 +339,14 @@
     }
     async function submit(form, submitter) {
       const url = form.getAttribute("action");
+      if (unsure !== null) {
+        // 上一句到没到还不知道：先看最新的对话，免得说两遍或者把改过的字丢了
+        sending = true;
+        await refresh();
+        sending = false;
+        const again = boxOf(main);
+        if (unsure !== null || (url === "/chat" && (!again || again.value.trim() === ""))) return;
+      }
       const fields = new FormData(form);
       const box = url === "/chat" ? form.querySelector("[name=text]") : null;
       const sent = box ? box.value : "";
@@ -242,20 +354,32 @@
       turn += 1;
       clearTimeout(timer);
       let landed = "";
+      form.setAttribute("aria-busy", "true");
       try {
         const body = new URLSearchParams();
         for (const [name, value] of fields) body.append(name, String(value));
         // 说话和点卡片：先只交，再去取页面。取不到时重新打开就行，不会交第二次
         const known = url === "/chat" || url.startsWith("/cards/");
-        let res = await fetch(url, { method: "POST", body, redirect: known ? "manual" : "follow" });
-        if (known) {
-          if (res.type !== "opaqueredirect") throw new Error(String(res.status));
+        let got = await steady(() => fetch(url, { method: "POST", body, redirect: known ? "manual" : "follow" }));
+        if (got !== null && known) {
+          if (got.res.type !== "opaqueredirect") throw new Error(String(got.res.status));
           const ctx = url === "/chat" ? fields.get("ctx") : null;
           landed = ctx ? "/chat?ctx=" + encodeURIComponent(String(ctx)) : "/chat";
-          res = await fetch(landed);
+          got = await steady(() => fetch(landed));
         }
-        if (!show(res, await res.text(), sent, url !== "/chat")) throw new Error("page");
+        form.removeAttribute("aria-busy");
+        if (got === null) {
+          // 一直连不上：字留在输入框里，自己接着看，连上就知道到没到
+          sending = false;
+          if (box) unsure = sent;
+          sayLost(landed !== "" ? LOST : box ? "没连上，这句还没发出去" : "没连上，这一步没做成，请再点一次");
+          retry();
+          return;
+        }
+        // 撤销只改那一条，你翻到哪就留在哪
+        if (!show(got.res, got.html, sent, url !== "/chat", url.startsWith("/undo/"))) throw new Error("page");
       } catch {
+        form.removeAttribute("aria-busy");
         if (landed !== "") {
           stash(sent, false);
           location.replace(landed);
@@ -278,6 +402,22 @@
       if (!sending) submit(form, event.submitter);
     });
     unstash();
+    const box = boxOf(main);
+    const typed = tab.get("typed");
+    if (box && box.value === "" && typeof typed === "string") box.value = typed;
+    draft = box ? box.value : draft || (typeof typed === "string" ? typed : "");
+    const at = restore ? tab.get(place) : null;
+    if (typeof at === "number") window.scrollTo(0, at);
+    if (!demo) {
+      let noted = 0;
+      const later = () => {
+        clearTimeout(noted);
+        noted = setTimeout(note, 150);
+      };
+      doc.addEventListener("input", note);
+      addEventListener("scroll", later, { passive: true });
+      addEventListener("pagehide", note);
+    }
     plan(doc);
   }
 
@@ -301,8 +441,21 @@
       if (menu) menu.open = false;
       else if (doc.querySelector('[role="dialog"]') === null) tell("close");
     });
-    if (location.pathname === "/chat") chatInPlace(toBottom, tell);
+    if (location.pathname === "/chat") chatInPlace(toBottom, tell, "panel-at", true);
     return;
+  }
+
+  /* ---------- 手机键盘弹出来时，输入框和小窗停在键盘上面，顶上的一行也跟着 ---------- */
+  if (window.visualViewport && !demo) {
+    const vv = window.visualViewport;
+    const fit = () => {
+      if (vv.scale > 1.01) return; // 放大着看，不挪
+      const keys = Math.max(0, innerHeight - vv.height - vv.offsetTop);
+      root.style.setProperty("--keys", (keys > 60 ? Math.round(keys) : 0) + "px");
+      root.style.setProperty("--view-top", Math.round(vv.offsetTop) + "px");
+    };
+    vv.addEventListener("resize", fit);
+    vv.addEventListener("scroll", fit);
   }
 
   /* ---------- 改日期：全站只有这一个日期选择 ---------- */
@@ -640,7 +793,18 @@
   let field = null;
 
   /* ---------- 整页的对话：停在最新一条 ---------- */
-  if (isChatPage) {
+  if (isChatPage && !demo && doc.querySelector(".chat-top") !== null) {
+    // 真实版：和小窗用同一套，不整页重开
+    const toBottom = () => window.scrollTo(0, doc.body.scrollHeight);
+    const [nav] = performance.getEntriesByType("navigation");
+    try {
+      history.scrollRestoration = "manual";
+    } catch {
+      /* 不让改就算了 */
+    }
+    toBottom();
+    chatInPlace(toBottom, () => {}, "page-at", nav !== undefined && nav.type !== "navigate");
+  } else if (isChatPage) {
     const low = () => innerHeight + scrollY > doc.body.scrollHeight - 80;
     let moved = false; // 你自己发了话、点了按钮，下一页就到最新一条
     let left = null;
@@ -671,37 +835,11 @@
     const tag = from.querySelector('meta[name="lumi-refresh"]');
     return tag ? Number(tag.getAttribute("content")) || 0 : 0;
   };
-  // 整页的对话（真实版）：只问变没变，变了才重开
-  if (isChatPage && liveSeconds(doc) > 0 && seenOf(doc) !== "") {
-    const every = liveSeconds(doc);
-    let timer = 0;
-    let looks = 0;
-    const look = async () => {
-      clearTimeout(timer);
-      if (doc.hidden) return;
-      const my = ++looks;
-      let seconds = 4;
-      try {
-        const res = await lookAt(location.href, seenOf(doc), true);
-        if (my !== looks) return;
-        if (res.status !== 204) {
-          location.reload();
-          return;
-        }
-        seconds = waitFor(res, every);
-      } catch {
-        /* 网断了：过一会儿再看 */
-      }
-      if (my === looks) timer = setTimeout(look, seconds * 1000);
-    };
-    timer = setTimeout(look, every * 1000);
-    doc.addEventListener("visibilitychange", () => {
-      if (!doc.hidden) look();
-    });
-  }
-  if (!isChatPage && !onBoard && liveSeconds(doc) > 0) {
+  if (!isChatPage && !onBoard && (liveSeconds(doc) > 0 || seenOf(doc) !== "")) {
     let seconds = liveSeconds(doc);
     let seen = seenOf(doc);
+    let owed = false; // 小窗里改了东西，或者上次没连上：这一页还欠一次
+    let looks = 0;
     let timer = 0;
     const same = (node) => node.outerHTML.replace(/(name="nonce" value=")[^"]*/g, "$1").replace(/ open=""/g, "");
     const words = (node) => Array.from(node.childNodes, (one) => (one.nodeType === 3 ? one.data : "")).join("|");
@@ -722,23 +860,37 @@
     const free = () => !doc.hidden && doc.querySelector('main .menu[open], main [role="dialog"]') === null;
     const look = async () => {
       clearTimeout(timer);
-      if (doc.hidden || seconds === 0) return;
-      let wait = seconds;
-      try {
-        const res = free() ? await lookAt(location.href, seen) : null;
-        if (res !== null && seen !== "") wait = waitFor(res, seconds);
-        const next = res !== null && res.ok && res.status !== 204 ? new DOMParser().parseFromString(await res.text(), "text/html") : null;
-        if (next !== null && next.body.dataset.page === pageName && next.querySelector("main") && free()) {
-          patch(doc.querySelector("main"), next.querySelector("main"));
-          seconds = liveSeconds(next);
-          seen = seenOf(next);
+      if (doc.hidden || (seconds === 0 && !owed)) return;
+      const my = ++looks;
+      let next = 4;
+      if (free()) {
+        const { res, html } = await getPage(location.href, seen);
+        if (my !== looks) return;
+        if (down(res)) {
+          sayLost(LOST);
+          owed = true;
+        } else {
+          if (lostNote !== null) sayLost("");
+          if (seen !== "") next = waitFor(res, next);
+          const page = res.ok && res.status !== 204 ? new DOMParser().parseFromString(html, "text/html") : null;
+          if (page === null || page.body.dataset.page !== pageName || !page.querySelector("main")) owed = false;
+          else if (free()) {
+            patch(doc.querySelector("main"), page.querySelector("main"));
+            seconds = liveSeconds(page);
+            seen = seenOf(page);
+            owed = false;
+          }
         }
-      } catch {
-        /* 网断了：下次再看 */
       }
-      if (seconds > 0) timer = setTimeout(look, Math.max(wait, seconds) * 1000);
+      if (seconds > 0 || owed) timer = setTimeout(look, Math.max(next, seconds) * 1000);
     };
-    timer = setTimeout(look, seconds * 1000);
+    if (seconds > 0) timer = setTimeout(look, seconds * 1000);
+    if (seen !== "") {
+      doc.addEventListener("lumi:chat-changed", () => {
+        owed = true;
+        look();
+      });
+    }
     doc.addEventListener("visibilitychange", () => {
       if (!doc.hidden) look();
     });
@@ -1587,7 +1739,13 @@ void main(){
     b.card = card;
     card.art.classList.add("in-bubble");
     b.lab.querySelector("i").textContent = card.title;
-    b.lab.querySelector("b").textContent = card.moved;
+    // 日期是一整块，窄的时候换行也不从中间断开
+    b.lab.querySelector("b").replaceChildren(...card.moved.split(/(\d+月\d+日(?: 周.)?)/).filter(Boolean).map((part) => {
+      if (!/^\d+月/.test(part)) return part;
+      const day = doc.createElement("em");
+      day.textContent = part;
+      return day;
+    }));
     b.lab.querySelector("span").textContent = card.note;
     b.lab.setAttribute("aria-label", `待确认：${card.title}，${card.moved}${card.note ? "，" + card.note : ""}`);
     fitTitle(b.lab.querySelector("i"));
@@ -1714,7 +1872,7 @@ void main(){
   const rowOf = (id) => (id ? doc.getElementById("todo-" + id) : null);
 
   /** 用新页面换掉看板上变了的部分；没变的不动，泡泡跟着增减 */
-  function syncBoard(html, lit) {
+  function syncBoard(html, lit, own = true) {
     const next = new DOMParser().parseFromString(html, "text/html");
     const main = next.querySelector("main");
     const cols = doc.querySelector(".board-cols");
@@ -1759,8 +1917,9 @@ void main(){
       }
       setTimeout(() => row.classList.remove("lit"), 3200);
     }
-    for (const node of doc.querySelectorAll("body > .toast")) node.remove();
+    // 不是你点出来的刷新，不收走还看得见的「撤销」
     const said = next.querySelector("body > .toast");
+    if (own || said) for (const node of doc.querySelectorAll("body > .toast")) node.remove();
     if (said) doc.body.append(doc.importNode(said, true));
     syncBubbles();
     emit("synced");
@@ -1814,14 +1973,16 @@ void main(){
     const bubble = card ? bubbles().find((b) => b.card.art === card) : null;
     const body = new URLSearchParams(new FormData(form));
     if (/\/done$/.test(url)) play("check");
-    let html = "";
-    let at = "";
-    try {
-      const res = await fetch(url, { method: "POST", body });
-      if (!res.ok) throw new Error(String(res.status));
-      html = await res.text();
-      at = new URL(res.url).pathname + new URL(res.url).search;
-    } catch {
+    const got = await steady(() => fetch(url, { method: "POST", body }));
+    if (got === null) {
+      // 一直连不上：看板和泡泡都留在原样，请你再点一次；编号相同，不会做两遍
+      acting = false;
+      sayLost("没连上，这一步没做成，请再点一次", true);
+      return;
+    }
+    const { html } = got;
+    const at = new URL(got.res.url).pathname + new URL(got.res.url).search;
+    if (!got.res.ok) {
       // 没办成就按普通网页的方式再交一次；编号相同，不会做两遍
       acting = false;
       form.dataset.lumiGo = "1";
@@ -1988,14 +2149,61 @@ void main(){
   chatBox.setAttribute("role", "region");
   chatBox.setAttribute("aria-label", "和 Lumi 对话");
   chatBox.innerHTML = '<div class="lumi-chat-h"><strong><span class="lumi-dot"></span>Lumi</strong><button type="button" data-a="focus">专注</button><button type="button" data-a="full">全屏</button><button type="button" data-a="close" aria-label="关闭对话">✕</button></div>';
+  // 内容没到之前先放这个
+  const waiting = doc.createElement("div");
+  waiting.className = "lumi-chat-wait";
+  waiting.innerHTML = '<i></i><i></i><p role="status"></p><i></i>';
+  const waitSays = waiting.querySelector("p");
   const frame = doc.createElement("iframe");
   frame.title = "和 Lumi 对话";
   // 对话页收拾好再露出来，不闪一下整页的样子
+  let tries = 0;
+  let frameTimer = 0;
+  /** 没连上：隔一会儿自己再取，占位一直在 */
+  function frameLost() {
+    clearTimeout(frameTimer);
+    waitSays.textContent = LOST;
+    frameTimer = setTimeout(() => {
+      watchFrame();
+      frame.setAttribute("src", frameHref);
+    }, Math.min(8000, 1000 * 2 ** tries));
+    tries += 1;
+  }
+  function watchFrame() {
+    clearTimeout(frameTimer);
+    if (demo) return;
+    // Safari 里断了不出声：过几秒还没到，就自己去问一次
+    frameTimer = setTimeout(async () => {
+      const my = frameTimer;
+      const { res } = await getPage(frameHref);
+      if (my !== frameTimer || frame.classList.contains("in")) return;
+      if (down(res)) frameLost();
+      else frameTimer = setTimeout(frameLost, 8000);
+    }, navigator.onLine === false ? 0 : 4000);
+  }
   frame.addEventListener("load", () => {
+    let inner = null;
+    try {
+      inner = frame.contentDocument;
+    } catch {
+      /* 浏览器自己的出错页，看不到里面 */
+    }
+    if (!demo) {
+      // 还没让它去取：是刚放进页面时那张白纸
+      if (frame.getAttribute("src") === null) return;
+      if (inner === null || inner.querySelector("main") === null) {
+        frameLost();
+        return;
+      }
+      clearTimeout(frameTimer);
+      tries = 0;
+      waitSays.textContent = "";
+    }
     frame.classList.add("in");
     frame.contentWindow.addEventListener("pagehide", () => frame.classList.remove("in"));
+    keepPanel();
   });
-  chatBox.append(frame);
+  chatBox.append(frame, waiting);
   const veil = doc.createElement("div");
   veil.className = "lumi-veil";
   doc.body.append(veil, chatBox);
@@ -2021,13 +2229,41 @@ void main(){
     chatBox.style.left = Math.max(12, x) + "px";
     chatBox.style.top = Math.max(64, y) + "px";
   }
-  // 先把对话取好，再展开：面板不会先空着
+  /* 换页、返回、刷新以后，小窗还是原来的样子（翻到的地方和没发的字由里面那一页自己记） */
+  function framePath() {
+    try {
+      const at = new URL(frame.contentDocument.URL);
+      return at.pathname === "/chat" ? "/chat" + at.search : frameHref;
+    } catch {
+      return frameHref;
+    }
+  }
+  function keepPanel() {
+    tab.set("panel", chatOpen ? { focus: focusOn(), x: parseFloat(chatBox.style.left), y: parseFloat(chatBox.style.top), href: framePath() } : null);
+  }
+  function holdPanel(x, y) {
+    chatBox.style.left = Math.max(12, Math.min(W - chatBox.offsetWidth - 12, x)) + "px";
+    chatBox.style.top = Math.max(64, Math.min(Math.max(64, H - chatBox.offsetHeight - 12), y)) + "px";
+  }
+  function restorePanel() {
+    const was = tab.get("panel");
+    if (was === null || chatOpen) return;
+    chatOpen = true;
+    loadChat(typeof was.href === "string" && /^\/chat(\?|$)/.test(was.href) ? was.href : chatHref());
+    chatBox.classList.remove("warm");
+    if (was.focus === true) toggleFocus();
+    if (Number.isFinite(was.x) && Number.isFinite(was.y) && !mobile()) holdPanel(was.x, was.y);
+    keepPanel();
+  }
   let opening = 0;
+  let frameHref = "/chat";
   function loadChat(href) {
     if (!chatOpen) chatBox.classList.add("warm");
     chatBox.hidden = false;
     placeChat();
     frame.classList.remove("in");
+    frameHref = href;
+    watchFrame();
     frame.setAttribute("src", href);
   }
   function warmChat() {
@@ -2039,8 +2275,8 @@ void main(){
     hideTip(0);
     warmChat();
     busy = 1;
-    // 网络太慢就不等了，最多 4 秒
-    while (opening === my && !frame.classList.contains("in") && performance.now() - my < 4000) await wait(40);
+    // 点了马上展开，内容没到先放占位。演示照旧先取好再展开，最多等 4 秒
+    while (demo && opening === my && !frame.classList.contains("in") && performance.now() - my < 4000) await wait(40);
     if (opening !== my) return;
     opening = 0;
     busy = 0;
@@ -2048,6 +2284,7 @@ void main(){
     chatBox.classList.remove("warm");
     chatBox.hidden = false;
     placeChat();
+    keepPanel();
     kick(lumi, 0, 0.05);
     if (store.get("greeted", "") !== today()) {
       store.set("greeted", today());
@@ -2065,6 +2302,7 @@ void main(){
     doc.body.classList.remove("lumi-focus");
     chatBox.querySelector('[data-a="focus"]').textContent = "专注";
     hush();
+    keepPanel();
     emit("chat-closed");
   }
   function toggleFocus() {
@@ -2073,6 +2311,7 @@ void main(){
     doc.body.classList.toggle("lumi-focus", on);
     chatBox.querySelector('[data-a="focus"]').textContent = on ? "还原" : "专注";
     if (!on) placeChat();
+    keepPanel();
   }
   chatBox.addEventListener("click", (event) => {
     const btn = event.target instanceof Element ? event.target.closest("[data-a]") : null;
@@ -2080,7 +2319,7 @@ void main(){
     const a = btn.getAttribute("data-a");
     if (a === "close") closeChat();
     else if (a === "focus") toggleFocus();
-    else if (a === "full") location.href = chatHref();
+    else if (a === "full") location.href = demo ? chatHref() : framePath();
   });
   veil.addEventListener("click", closeChat);
   hit.addEventListener("click", (event) => {
@@ -2118,6 +2357,7 @@ void main(){
     let until = 0;
     let later = 0;
     let live = liveSeconds(doc) > 0; // 有正在查的，查完为止
+    let missed = false; // 上次没连上：连上为止
     let looks = 0;
     let seen = location.search === "" ? seenOf(doc) : ""; // 只对「/」这一页有用
     // 第一次查资料要一两分钟：关上对话后的 3 分钟里，每 10 秒看一次有没有结果
@@ -2127,22 +2367,25 @@ void main(){
       let wait = 10;
       const still = () => my === looks && !doc.hidden && !acting && sheet.hidden && pick === null && phase === "app";
       if (still()) {
-        try {
-          const res = await lookAt("/", seen);
+        const { res, html } = await getPage("/", seen);
+        if (my !== looks) return;
+        missed = down(res);
+        if (missed) {
+          if (still()) sayLost(LOST);
+          wait = 4;
+        } else {
+          if (lostNote !== null && !acting) sayLost("");
           if (seen !== "") wait = waitFor(res, wait);
-          const html = res.ok ? await res.text() : "";
-          if (html !== "" && still()) {
+          if (res.ok && html !== "" && still()) {
             const bar = new DOMParser().parseFromString(html, "text/html").querySelector("body > .lumi-cloud-bar");
             if (bar) doc.querySelector("body > .lumi-cloud-bar").replaceWith(doc.importNode(bar, true));
             live = html.includes('<meta name="lumi-refresh"');
             seen = (/<meta name="lumi-seen" content="([^"]*)"/.exec(html) || ["", ""])[1];
-            syncBoard(html, "");
+            syncBoard(html, "", false);
           }
-        } catch {
-          /* 下次再看 */
         }
       }
-      if (my === looks && !doc.hidden && (live || performance.now() < until)) later = setTimeout(look, wait * 1000);
+      if (my === looks && !doc.hidden && (live || missed || performance.now() < until)) later = setTimeout(look, wait * 1000);
     };
     if (live) later = setTimeout(look, 10000);
     doc.addEventListener("lumi:chat-changed", look);
@@ -2175,6 +2418,21 @@ void main(){
   });
   head.addEventListener("pointerup", () => {
     drag = null;
+    keepPanel();
+  });
+  addEventListener("resize", () => {
+    if (chatOpen && !demo && !mobile() && !focusOn()) holdPanel(chatBox.offsetLeft, chatBox.offsetTop);
+  });
+  // 按返回回到浏览器留着的旧页面：照你在别的页面里最后的样子来
+  addEventListener("pageshow", (event) => {
+    if (!event.persisted || demo) return;
+    const was = tab.get("panel");
+    if (chatOpen) {
+      closeChat();
+      tab.set("panel", was);
+    }
+    if (was === null) frame.removeAttribute("src");
+    else restorePanel();
   });
   // Lumi works faster while the conversation shows a running step; a new reply rings once
   let lastReplies = -1;
@@ -2315,6 +2573,9 @@ void main(){
     placeCards(false);
     emit("awake");
   }
+  // 开屏还在放就等它放完
+  if (phase === "app") restorePanel();
+  else doc.addEventListener("lumi:awake", restorePanel, { once: true });
   let last = performance.now();
   function frameLoop(now) {
     const dt = Math.min(0.033, (now - last) / 1000);

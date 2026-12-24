@@ -7,7 +7,7 @@ import { themeCss } from "../../src/server/theme.js";
 const MOBILE_BOARD_COLS =
   "  .board-cols { display: flex; flex-direction: column; align-items: stretch; }";
 const OLD_MOBILE_BOARD_COLS = "  .board-cols { display: flex; flex-direction: column; }";
-const THEME_SHA256 = "28764a96e761461b3e6121ed0cf0b324a242bed9c1213fc21f14da9287fb6480";
+const THEME_SHA256 = "6dd7ab2b418f3b0be74136fb93f6a33fb7862ede2ae22a50925a0f2082398559";
 const OLD_THEME_SHA256 = "4b39a2e05f1ba8ac4040267e9c07a5e74dd8414f46f7489773c98258cbbab45e";
 
 function sha256(path: string): string {

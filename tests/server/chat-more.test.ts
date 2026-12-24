@@ -81,7 +81,7 @@ describe("server chat more", () => {
     expect(ignored?.payload).toEqual({ text: "你好", context: null });
   });
 
-  it("AC-18: POST /watches/:id/remove 结束追踪并带撤销;5 秒内可恢复", async () => {
+  it("AC-18: POST /watches/:id/remove 结束追踪并带撤销;可恢复", async () => {
     const boot = bootServer();
     const watch = makeWatch({ id: "w_remove000001", source: "auto", reason: "自动", query: "移除测试" });
     seedStore(boot.store, { watches: [watch] });

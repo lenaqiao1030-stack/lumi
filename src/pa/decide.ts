@@ -17,19 +17,6 @@ function localMs(date: string, time: string | null): number {
   return new Date(year ?? 1970, (month ?? 1) - 1, day ?? 1, hour ?? 0, minute ?? 0).getTime();
 }
 
-const WEEK = ["日", "一", "二", "三", "四", "五", "六"];
-
-/** 今天前后说「昨天/今天/明天」,往后 6 天内说周几,再远说几月几日 */
-export function nearLabel(date: string, time: string | null, now: Date): string {
-  const [year, month, day] = date.split("-").map(Number);
-  const at = new Date(year ?? 1970, (month ?? 1) - 1, day ?? 1);
-  const from = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-  const days = Math.round((at.getTime() - from.getTime()) / 86_400_000);
-  const names: Record<number, string> = { [-1]: "昨天", 0: "今天", 1: "明天" };
-  const text = names[days] ?? (days > 1 && days < 7 ? "周" + (WEEK[at.getDay()] ?? "") : `${String(month)}月${String(day)}日`);
-  return time === null || time.length === 0 ? text : `${text} ${time}`;
-}
-
 /** 从什么时候起算「过期满 N 天」。只有日期的,从那天之后第 N 天的零点算起 */
 export function overdueFrom(todo: Pick<Todo, "date" | "time">, askAfterDays: number): number | null {
   if (todo.date === null) return null;

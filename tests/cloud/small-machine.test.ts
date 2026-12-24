@@ -140,7 +140,7 @@ describe("P-64 没变就不重取", () => {
     }, { model: held.model, turns, now: () => now });
   });
 
-  it("AC-1: 整页的对话只问变没变：变了回一句，不画页面；没有脚本时照旧整页刷新", async () => {
+  it("AC-1: 整页的对话由脚本接着看，只换变了的；没有脚本时照旧整页刷新", async () => {
     const held = heldModel();
     await withCloud(async ({ visitor }) => {
       const client = visitor();
@@ -148,8 +148,9 @@ describe("P-64 没变就不重取", () => {
       await client.say("你好");
       const page = (await client.get("/chat")).body;
       expect(page).toContain('<noscript><meta http-equiv="refresh" content="1"></noscript><meta name="lumi-refresh" content="1">');
-      const old = await client.get("/chat", { "x-lumi-seen": "old", "x-lumi-peek": "1" });
-      expect([old.status, old.body, old.headers.get("x-lumi-changed")]).toEqual([200, "", "1"]);
+      const old = await client.get("/chat", { "x-lumi-seen": "old" });
+      expect(old.status).toBe(200);
+      expect(old.body).toContain('name="lumi-seen"');
       held.answer();
     }, { model: held.model });
   });

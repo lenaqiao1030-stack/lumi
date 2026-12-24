@@ -107,14 +107,13 @@ describe("P-56 第一次用的头几分钟", () => {
     expect(invitePage()).toContain("答一句话大约十秒，第一次查资料不到一分钟。");
   });
 
-  it("AC-6: 早报没开就没有这张卡；有往期时只留标题和入口；开了和原来一样", async () => {
+  it("AC-6: 早报没开就没有这张卡，只有往期也不放（P-68）；开了和原来一样", async () => {
     const off = await board(true, NO_REPORTS);
     expect(off).not.toMatch(/AI 早报|还没生成|新建订阅|href="\/news"/);
 
     const past: SharedReports = { ...NO_REPORTS, latest: async () => boardNewsReport("2026-12-21") };
     const kept = await board(true, past);
-    expect(kept).toContain('<h2>AI 早报</h2><a href="/news">往期 →</a>');
-    expect(kept).not.toMatch(/还没生成|新建订阅|class="news-list"/);
+    expect(kept).not.toMatch(/AI 早报|往期|还没生成|新建订阅|class="news/);
 
     for (const newsOff of [false, undefined]) {
       expect(await board(newsOff, NO_REPORTS)).toMatch(/今天的早报还没生成。.*新建订阅/);

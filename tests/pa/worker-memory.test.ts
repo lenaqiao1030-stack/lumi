@@ -36,7 +36,7 @@ function lumiMessages(boot: ReturnType<typeof bootChat>) {
 }
 
 describe("pa worker memory", () => {
-  it("AC-7: job_done remember 写入 memory.md;额外「记下了」消息带撤销;5 秒内可恢复", async () => {
+  it("AC-7: job_done remember 写入 memory.md;额外「记下了」消息带撤销;30 秒内可恢复", async () => {
     const before = EMPTY_MEMORY_MD;
     const boot = bootChat({
       start: DEC_12,

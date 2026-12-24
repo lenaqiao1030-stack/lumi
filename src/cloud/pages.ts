@@ -1,7 +1,9 @@
 import { randomBytes } from "node:crypto";
+import { ICON_LINKS } from "../page/icon.js";
 import { escapeHtml } from "../page/render.js";
 import { themeCss } from "../server/theme.js";
 import type { UsageStatus } from "./db.js";
+import { qrSvg } from "./qr.js";
 
 /** 真实版自己的几页：邀请、恢复码、不能说话时的说明、删除数据，以及每页左下角的说明条。不改产品页面。 */
 
@@ -11,9 +13,9 @@ function page(title: string, body: string, script = ""): string {
   return [
     "<!DOCTYPE html>",
     '<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">',
-    `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline';${allow} form-action 'self'">`,
+    `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self'; style-src 'unsafe-inline';${allow} form-action 'self'">`,
     '<meta name="robots" content="noindex"><meta name="referrer" content="same-origin">',
-    `<title>${escapeHtml(title)}</title><style>${themeCss()}main section>form,main section>h2,section>p:has(.btn-primary,.btn-secondary){margin-block:20px 12px}main .acts{display:flex;flex-wrap:wrap;gap:12px;margin-block:20px 12px}main .acts form{margin:0}main .acts form:has(label){display:block;flex:1 1 100%}main .acts :is(a,button),main label input{min-height:44px;box-sizing:border-box}main label input{display:block;width:100%;max-width:34rem;margin-block:6px 14px}@media (max-width:30rem){main .acts{flex-direction:column;align-items:stretch}main .acts :is(a,button){width:100%}}</style></head>`,
+    `<title>${escapeHtml(title)}</title>${ICON_LINKS}<style>${themeCss()}main section>form,main section>h2,section>p:has(.btn-primary,.btn-secondary){margin-block:20px 12px}main .acts{display:flex;flex-wrap:wrap;gap:12px;margin-block:20px 12px}main .acts form{margin:0}main .acts form:has(label){display:block;flex:1 1 100%}main .acts :is(a,button),main label input{min-height:44px;box-sizing:border-box}main label input{display:block;width:100%;max-width:34rem;margin-block:6px 14px}@media (max-width:30rem){main .acts{flex-direction:column;align-items:stretch}main .acts :is(a,button){width:100%}}</style></head>`,
     '<body data-page="hidden"><div class="sky" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></div>',
     // 说明页可能开在对话小窗里：链接都回到整页
     `<header><a class="brand" href="/" target="_top">Lumi</a></header><main><section>${body}</section></main>`,
@@ -132,22 +134,46 @@ export function recoverDeletePage(code: string, other: boolean): string {
 }
 
 const COPY_SCRIPT = [
-  'const code=document.querySelector("#code"),said=document.querySelector("#said");',
-  'document.querySelector("#copy").addEventListener("click",async()=>{',
-  'try{await navigator.clipboard.writeText(code.textContent);said.textContent="已复制"}',
-  'catch{getSelection().selectAllChildren(code);said.textContent="没复制成功，恢复码已选中，请自己复制"}});',
+  'const said=document.querySelector("#said");',
+  'const copy=(button,from,done,failed)=>document.querySelector(button).addEventListener("click",async()=>{const el=document.querySelector(from);',
+  "try{await navigator.clipboard.writeText(el.textContent);said.textContent=done}",
+  "catch{el.hidden=false;getSelection().selectAllChildren(el);said.textContent=failed}});",
+  'copy("#copy","#code","恢复码已复制","没复制成功，恢复码已选中，请自己复制");',
+  'copy("#copy-link","#link","链接已复制","没复制成功，链接已选中，请自己复制");',
 ].join("");
 
-export function recoveryCodePage(code: string): string {
+const QR_STYLE = "<style>.qr{display:block;width:min(13.5rem,100%);height:auto;border-radius:12px;margin-block:12px}#code,#link{user-select:all;overflow-wrap:anywhere}</style>";
+
+/** 恢复码放在 # 后面：浏览器不会把这一段发给服务器，日志里也不会有 */
+export function recoverLink(origin: string, code: string): string {
+  return `${origin}/recover#${code}`;
+}
+
+export function recoveryCodePage(code: string, origin: string): string {
+  const link = recoverLink(origin, code);
+  const qr = qrSvg(link, "在手机上打开的二维码");
   return page("保存恢复码", [
+    QR_STYLE,
     "<h1>先保存恢复码</h1>",
-    "<p>换手机或浏览器时用得上：在新的那边打开你的邀请链接，点「用恢复码继续」，填上它，内容都在。它只显示这一次。</p>",
-    `<p><code id="code" style="user-select:all;overflow-wrap:anywhere">${escapeHtml(code)}</code></p>`,
-    '<div class="acts"><button id="copy" class="btn-secondary" type="button">复制恢复码</button></div><p id="said" role="status"></p>',
-    "<p>没存或者丢了，就在这个浏览器的「关于 Lumi」里拿一份新的。拿到它的人能打开你的数据，别发给别人。</p>",
+    "<p>换手机或浏览器时用它接着用，内容都在。它只显示这一次。</p>",
+    `<p><code id="code">${escapeHtml(code)}</code></p>`,
+    '<div class="acts"><button id="copy" class="btn-secondary" type="button">复制恢复码</button></div>',
+    "<h2>在手机上打开</h2>",
+    `<p>${qr === null ? "把链接发到手机上打开" : "用手机相机扫一扫，或者把链接发到手机上打开"}，再点「继续」。手机上继续以后，这个浏览器会退出。</p>`,
+    qr ?? "",
+    `<p id="link" hidden>${escapeHtml(link)}</p>`,
+    '<div class="acts"><button id="copy-link" class="btn-secondary" type="button">复制链接</button></div><p id="said" role="status"></p>',
+    "<p>没存或者丢了，就在这个浏览器的「关于 Lumi」里拿一份新的。拿到恢复码、链接或二维码的人都能打开你的数据，别发给别人。</p>",
     '<div class="acts"><a class="btn-primary" href="/">我已保存，进入 Lumi</a></div>',
   ].join(""), COPY_SCRIPT);
 }
+
+/** 从二维码或链接进来：把 # 后面的恢复码填好，再从地址栏里拿掉 */
+const FILL_SCRIPT = [
+  "const fill=()=>{const code=location.hash.slice(1).toLowerCase();if(!/^[a-f0-9]{64}$/.test(code))return;",
+  'document.querySelector("input[name=code]").value=code;document.querySelector("#filled").hidden=false;',
+  'history.replaceState(null,"",location.pathname)};fill();addEventListener("hashchange",fill);',
+].join("");
 
 /** replacing：这个浏览器里正有一份能用的 */
 export function recoverPage(replacing: boolean, error = ""): string {
@@ -156,10 +182,11 @@ export function recoverPage(replacing: boolean, error = ""): string {
     "<p>填上你保存的恢复码，就在这里接着用，内容都在。原来的浏览器会退出。</p>",
     replacing ? "<p>这个浏览器里现在的那份会换掉，要留着就先去「关于 Lumi」里拿它的恢复码。</p>" : "",
     error.length === 0 ? "" : `<p role="alert">${escapeHtml(error)}</p>`,
+    '<p id="filled" role="status" hidden>恢复码已经填好，点「继续」就行。</p>',
     '<div class="acts"><form method="post" action="/recover"><label>恢复码 <input name="code" autocomplete="off" autocapitalize="none" spellcheck="false" required></label><button class="btn-primary" type="submit">继续</button></form></div>',
     "<p>没有恢复码？在原来的浏览器里打开「关于 Lumi」，可以拿一份新的。</p>",
     '<p><a href="/">返回</a></p>',
-  ].join(""));
+  ].join(""), FILL_SCRIPT);
 }
 
 const BAR_STYLE = [

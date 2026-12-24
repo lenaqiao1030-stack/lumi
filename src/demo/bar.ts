@@ -12,7 +12,7 @@ export const DEMO_SEGMENTS: readonly (readonly [name: string, line: string])[] =
 ];
 
 export const DEMO_NOTE: readonly string[] = [
-  "真实的：5 条新闻、论文和它们的链接。到点追踪、早报、撞期、到期没做、改日期和 5 秒撤销，都是 Lumi 本来就有的功能。",
+  "真实的：5 条新闻、论文和它们的链接。到点追踪、早报、撞期、到期没做、改日期和撤销，都是 Lumi 本来就有的功能。",
   "模拟的：人物和安排、AI 开发者大会、线上分享、评审数据。Lumi 的回答是预设的，网页内容是事先存好的摘要。",
   "只在演示里有的：「关注方向」和「资料变了」。",
   "时间停在 2026年12月21日 那一周，三天是快进的。自动播放会替你点选和打勾；给访谈打勾后问的那句「怎么样了？」，它替你跳过了。",
@@ -40,9 +40,9 @@ const STYLE = [
   ".tag.mine{color:var(--color-ai);background:var(--color-brand-soft);font-weight:600}",
 ].join("");
 
-/** 网站图标写在页面里,浏览器不用另外来要 */
+/** 网站图标写在页面里,浏览器不用另外来要；和 public/icon.svg 是同一张 */
 export const DEMO_ICON =
-  '<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 16 16%22%3E%3Ccircle cx=%228%22 cy=%228%22 r=%227%22 fill=%22%23a98bff%22/%3E%3C/svg%3E">';
+  '<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 32 32%22%3E%3Cdefs%3E%3ClinearGradient id=%22a%22 x1=%22.1%22 y1=%22.2%22 x2=%22.9%22 y2=%22.85%22%3E%3Cstop offset=%220%22 stop-color=%22%235b7cff%22/%3E%3Cstop offset=%22.45%22 stop-color=%22%23a565ff%22/%3E%3Cstop offset=%22.8%22 stop-color=%22%23ff72ba%22/%3E%3Cstop offset=%221%22 stop-color=%22%23ffae7a%22/%3E%3C/linearGradient%3E%3CradialGradient id=%22b%22 cx=%22.36%22 cy=%22.3%22 r=%22.34%22%3E%3Cstop offset=%220%22 stop-color=%22%23fff%22/%3E%3Cstop offset=%22.35%22 stop-color=%22%23fff%22 stop-opacity=%22.85%22/%3E%3Cstop offset=%221%22 stop-color=%22%23fff%22 stop-opacity=%220%22/%3E%3C/radialGradient%3E%3C/defs%3E%3Ccircle cx=%2216%22 cy=%2216%22 r=%2215%22 fill=%22url(%23a)%22/%3E%3Ccircle cx=%2216%22 cy=%2216%22 r=%2215%22 fill=%22url(%23b)%22/%3E%3C/svg%3E">';
 
 function escapeHtml(text: string): string {
   return text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");

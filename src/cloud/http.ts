@@ -1,5 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
+import { ICON_LINKS } from "../page/icon.js";
 import type { AppRequest, AppResponse } from "../server/handler.js";
 import type { CloudAccess } from "./access.js";
 import type { Budget } from "./budget.js";
@@ -9,7 +10,7 @@ import { createFacts, FACTS_MS, type Availability, type Changes } from "./facts.
 import { brokenPage, cloudBar, deletePage, inviteFullPage, invitePage, notePage, quotaPage, recoverEndedPage, recoverPage, recoveryCodePage } from "./pages.js";
 import type { Pressure } from "./pressure.js";
 import { SESSION_PORT, type CloudSession } from "./session.js";
-import { COOKIE, createAssets, first, hashToken, HTML, INVITE, namedCookie, placeOf, readBody, readCookie, sameTag, SEE_DEMO_PATH, send, TOKEN, type Handler, type Place } from "./web.js";
+import { COOKIE, createAssets, first, hashToken, HTML, INVITE, namedCookie, placeOf, readBody, readCookie, sameTag, SEE_DEMO_PATH, send, sendIcon, TOKEN, type Handler, type Place } from "./web.js";
 
 export { readCookie } from "./web.js";
 
@@ -23,7 +24,6 @@ export { readCookie } from "./web.js";
 
 const CLAIM_COOKIE = "lumi_claim";
 const RECOVERY_COOKIE = "lumi_recovery_once";
-const UNDO = /^\/undo\/(u_[a-z0-9]{12})$/;
 const CHAT_KEY = /^chat:[a-z0-9]{12}$/;
 const KEEP_DAYS = 30;
 const DEFAULT_MAX_SESSIONS = 30;
@@ -40,7 +40,8 @@ export interface CloudOptions {
   budget: Pick<Budget, "open" | "status">;
   /** quiet：不是访客自己来的，不更新「最近来过」 */
   openSession: (visitorId: string, how?: { quiet: boolean }) => Promise<CloudSession>;
-  demo: Handler;
+  /** resume：真实版开着、这个人没登录，开屏和演示里放「用恢复码继续」 */
+  demo: (req: IncomingMessage, res: ServerResponse, how?: { resume: boolean }) => Promise<void>;
   /** 不传就分不出到期和停用，一律当成没有邀请 */
   access?: CloudAccess;
   readAsset: (name: string) => Uint8Array | null;
@@ -110,6 +111,12 @@ function withBar(html: string, bar: string): string {
 /** 版本号放进页面，脚本下次带着它来问 */
 function withSeen(html: string, seen: string): string {
   return html.replace('<meta charset="utf-8">', `<meta charset="utf-8"><meta name="lumi-seen" content="${seen}">`);
+}
+
+/** 脚本地址带上内容的指纹：一百 KB 的脚本只下载一次，换了版本马上用新的。顺便放上图标 */
+function withScript(html: string, version: string | undefined): string {
+  const page = html.replace("</head>", `${ICON_LINKS}</head>`);
+  return version === undefined ? page : page.replace('src="/assets/lumi.js"', `src="/assets/lumi.js?v=${version}"`);
 }
 
 export function createCloudHandler(options: CloudOptions): CloudHandler {
@@ -327,7 +334,7 @@ export function createCloudHandler(options: CloudOptions): CloudHandler {
       if (recovery === null || !TOKEN.test(recovery)) {
         return send(res, 404, HTML, notePage("恢复码已经隐藏", "它只显示一次。没存下来的话，去「关于 Lumi」里拿一份新的。"));
       }
-      return send(res, 200, { ...HTML, "set-cookie": namedCookie(RECOVERY_COOKIE, "", secure, 0) }, recoveryCodePage(recovery));
+      return send(res, 200, { ...HTML, "set-cookie": namedCookie(RECOVERY_COOKIE, "", secure, 0) }, recoveryCodePage(recovery, publicOrigin));
     }
 
     if (pathname === "/my-data/delete") {
@@ -353,8 +360,6 @@ export function createCloudHandler(options: CloudOptions): CloudHandler {
     if (seen !== undefined) {
       const wait = waitHeader();
       if (await unchanged(visitor, path, seen)) return send(res, 204, { ...wait, "cache-control": "no-store" }, "");
-      // 整页的对话只问变没变，变了由浏览器自己重开
-      if (req.headers["x-lumi-peek"] !== undefined) return send(res, 200, { ...wait, ...HTML, "x-lumi-changed": "1" }, "");
     }
 
     if (!(await acquire())) return send(res, 503, { ...HTML, "retry-after": "10" }, notePage("现在人有点多", "请过十秒再打开。"));
@@ -380,11 +385,6 @@ export function createCloudHandler(options: CloudOptions): CloudHandler {
       const mine = entry as Entry | null;
       if (session !== null && mine !== null && (session.storageStatus() === "conflict" || (method === "GET" && !(await current(mine, session))) || (chatKey !== null && !(await latest(session))))) session = await open(session);
       if (session === null) return send(res, 503, { ...HTML, "retry-after": "10" }, notePage("现在人有点多", "请过十秒再打开。"));
-
-      const undoId = method === "POST" ? UNDO.exec(pathname)?.[1] : undefined;
-      if (undoId !== undefined && session.undoActive?.(undoId) === false) {
-        return send(res, 409, HTML, notePage("现在撤销不了", "撤销只在刚做完的一小会儿有用。看板上是现在的样子，想改可以直接改。"));
-      }
 
       const headers: Record<string, string | undefined> = {};
       for (const [key, value] of Object.entries(req.headers)) headers[key.toLowerCase()] = first(value);
@@ -433,7 +433,7 @@ export function createCloudHandler(options: CloudOptions): CloudHandler {
       if (session.storageStatus() === "saving") await session.flush();
       availability ??= await options.budget.status(visitor.id, "interactive");
       const bar = cloudBar(Math.max(0, left), availability, session.storageStatus());
-      const shown = withBar(response.body, bar);
+      const shown = withBar(withScript(response.body, assets("lumi.js")?.version), bar);
       const last = entry as Entry | null;
       send(res, response.status, { ...out, ...waitHeader() }, mark === undefined || last === null || response.status !== 200 ? shown : withSeen(shown, seenOf(last, path, mark, bar)));
     } finally {
@@ -455,14 +455,16 @@ export function createCloudHandler(options: CloudOptions): CloudHandler {
     const place: Place = placeOf(req);
     const { method, pathname, secure, publicOrigin, token } = place;
     if (pathname === "/healthz") return send(res, 200, { "content-type": "text/plain; charset=utf-8" }, "ok");
-    if (pathname === "/favicon.ico") return send(res, 404, { "cache-control": "public, max-age=86400" }, "");
+    if (sendIcon(pathname, res)) return;
     if (pathname.startsWith("/assets/")) {
       // 脚本和音效谁来要都一样，不用打开任何人的数据
       const name = pathname.slice("/assets/".length);
       const asset = method === "GET" && /^(?:lumi\.js|sfx\/[a-z]+\.mp3)$/.test(name) ? assets(name) : null;
       if (asset === null) return send(res, 404, { "content-type": "text/plain; charset=utf-8" }, "");
       const type = name.endsWith(".js") ? "text/javascript; charset=utf-8" : "audio/mpeg";
-      const headers = { "cache-control": "no-cache", etag: asset.etag };
+      // 页面里写明了是哪一版（withScript），这一版的内容不会再变，不用每次来问
+      const asked = new URLSearchParams((req.url ?? "").split("?")[1] ?? "").get("v");
+      const headers = { "cache-control": asked === asset.version ? "public, max-age=31536000, immutable" : "no-cache", etag: asset.etag };
       if (sameTag(first(req.headers["if-none-match"]), asset.etag)) return send(res, 304, headers, "");
       return send(res, 200, { ...headers, "content-type": type, "x-content-type-options": "nosniff" }, asset.bytes);
     }
@@ -513,13 +515,13 @@ export function createCloudHandler(options: CloudOptions): CloudHandler {
       if (ended !== null) return await endedVisit({ why: ended.why, place, req, res, demo: options.demo, remove: () => remove(ended.id) });
       // 删完以后 cookie 也清了，旧标签页里再点一次删除同样说清楚
       const deletedTwice = token === null && method === "POST" && pathname === "/my-data/delete";
-      if ((token !== null || deletedTwice) && known === null && options.access !== undefined) return await exitedVisit(place, req, res, options.demo);
+      if ((token !== null || deletedTwice) && known === null && options.access !== undefined) return await exitedVisit(place, req, res, (demoReq, demoRes) => options.demo(demoReq, demoRes, { resume: true }));
       if (pathname === SEE_DEMO_PATH) return seeDemo(place, res);
     } catch (error) {
       note({ event: "page_unavailable", page: pageKind(method, pathname), ...errorFacts(error) });
       return send(res, 503, { ...HTML, "retry-after": "10" }, brokenPage(place));
     }
-    await options.demo(req, res);
+    await options.demo(req, res, { resume: true });
   }
 
   return Object.assign(handle, {

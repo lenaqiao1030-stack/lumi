@@ -75,6 +75,9 @@ export class El {
   }
   getAttribute(name: string): string | null { return this.attrs.get(name) ?? null; }
   setAttribute(name: string, value: string): void { this.attrs.set(name, value); }
+  removeAttribute(name: string): void { this.attrs.delete(name); }
+  get disabled(): boolean { return this.attrs.has("disabled"); }
+  set disabled(on: boolean) { if (on) this.attrs.set("disabled", ""); else this.attrs.delete("disabled"); }
   contains(node: El | null): boolean {
     for (let at = node; at !== null; at = at.parent) if (at === this) return true;
     return false;
@@ -242,6 +245,7 @@ export async function openPanel(handler: Handler, port: number, saved = new Map<
     get activeElement() { return active.isConnected ? active : body; },
     hasFocus: () => true,
     querySelector: (selector: string) => doc.querySelector(selector),
+    createElement: (tag: string) => new El(tag, new Map()),
     importNode: (node: El) => {
       const made = node.copy();
       wire(made);
@@ -254,7 +258,8 @@ export async function openPanel(handler: Handler, port: number, saved = new Map<
   };
   const window = { top: { postMessage: (data: { lumi: string }) => told.push(data.lumi) }, scrollTo: () => {} };
   vm.runInNewContext(readFileSync(join(process.cwd(), "public/lumi.js"), "utf8"), {
-    document, window, URL, URLSearchParams,
+    document, window, URL, URLSearchParams, AbortSignal,
+    addEventListener: () => {},
     innerHeight: 500, scrollY: 500,
     Element: El, HTMLFormElement: El,
     FormData: class { constructor(form: El) { return fields(form); } },
@@ -293,6 +298,8 @@ export async function openPanel(handler: Handler, port: number, saved = new Map<
       return kept;
     },
     picked: (timeStamp: number) => heard.get("compositionend")?.forEach((run) => run({ timeStamp })),
+    /** 在输入框里打了字 */
+    type: () => heard.get("input")?.forEach((run) => run({ target: find("textarea") })),
     send: () => press(find('form[action="/chat"]')),
     active: () => document.activeElement,
     delays: () => [...timers.values()].map((timer) => timer.ms),

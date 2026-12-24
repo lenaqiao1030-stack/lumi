@@ -5,7 +5,6 @@ import { REMINDS, type Remind } from "../../schemas/chat.js";
 import { remindLabel } from "../../pa/chat.js";
 import { knownRemind, remindMs } from "../../pa/remind.js";
 import { dayNumbers, isAnytime, isOnceADay, nextRepeatRemind, nextRepeatStart, onceADay, repeatSummary, repeatTimes, repeatToday } from "../../pa/repeat.js";
-import { nearLabel } from "../../pa/decide.js";
 import { sortedOpen, timeLabel } from "../../pa/todos.js";
 import {
   activeTodoWatches,
@@ -29,7 +28,8 @@ import {
   type Watch,
 } from "../../schemas/index.js";
 import type { Store } from "../../store/index.js";
-import { COPY, dateLabel, dateWeekLabel } from "../copy.js";
+import { nearLabel, whenText } from "../../pa/when.js";
+import { COPY, dateLabel } from "../copy.js";
 import { renderPage } from "./layout.js";
 import { renderDateLink } from "./date-link.js";
 import { dialog, hint, postForm, type FormButton } from "./parts.js";
@@ -109,19 +109,9 @@ export interface TodoDialogState {
   errors: FieldErrors;
 }
 
-const WEEK = ["日", "一", "二", "三", "四", "五", "六"] as const;
 /** 星期几按 1（周一）到 7（周日）写，和存的一样 */
 const DAY_NAMES = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"] as const;
 const PICKED_DAYS = /^[1-7](?:,[1-7])*$/;
-
-function calendarDate(iso: string): Date {
-  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso);
-  return new Date(Number(match?.[1]), Number(match?.[2]) - 1, Number(match?.[3]), 12);
-}
-
-function weekChar(iso: string): string {
-  return WEEK[new Date(Date.UTC(Number(iso.slice(0, 4)), Number(iso.slice(5, 7)) - 1, Number(iso.slice(8, 10)))).getUTCDay()] ?? "日";
-}
 
 function clockText(now: Date): string {
   const hour = String(now.getHours()).padStart(2, "0");
@@ -195,7 +185,8 @@ export function loadTodoPage(store: Store, userId: string, now: Date): TodoPageD
       if (info.state === "off") {
         const next = nextRepeatStart(todo.repeat, today);
         progress = "0/" + String(repeatTimes(todo.repeat, next.date));
-        offText = next.time === "" ? COPY.todoRepeatOffAnytime(weekChar(next.date)) : COPY.todoRepeatOff(COPY.todoWeekTime(weekChar(next.date), next.time));
+        const from = whenText(next.date, next.time === "" ? null : next.time, today);
+        offText = next.time === "" ? COPY.todoRepeatOffAnytime(from) : COPY.todoRepeatOff(from);
       } else {
         progress = String(info.done) + "/" + String(info.planned);
         achieved = info.state === "achieved";
@@ -545,14 +536,11 @@ function remindLine(row: TodoRow, now: Date): string {
   return `<p class="muted">${escapeHtml(COPY.todoFieldRemind)} ${escapeHtml(text)}</p>`;
 }
 
-function metaLine(row: TodoRow): string {
+function metaLine(row: TodoRow, now: Date): string {
   const parts: string[] = [];
   if (row.status === "done") parts.push(COPY.todoDonePrefix);
   if (row.kind === "repeat" && row.repeat !== null) parts.push(repeatSummary(row.repeat));
-  else if (row.date !== null) {
-    const dated = dateWeekLabel(calendarDate(row.date));
-    parts.push(row.time === null ? dated : dated + " " + row.time);
-  }
+  else if (row.date !== null) parts.push(nearLabel(row.date, row.time, now));
   const head = parts.join(" · ");
   const goal = row.goalTitle === null || row.goalId === null
     ? ""
@@ -674,7 +662,7 @@ export function renderTodoDetailPage(input: {
   const body = [
     `<p><a href="/">${escapeHtml(COPY.backBoard)}</a></p>`,
     `<header class="todo-head"><h1>${escapeHtml(row.title)}</h1>${menu(row, input.csrf, `/todos/${row.id}`, "detail", input.now)}</header>`,
-    metaLine(row),
+    metaLine(row, input.now),
     remindLine(row, input.now),
     renderTodoMaterials({
       todoId: row.id,

@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { visibleSuggestions } from "../../src/pa/attention.js";
 import { askOverdue } from "../../src/pa/decide-act.js";
-import { clashOf, hasReplay, nearLabel, overdueDrafts, overduePlan, replayTitle } from "../../src/pa/decide.js";
+import { clashOf, hasReplay, overdueDrafts, overduePlan, replayTitle } from "../../src/pa/decide.js";
+import { nearLabel } from "../../src/pa/when.js";
 import { DEFAULT_RULES } from "../../src/pa/rules.js";
 import { overdueSource, type TimerData } from "../../src/pa/timers.js";
 import { suggestionSchema, suggestionsFileSchema, todosFileSchema, type Run, type Suggestion, type Todo } from "../../src/schemas/index.js";
@@ -69,7 +70,7 @@ describe("P-45 要你定的事怎么算", () => {
     expect(overduePlan(linked, [linked, review()], NOW)).toMatchObject({ date: "2026-12-21", next: { id: NEXT } });
     expect(overduePlan(linked, [linked, review({ date: "2026-12-29" })], NOW).next).toBeNull();
     expect(overduePlan(late(), [late(), review()], NOW).next).toBeNull();
-    expect([nearLabel("2026-12-20", null, NOW), nearLabel("2026-12-24", "14:00", NOW), nearLabel("2026-12-28", null, NOW)]).toEqual(["昨天", "周四 14:00", "12月28日"]);
+    expect([nearLabel("2026-12-20", null, NOW), nearLabel("2026-12-24", "14:00", NOW), nearLabel("2026-12-28", null, NOW)]).toEqual(["12月20日 周日", "12月24日 周四 14:00", "12月28日 周一"]);
   });
 
   it("AC-4: 过期的有几件问几件;时间变更没回答时不出过期", () => {

@@ -308,7 +308,7 @@ describe("P-04 页面骨架", () => {
 
   it("AC-10: undo 仍有效时输出提示条和撤销表单;无效或不提供时不输出", async () => {
     const shown = createHarness({
-      rules: { ...DEFAULT_RULES, undo: { seconds: 9 } },
+      rules: { ...DEFAULT_RULES, undo: { seconds: 9, keepSeconds: 30 } },
       undoState: {
         isActive(undoId) {
           return undoId === "u_1" ? { text: "已删掉一条" } : null;

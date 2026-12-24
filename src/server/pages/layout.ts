@@ -30,7 +30,7 @@ export interface PageInput {
   /** 页面开在对话面板里:刷新交给脚本,不整页重开 */
   panel?: boolean;
   page?: string;
-  /** 真实版：有脚本时由脚本来看，没变就不重开；没有脚本才整页重开 */
+  /** 真实版：整页也由脚本接着刷新，不重开；没有脚本才整页重开 */
   hosted?: boolean;
 }
 
@@ -80,7 +80,7 @@ export function renderPage(input: PageInput): string {
     '<html lang="zh-CN">',
     "<head>",
     '<meta charset="utf-8">',
-    '<meta name="viewport" content="width=device-width, initial-scale=1">',
+    `<meta name="viewport" content="width=device-width, initial-scale=1${input.hosted === true ? ", viewport-fit=cover" : ""}">`,
     `<meta http-equiv="Content-Security-Policy" content="${CSP}">`,
     refresh,
     `<title>${escapeHtml(input.title)}</title>`,

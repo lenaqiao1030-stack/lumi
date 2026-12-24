@@ -13,14 +13,6 @@ export function dateWeekLabel(date: Date): string {
   return dateLabel(date) + " 周" + week;
 }
 
-/** 日期；不是今年的把年份也写上 */
-export function dayLabel(iso: string, now: Date): string {
-  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso);
-  if (match === null) return iso;
-  const year = Number(match[1]);
-  return (year === now.getFullYear() ? "" : String(year) + "年") + String(Number(match[2])) + "月" + String(Number(match[3])) + "日";
-}
-
 export function clock(time: Date): string {
   return pad(time.getHours()) + ":" + pad(time.getMinutes());
 }
@@ -48,6 +40,7 @@ export const COPY = {
   bubbleGoal: "关于这个目标，",
   bubbleAsk: "有事随时问我。",
   backBoard: "← 看板",
+  chatBack: "← 返回看板",
   chatTitle: "和 Lumi 说话",
   chatHello: "我是 Lumi，你的私人助理。有事随时告诉我。",
   boardTitle: "看板",
@@ -109,7 +102,7 @@ export const COPY = {
   principleRemind: "提醒只出现在 Lumi 的页面上，不会推送到手机；页面关着时到点的不补",
   principleRemindHosted: "提醒只出现在 Lumi 的页面上，不会推送到手机；页面关着时到点的，打开就能看到",
   recoveryTitle: "换手机或浏览器",
-  recoveryText: "拿一份恢复码存好。在新的那边打开你的邀请链接，点「用恢复码继续」，内容都在。拿了新的，以前那份就不能用了。",
+  recoveryText: "点「拿新的恢复码」，用手机扫那一页的二维码，或者把恢复码存好、到新的浏览器里点「用恢复码继续」，内容都在。换过去以后，这个浏览器会退出。拿了新的，以前那份就不能用了。",
   recoveryNew: "拿新的恢复码",
   principle5: "只在你的电脑上运行",
   principle5Hosted: "内容存在云端，别人看不到，开发者维护时可能看到；你可以随时全部删除",
@@ -130,6 +123,7 @@ export const COPY = {
   methodNotAllowed: "方法不被允许",
   cancel: "取消",
   undo: "撤销",
+  undoLate: "已经过了撤销的时间",
   hintLabel: "说明",
   dialogTitle: "测试",
   todoTitle: "待办",
@@ -172,7 +166,7 @@ export const COPY = {
   todoFieldRepeatTime: "时间（选填，不填就不提醒）",
   todoDaysNeeded: "至少选一天",
   todoTickOne: (title: string) => "完成这次「" + title + "」",
-  todoRepeatOffAnytime: (week: string) => "今天不用做 · 周" + week + "开始",
+  todoRepeatOffAnytime: (when: string) => "今天不用做 · " + when + " 开始",
   todoEvery30: "每 30 分钟",
   todoEvery60: "每 1 小时",
   todoEvery120: "每 2 小时",
@@ -181,7 +175,6 @@ export const COPY = {
   todoWeekends: "周末",
   todoAchieved: "今天已达成",
   todoRepeatOff: (when: string) => "今天不提醒 · " + when + " 开始",
-  todoWeekTime: (week: string, time: string) => "周" + week + " " + time,
   todoRepeatCount: (count: number) => "每天提醒 " + String(count) + " 次，做满 " + String(count) + " 次即今天已达成。",
   todoDeleteTitle: (title: string) => "删除「" + title + "」？",
   todoDateTitle: (title: string) => "改日期 · " + title,
@@ -221,7 +214,7 @@ export const COPY = {
   goalEndedSummary: (count: number) => "已结束的目标 · " + String(count),
   goalDoneSummary: (count: number) => "已完成 · " + String(count),
   goalDetailTitle: (title: string) => title + " · 目标",
-  goalDeadline: (label: string) => label + "前",
+  goalDeadline: (label: string) => (label === "今天" ? "今天到期" : label + "前"),
   goalAchievedOn: (label: string) => label + " 达成",
   goalEndedOn: (label: string) => label + " 结束",
   goalLine: (line: number, reason: string) => "第 " + String(line) + " 行：" + reason,

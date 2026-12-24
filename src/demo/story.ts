@@ -162,7 +162,7 @@ function decorate(body: string, ctx: StoryContext, query: URLSearchParams): stri
   if ((said === "change" && ctx.story.source === "changed") || (said === "keep" && ctx.story.source === "kept")) {
     const undo = postForm({ action: "/demo-source/open", csrf: ctx.csrf, fields: {}, buttons: [{ label: "撤销", role: "secondary" }] });
     const text = said === "change" ? "评审速览里的数字换成了 48%（模拟）" : "评审速览里仍是 62%（模拟）";
-    html = html.replace("</main>", `</main>\n${toast({ text, undoId: "demo", seconds: 5, form: undo.replace("<form ", "<form data-live ") })}`);
+    html = html.replace("</main>", `</main>\n${toast({ text, undoId: "demo", seconds: 8, form: undo.replace("<form ", "<form data-live ") })}`);
   }
   return html.replace("</main>", `${facts(ctx)}</main>`);
 }

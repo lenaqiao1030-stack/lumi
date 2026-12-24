@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { invitePage, cloudBar } from "../../src/cloud/pages.js";
 import { firstCheckSteps } from "../../src/pa/check-steps.js";
 import { stopLine } from "../../src/pa/watch-view.js";
-import { dayLabel } from "../../src/server/copy.js";
+import { nearLabel } from "../../src/pa/when.js";
 import { renderAboutPage } from "../../src/server/pages/about.js";
 import { themeCss } from "../../src/server/theme.js";
 import { withCloud } from "../helpers/cloud-harness.js";
@@ -40,10 +40,10 @@ describe("P-58 小问题", () => {
     expect(bar).toMatch(/max-width:54rem\).*position:static;max-width:none;margin:0 8\.5rem 1\.5rem 1rem/);
   });
 
-  it("AC-8: 到期写成「1月7日」，不是今年的带上年份", () => {
-    expect(dayLabel("2027-01-07", new Date(2027, 0, 2))).toBe("1月7日");
-    expect(dayLabel("2027-01-07", NOW)).toBe("2027年1月7日");
-    expect(dayLabel("到时再说", NOW)).toBe("到时再说");
+  it("AC-8: 到期写成「1月7日 周四」，不是今年的带上年份", () => {
+    expect(nearLabel("2027-01-07", null, new Date(2027, 0, 2))).toBe("1月7日 周四");
+    expect(nearLabel("2027-01-07", null, NOW)).toBe("2027年1月7日 周四");
+    expect(nearLabel("到时再说", null, NOW)).toBe("到时再说");
   });
 
   it("AC-3: 昨天因为当天额度停的，今天不再说「明天接着查」", () => {

@@ -1,6 +1,6 @@
 import type { ChatAct } from "../schemas/chat.js";
 import type { Todo, Watch } from "../schemas/index.js";
-import { nearLabel } from "./decide.js";
+import { nearLabel } from "./when.js";
 import { findNamed } from "./match.js";
 import { repeatSummary } from "./repeat.js";
 

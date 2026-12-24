@@ -1,4 +1,5 @@
-import { clashOf, hasReplay, nearLabel, overduePlan } from "../../pa/decide.js";
+import { clashOf, hasReplay, overduePlan } from "../../pa/decide.js";
+import { nearLabel } from "../../pa/when.js";
 import { localDate } from "../../pa/clock.js";
 import { nextMonthDay } from "../../pa/goal-due.js";
 import { escapeHtml } from "../../page/render.js";

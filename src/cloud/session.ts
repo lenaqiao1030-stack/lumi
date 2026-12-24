@@ -138,6 +138,8 @@ export interface SessionOptions {
   reports: SharedReports;
   /** 没配早报钟点 */
   newsOff?: boolean;
+  /** 用户的话会发给哪几家的模型 */
+  modelNames?: readonly string[];
   fetchImpl: typeof fetch;
   resolveHost: (host: string) => Promise<string[]>;
   readAsset: (name: string) => Uint8Array | null;
@@ -419,6 +421,7 @@ export async function openCloudSession(options: SessionOptions): Promise<CloudSe
       },
       newsWriting: () => newsWriting,
       newsOff: options.newsOff,
+      modelNames: options.modelNames,
     },
     listen: async ({ handler }) => {
       resolveHandler(handler);

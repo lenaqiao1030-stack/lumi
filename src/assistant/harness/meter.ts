@@ -21,8 +21,8 @@ export interface ResearchStats {
   modelFailed: number;
   /** 每段从开始到结束的毫秒；几个网页同时下载只算一遍。search 和 model 里包含排队 */
   ms: { total: number; search: number; read: number; pick: number; model: number; queued: number };
-  /** 每次成功的模型调用用了多少字 */
-  usages: ModelUsage[];
+  /** 每份回答用了多少字，连同不合格、换一家重答的那份；没写 provider 就是原模型 */
+  usages: (ModelUsage & { provider?: string })[];
 }
 
 export interface ResearchMeter {
@@ -58,7 +58,7 @@ function createSpan(): { run<T>(work: () => Promise<T>): Promise<T>; ms(): numbe
 export function createResearchMeter(): ResearchMeter {
   const started = performance.now();
   const spans = { search: createSpan(), read: createSpan(), model: createSpan() };
-  const usages: ModelUsage[] = [];
+  const usages: ResearchStats["usages"] = [];
   let pickMs = 0;
   let queuedMs = 0;
   let searches = 0;
@@ -84,7 +84,8 @@ export function createResearchMeter(): ResearchMeter {
         modelCalls += 1;
         try {
           const response = await spans.model.run(() => queued(() => client.complete(request)));
-          usages.push({ ...response.usage });
+          if (response.answers === undefined) usages.push({ ...response.usage });
+          else usages.push(...response.answers.map((answer) => ({ ...answer.usage, provider: answer.provider })));
           return response;
         } catch (error) {
           modelFailed += 1;

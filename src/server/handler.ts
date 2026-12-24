@@ -93,6 +93,8 @@ export interface HandlerContext {
   newsWriting?: () => boolean;
   /** 真实版没开早报时传 true:看板不放早报这张卡;有往期才留一个入口 */
   newsOff?: boolean;
+  /** 真实版：用户的话会发给哪几家的模型 */
+  modelNames?: readonly string[];
   /** 今天对方坏的次数太多：停在那里的追踪写这个原因，不说额度用完 */
   tooManyFailures?: () => boolean;
   /** 真实版传 true:早报里和你的目标、待办、追踪有关的排最前并标出来 */
@@ -1044,6 +1046,7 @@ export function createHandler(ctx: HandlerContext): (req: AppRequest) => Promise
           loadLines: ctx.rules.memory.loadLines,
           csrf: ctx.csrfToken,
           hosted: ctx.hosted,
+          modelNames: ctx.modelNames,
         }),
       );
     }

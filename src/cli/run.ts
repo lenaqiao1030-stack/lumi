@@ -254,6 +254,8 @@ export interface CliDeps {
     newsWriting?: () => boolean;
     /** 没配早报钟点：看板不放早报这张卡，只留往期入口 */
     newsOff?: boolean;
+    /** 用户的话会发给哪几家的模型；「关于 Lumi」里写明 */
+    modelNames?: readonly string[];
     /** 每天 09:00 的追踪和事前备资料由真实版自己安排：交给它一个「把今天欠的补上」，返回补了几件，lifted 是额度够了、要接着做的那几件；再给一个「要停了，别再开始新的」 */
     onStart?: (catchUp: (lifted?: readonly string[]) => number, leave: () => void) => void;
     /** 今天对方坏的次数太多，不再替这位发请求了 */

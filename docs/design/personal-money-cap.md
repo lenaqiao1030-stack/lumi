@@ -29,16 +29,13 @@ LUMI_ORIGINAL_CACHE_WRITE_MICROS_PER_MILLION=13000000
 LUMI_SEARCH_MAX_COST_MICROS=<核对后的单次最坏微元>
 ```
 
-启用候选模型时还必须配置同一组 `LUMI_CANDIDATE_*` 价格；否则本人邀请不会发出候选调用，也不会静默回退消耗未知费用。
-
-对话可以单独用快的模型(可选,见 `specs/P-60-faster-chat.md`)。5 个变量要一起填,缺一个就不开快的,用主模型。以下是 2026-12-23 `kimi-k3.1-pro-highspeed` 的官方价格:
+启用备用模型(可选,见 `specs/P-76-model-routing.md`)时,同一组 `LUMI_CANDIDATE_*` 单价必须全部配置,缺一个真实版不开启,启动日志写出变量名。每次调用按真正回答的那一家占钱和结算,升级那次单独占。以下是 2026-12-24 `deepseek-flash` 的官方高峰价,非高峰是一半,一律按高峰记:
 
 ```text
-LUMI_CHAT_MODEL=kimi-k3.1-pro-highspeed
-LUMI_CHAT_INPUT_MICROS_PER_MILLION=26000000
-LUMI_CHAT_OUTPUT_MICROS_PER_MILLION=136000000
-LUMI_CHAT_CACHED_INPUT_MICROS_PER_MILLION=1300000
-LUMI_CHAT_CACHE_WRITE_MICROS_PER_MILLION=26000000
+LUMI_CANDIDATE_INPUT_MICROS_PER_MILLION=2000000
+LUMI_CANDIDATE_OUTPUT_MICROS_PER_MILLION=8000000
+LUMI_CANDIDATE_CACHED_INPUT_MICROS_PER_MILLION=40000
+LUMI_CANDIDATE_CACHE_WRITE_MICROS_PER_MILLION=2000000
 ```
 
 ## 上线顺序（需另行批准）

@@ -12,7 +12,7 @@ import type { ResearchMeter } from "./meter.js";
 import { nextQueryOf, reworded } from "./next-query.js";
 import type { PipelineDeps, PipelineInput } from "./pipeline.js";
 import { researchRequestSchema, type Research } from "./researcher.js";
-import { verifySources, type SourceCheck } from "./sources.js";
+import { sourceProblem, verifySources, type SourceCheck } from "./sources.js";
 import { emptyToolContextStats } from "./tool-context.js";
 import { addUsage, emitTrace, emptyUsage, type Usage } from "./trace.js";
 
@@ -152,6 +152,7 @@ export async function runLean<T>(input: PipelineInput<T>, deps: PipelineDeps, me
   }
 
   const writerDeps = { ...deps, auditTaskId: taskId, model: deps.writerModel ?? deps.model };
+  const accept = (value: T) => sourceProblem(input.factFields(value), pages);
   const verify = (value: T): SourceCheck => {
     deps.onProgress?.({ stage: "verify", pagesRead: pages.length });
     const check = verifySources(input.factFields(value), pages);
@@ -176,14 +177,14 @@ export async function runLean<T>(input: PipelineInput<T>, deps: PipelineDeps, me
 
   deps.onProgress?.({ stage: "write", pagesRead: pages.length });
   if (rounds === MAX_ROUNDS) {
-    const only = await runWriter(input.task, input.writerContext(pages), input.schema, writerDeps);
+    const only = await runWriter(input.task, input.writerContext(pages), input.schema, writerDeps, accept);
     usage = addUsage(usage, only.usage);
     if (!only.ok) return failed(only.reason, only.detail);
     const check = verify(only.value);
     return check.ok ? { ok: true, value: only.value, research: research(), check, usage, rounds } : mismatch(check);
   }
 
-  const first = await runWriter(input.task, withEnoughRule(input.writerContext(pages)), judgedSchema(input.schema), writerDeps);
+  const first = await runWriter(input.task, withEnoughRule(input.writerContext(pages)), judgedSchema(input.schema), writerDeps, (value) => accept(value.answer));
   usage = addUsage(usage, first.usage);
   if (!first.ok) return failed(first.reason, first.detail);
   const firstCheck = verify(first.value.answer);
@@ -209,7 +210,7 @@ export async function runLean<T>(input: PipelineInput<T>, deps: PipelineDeps, me
   // 没有新东西就不再问，第一轮的结论照用
   if (added === 0) return settled();
   deps.onProgress?.({ stage: "write", pagesRead: pages.length });
-  const second = await runWriter(input.task, input.writerContext(pages), input.schema, writerDeps);
+  const second = await runWriter(input.task, input.writerContext(pages), input.schema, writerDeps, accept);
   usage = addUsage(usage, second.usage);
   if (!second.ok) {
     if (second.reason === "aborted") return failed(second.reason, second.detail);

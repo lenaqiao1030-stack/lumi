@@ -46,14 +46,21 @@ export interface QuotaEnded {
 const BLOCKED_TEXT = "额度不够，没有做";
 const ENDED_TEXT = "这份试用停用或到期了，没有做完";
 
+export interface QuotaClients {
+  model: ModelClient;
+  writerModel: ModelClient;
+  recheckModel?: ModelClient;
+  search: SearchProvider;
+}
+
 /**
  * 先看额度，不够就不开始；做到一半被拦下，后面的调用不再发出去。
  * 做的过程会把错误变成文字，所以在模型和搜索这一层记住原来的错误。
  */
 export async function withQuota<R extends { ok: boolean; tokens: number }>(
   gate: QuotaGate | undefined,
-  clients: { model: ModelClient; writerModel: ModelClient; search: SearchProvider },
-  run: (clients: { model: ModelClient; writerModel: ModelClient; search: SearchProvider }) => Promise<R>,
+  clients: QuotaClients,
+  run: (clients: QuotaClients) => Promise<R>,
 ): Promise<R | QuotaBlocked | QuotaEnded> {
   if (gate === undefined) return run(clients);
   const early = await gate.before();
@@ -86,6 +93,7 @@ export async function withQuota<R extends { ok: boolean; tokens: number }>(
     result = await run({
       model: watchModel(clients.model, false),
       writerModel: watchModel(clients.writerModel, true),
+      ...(clients.recheckModel === undefined ? {} : { recheckModel: watchModel(clients.recheckModel, true) }),
       search: { search: (query, options) => guard(() => clients.search.search(query, options)) },
     });
   } catch (error) {

@@ -2,7 +2,6 @@ import { randomBytes } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { runChat } from "../assistant/chat.js";
-import { decideChatTask } from "../model/index.js";
 import { withQuota } from "../assistant/quota.js";
 import { createRecheckNotes, runRecheck } from "../assistant/recheck/index.js";
 import { runCheck as runCheckJob, type CheckJobInput, type CheckRun } from "../assistant/check.js";
@@ -249,9 +248,9 @@ export async function runServe(deps: CliDeps): Promise<number> {
     writeFileSync(path, content);
   }
   const chatModel = deps.modelForTask?.("complex_reasoning") ?? model;
-  const simpleChatRoutingEnabled = deps.env.LUMI_SIMPLE_TASK_ROUTING_ENABLED === "true";
   const researchModel = deps.modelForTask?.("research") ?? model;
   const writingModel = deps.modelForTask?.("final_writing") ?? model;
+  const recheckModel = deps.modelForTask?.("structured_parse") ?? writingModel;
   const chatSearch = search;
   const quota = deps.hosted?.quota;
   const caps = deps.hosted?.outputTokens;
@@ -373,7 +372,7 @@ export async function runServe(deps: CliDeps): Promise<number> {
       : async (input: CheckJobInput, hooks?: CheckProgressHooks): Promise<CheckRun> => {
           const result = await forwardRunCheck(
             injectedCheck,
-            (item, next) => inTurn(item.jobId, signalOf(next), () => withQuota(quota, { model: researchModel, writerModel: writingModel, search: chatSearch }, (clients) => {
+            (item, next) => inTurn(item.jobId, signalOf(next), () => withQuota(quota, { model: researchModel, writerModel: writingModel, recheckModel, search: chatSearch }, (clients) => {
               const checkDeps = {
                 ...clients,
                 evidenceStore: deps.evidenceStore,
@@ -470,14 +469,10 @@ export async function runServe(deps: CliDeps): Promise<number> {
       chatModel === undefined
         ? undefined
         : (input) => {
-            const decision = decideChatTask(input, simpleChatRoutingEnabled);
-            const selected = decision.task === "simple_chat"
-              ? (deps.modelForTask?.("simple_chat") ?? chatModel)
-              : chatModel;
             const key = input.auditTaskId ?? input.jobId;
             deps.hosted?.onChat(key, "started");
             const answer = () => runChat(input, {
-              model: selected,
+              model: chatModel,
               rules: parsedRules.rules,
               trace: traceFor(input.jobId),
               now: () => clock.now(),
@@ -545,6 +540,7 @@ export async function runServe(deps: CliDeps): Promise<number> {
     newsForYou: deps.hosted !== undefined,
     newsWriting: deps.hosted?.newsWriting,
     newsOff: deps.hosted?.newsOff,
+    modelNames: deps.hosted?.modelNames,
     tooManyFailures: deps.hosted?.tooManyFailures,
     turns,
     rules: parsedRules.rules,

@@ -1,6 +1,5 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { decideChatTask } from "../../src/model/chat-routing.js";
 import { DEFAULT_RULES } from "../../src/pa/rules.js";
 import type { ChatJobInput } from "../../src/pa/chat.js";
 import { makeTodo, seedStore } from "../helpers/chat-harness.js";
@@ -42,11 +41,6 @@ describe("P-69 给模型的材料", () => {
 
   it("AC-10: 只列出一部分时写明总数", async () => {
     expect(await promptOf(await inputFor(120))).toContain("一共 120 条，这里只列出 50 条");
-  });
-
-  it("AC-3: 只有追踪、没有待办时，也走认得清状态的那一路", () => {
-    const input = { text: "你好", aboutYou: "", memory: [], history: [], goals: [], todos: [], watches: [{ id: "w_1", query: "CES", todoId: null, goalId: null }], entry: null } as unknown as ChatJobInput;
-    expect(decideChatTask(input, true).reason).toBe("structured_state");
   });
 
   it("AC-6: 提示词说清提醒只在页面上；AC-5: 没做就不说做了", () => {

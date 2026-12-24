@@ -5,9 +5,9 @@ on:
   workflow_dispatch:
     inputs:
       model:
-        description: "模型"
+        description: "模型（cascade：先问 deepseek，不行换 kimi）"
         type: choice
-        options: [deepseek, kimi]
+        options: [deepseek, kimi, cascade]
         default: deepseek
       split:
         description: "哪一套题（dev 开发集，holdout 留出集）"
@@ -24,6 +24,11 @@ on:
         type: choice
         options: [lean, steps]
         default: lean
+      reasoning:
+        description: "思考档位（默认：deepseek 不思考，kimi 是 low；cascade 只换 deepseek 的）"
+        type: choice
+        options: ["默认", low, high, max]
+        default: "默认"
       repeat:
         description: "每条跑几次"
         type: choice
@@ -75,18 +80,20 @@ jobs:
           mv previous/*.json previous.json
       - name: score
         env:
-          DEEPSEEK_API_KEY: ${{ inputs.model == 'deepseek' && secrets.DEEPSEEK_API_KEY || '' }}
-          KIMI_API_KEY: ${{ inputs.model == 'kimi' && secrets.KIMI_API_KEY || '' }}
+          DEEPSEEK_API_KEY: ${{ (inputs.model == 'deepseek' || inputs.model == 'cascade') && secrets.DEEPSEEK_API_KEY || '' }}
+          KIMI_API_KEY: ${{ (inputs.model == 'kimi' || inputs.model == 'cascade') && secrets.KIMI_API_KEY || '' }}
           KIMI_BASE_URL: ${{ vars.KIMI_BASE_URL }}
           KIMI_MODEL: ${{ vars.KIMI_MODEL }}
           MODEL: ${{ inputs.model }}
           SPLIT: ${{ inputs.split }}
           KIND: ${{ inputs.kind }}
           METHOD: ${{ inputs.method }}
+          REASONING: ${{ inputs.reasoning }}
           REPEAT: ${{ inputs.repeat }}
           MAX_COST: ${{ inputs.max_cost }}
         run: |
           args=(--model "$MODEL" --split "$SPLIT" --kind "$KIND" --method "$METHOD" --repeat "$REPEAT" --max-cost "$MAX_COST")
+          if [ "$REASONING" != "默认" ]; then args+=(--reasoning "$REASONING"); fi
           if [ -f previous.json ]; then args+=(--only-failed previous.json); fi
           pnpm -s lumi eval-agent "${args[@]}"
       - name: summary

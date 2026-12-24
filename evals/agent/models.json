@@ -16,10 +16,12 @@
       "env": { "apiKey": "KIMI_API_KEY", "baseUrl": "KIMI_BASE_URL", "model": "KIMI_MODEL" },
       "reasoning": "low",
       "price": { "input": 0, "cachedInput": 0, "output": 0 },
+      "publicPrice": { "input": 13, "cachedInput": 1.3, "output": 68, "source": "docs/design/personal-money-cap.md，kimi-k3.1-pro 按量付费", "checkedAt": "2026-12-23" },
       "priceNote": "会员接口，按 0 元记，不代表线上按量付费的价钱",
       "source": "会员接口，不按 token 收费",
       "checkedAt": "2026-12-24"
     }
   },
+  "cascade": { "cheap": "deepseek", "main": "kimi" },
   "search": { "pricePerCall": 0.03, "source": "specs/P-50-lean-briefing.md 第 55 行；评测里的搜索是录好的，不花钱，只用来折算线上的成本" }
 }

@@ -1,5 +1,5 @@
 import { escapeHtml } from "../../page/render.js";
-import { COPY } from "../copy.js";
+import { COPY, sentToModels } from "../copy.js";
 import { renderPage, type PageInput } from "./layout.js";
 import { hint, postForm } from "./parts.js";
 
@@ -16,6 +16,8 @@ export function renderAboutPage(
     csrf: string;
     /** 真实版：内容存在云端，不在你的电脑上 */
     hosted?: boolean;
+    /** 真实版：你说的话会发给哪几家的模型 */
+    modelNames?: readonly string[];
   },
 ): string {
   const principles = [
@@ -25,6 +27,7 @@ export function renderAboutPage(
     COPY.principle4,
     input.hosted === true ? COPY.principleRemindHosted : COPY.principleRemind,
     input.hosted === true ? COPY.principle5Hosted : COPY.principle5,
+    ...(input.hosted === true ? [sentToModels(input.modelNames ?? [])] : []),
   ]
     .map((line) => `<li>${escapeHtml(line)}</li>`)
     .join("");

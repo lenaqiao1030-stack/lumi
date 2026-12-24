@@ -45,6 +45,8 @@ export interface CloudOptions {
   /** 不传就分不出到期和停用，一律当成没有邀请 */
   access?: CloudAccess;
   readAsset: (name: string) => Uint8Array | null;
+  /** 用户的话会发给哪几家的模型；邀请页写明 */
+  modelNames?: readonly string[];
   now: () => Date;
   /** 传入才留着访客和额度 15 秒；不传就每次都问数据库 */
   changes?: Changes;
@@ -242,7 +244,7 @@ export function createCloudHandler(options: CloudOptions): CloudHandler {
     }
     if (method === "GET") {
       const claim = randomBytes(32).toString("hex");
-      return send(res, 200, { ...HTML, "set-cookie": namedCookie(CLAIM_COOKIE, claim, secure, 20 * 60) }, invitePage());
+      return send(res, 200, { ...HTML, "set-cookie": namedCookie(CLAIM_COOKIE, claim, secure, 20 * 60) }, invitePage(options.modelNames));
     }
     if (!sameOrigin) return send(res, 403, HTML, notePage("没有打开", "请从邀请链接的页面里点「开始使用」。"));
     const claim = readCookie(first(res.req.headers.cookie), CLAIM_COOKIE);

@@ -1,5 +1,5 @@
 import { createTimeLimit, timedBy } from "../../agent/time-limit.js";
-import type { Message, ModelClient, ModelResponse } from "../../agent/index.js";
+import type { Message, ModelClient, ModelResponse, ReplyProblem } from "../../agent/index.js";
 import type { Rules } from "../../pa/rules.js";
 import { z, type ZodError, type ZodType } from "zod";
 import type { BuiltContext } from "./context.js";
@@ -144,6 +144,15 @@ function clockMs(now: () => Date): number {
   }
 }
 
+type Read<T> = { ok: true; value: T } | { ok: false; issues: string[] };
+
+function readReply<T>(schema: ZodType<T>, text: string): Read<T> {
+  const extracted = extractJson(text);
+  if (extracted === undefined) return { ok: false, issues: ["$: 不是合法 JSON"] };
+  const parsed = schema.safeParse(extracted);
+  return parsed.success ? { ok: true, value: parsed.data } : { ok: false, issues: zodLines(parsed.error) };
+}
+
 async function runCall<T>(
   role: "assistant" | "writer",
   task: string,
@@ -153,7 +162,12 @@ async function runCall<T>(
   timeoutSec: number,
   checkTokens: boolean,
   salvage?: (text: string) => T,
+  accept?: Accept<T>,
 ): Promise<CallResult<T>> {
+  const check = (response: ModelResponse): ReplyProblem | null => {
+    const read = readReply(schema, response.text);
+    return read.ok ? (accept?.(read.value) ?? null) : "format";
+  };
   const usage = emptyUsage();
   let attempts = 0;
   let timedOut = false;
@@ -215,6 +229,8 @@ async function runCall<T>(
             tools: [],
             signal,
             auditTaskId,
+            check,
+            ...(attempts > 1 ? { repair: true as const } : {}),
             ...(deps.maxOutputTokens === undefined ? {} : { maxOutputTokens: deps.maxOutputTokens }),
           })),
           signal,
@@ -240,34 +256,19 @@ async function runCall<T>(
         output: clipChars(response.text, OUTPUT_LIMIT),
       });
 
-      const extracted = extractJson(response.text);
-      let issues: string[];
-      let value: T | undefined;
-      let parsedOk = false;
-      if (extracted === undefined) {
-        issues = ["$: 不是合法 JSON"];
-      } else {
-        const parsed = schema.safeParse(extracted);
-        if (parsed.success) {
-          parsedOk = true;
-          value = parsed.data;
-          issues = [];
-        } else {
-          issues = zodLines(parsed.error);
-        }
-      }
-      const bounded = boundIssues(issues);
+      const read = readReply(schema, response.text);
+      const bounded = boundIssues(read.ok ? [] : read.issues);
       emitTrace(deps.trace, deps.now, {
         type: "validation",
         task,
         attempt: attempts,
-        ok: parsedOk,
+        ok: read.ok,
         issues: bounded,
       });
-      if (parsedOk && value !== undefined) {
+      if (read.ok) {
         return {
           ok: true,
-          value,
+          value: read.value,
           usage: snapshot(usage),
           attempts,
           rawText: response.text,
@@ -298,14 +299,18 @@ async function runCall<T>(
   }
 }
 
+/** 格式对了以后，代码再看一眼用不用得上。只用来决定要不要换一家重答，不改结果 */
+export type Accept<T> = (value: T) => ReplyProblem | null;
+
 export function runAssistant<T>(
   ctx: BuiltContext,
   schema: ZodType<T>,
   deps: CallDeps,
   /** 写到上限被截断时，用已经写出来的部分；不再重问 */
   salvage?: (text: string) => T,
+  accept?: Accept<T>,
 ): Promise<CallResult<T>> {
-  return runCall("assistant", "assistant", ctx, schema, deps, deps.rules.assistant.timeoutSec, false, salvage);
+  return runCall("assistant", "assistant", ctx, schema, deps, deps.rules.assistant.timeoutSec, false, salvage, accept);
 }
 
 export function runWriter<T>(
@@ -313,6 +318,7 @@ export function runWriter<T>(
   ctx: BuiltContext,
   schema: ZodType<T>,
   deps: CallDeps,
+  accept?: Accept<T>,
 ): Promise<CallResult<T>> {
-  return runCall("writer", task, ctx, schema, deps, deps.rules.writer.timeoutSec, true);
+  return runCall("writer", task, ctx, schema, deps, deps.rules.writer.timeoutSec, true, undefined, accept);
 }

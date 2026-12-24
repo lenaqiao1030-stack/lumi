@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { ICON_LINKS } from "../page/icon.js";
 import { escapeHtml } from "../page/render.js";
+import { sentToModels } from "../server/copy.js";
 import { themeCss } from "../server/theme.js";
 import type { UsageStatus } from "./db.js";
 import { qrSvg } from "./qr.js";
@@ -29,7 +30,8 @@ const DEMO_LINK = '<a class="btn-secondary" href="/see-demo" target="_top">看�
 
 const BOARD_LINK = '<a class="btn-secondary" href="/" target="_top">回到看板</a>';
 
-export function invitePage(): string {
+/** modelNames：说的话会发给哪几家的模型 */
+export function invitePage(modelNames: readonly string[] = []): string {
   return page("Lumi 邀请", [
     "<h1>你收到了 Lumi 的邀请</h1>",
     "<p>说出你想做成的事。Lumi 替你查资料、盯变化，要你决定时才来找你。</p>",
@@ -39,7 +41,7 @@ export function invitePage(): string {
     '<p><a href="/">先看演示</a>（约 95 秒）</p>',
     "<h2>会存下什么</h2>",
     "<ul><li>你说的话、待办和查到的资料会存下来，别人看不到，开发者维护时可能看到。</li>",
-    "<li>你说的话会发给 AI 和搜索服务。别写身份证号和密码。</li>",
+    `<li>${escapeHtml(sentToModels(modelNames))}，要查的事会发给搜索服务。别写身份证号和密码。</li>`,
     "<li>30 天没有打开就自动删除，你也可以随时自己删。</li></ul>",
   ].join(""));
 }

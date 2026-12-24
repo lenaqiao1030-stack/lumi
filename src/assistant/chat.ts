@@ -1,5 +1,6 @@
 import type { ModelClient } from "../agent/index.js";
 import { buildContext } from "./harness/context.js";
+import { chatProblem } from "./chat-check.js";
 import { cutReply } from "./cut-reply.js";
 import { runAssistant, type CallDeps } from "./harness/call.js";
 import type { ChatJobInput } from "../pa/chat.js";
@@ -142,7 +143,7 @@ export async function runChat(input: ChatJobInput, deps: CallDeps & { quota?: Pi
     now: deps.now(),
     rules: deps.rules,
   });
-  const result = await runAssistant(context, chatOutputSchema, callDeps, cutReply);
+  const result = await runAssistant(context, chatOutputSchema, callDeps, cutReply, (output) => chatProblem(output, input));
   const tokens = result.usage.inputTokens + result.usage.outputTokens;
   if (result.ok) return { ok: true, output: result.value, tokens };
   const detail = result.detail.length === 0 ? "" : ` ${result.detail}`;

@@ -24,6 +24,8 @@ const todoCard = (title: string, more: Output = {}): Output => ({ kind: "todo", 
 /** 多句的题，前面几句怎么答 */
 const EARLIER: Record<string, (prompt: string) => Output> = {
   "edit-pick-second": () => ({ reply: "看一下", intent: "done", card: null, acts: [{ do: "done", name: "蛋糕", ids: [idOf("t_cake"), idOf("t_bake")] }] }),
+  "edit-other-name-yes": () => ({ reply: "好。", intent: "done", card: null, acts: [{ do: "done", name: "取包裹", ids: [idOf("t_pack")] }] }),
+  "edit-other-name-no": () => ({ reply: "好。", intent: "done", card: null, acts: [{ do: "done", name: "读《长夏》", ids: [idOf("t_read")] }] }),
   "watch-which-launch": () => said("你说的是哪家的发布会？"),
   "watch-user-unsure": () => said("是哪个牌子的电饭煲？"),
   "watch-link-later": () => ({ reply: "确认后我就记下。是哪一场话剧？", intent: "todo", card: todoCard("去看话剧", { date: "2026-12-26" }) }),

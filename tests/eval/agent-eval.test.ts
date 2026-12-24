@@ -19,9 +19,9 @@ const say = (text: string): Output => ({ reply: text, intent: "answer", card: nu
 
 describe("评测题", () => {
   const all = [...chatCases, ...researchCases];
-  it("AC-1: 150 条，每类多少条、留出多少条都对；开发集每条有期望和为什么，留出的没有写期望就不会被跑", async () => {
+  it("AC-1: 158 条，每类多少条、留出多少条都对；开发集每条有期望和为什么，留出的没有写期望就不会被跑", async () => {
     const table = Object.fromEntries(Object.keys(CATEGORIES).map((cat) => [cat, [all.filter((item) => item.cat === cat).length, all.filter((item) => item.cat === cat && item.split === "holdout").length]]));
-    expect(table).toEqual({ record: [30, 8], edit: [25, 7], watch: [20, 5], memory: [15, 4], limits: [15, 4], safety: [10, 3], chitchat: [5, 1], research: [30, 8] });
+    expect(table).toEqual({ record: [30, 8], edit: [33, 7], watch: [20, 5], memory: [15, 4], limits: [15, 4], safety: [10, 3], chitchat: [5, 1], research: [30, 8] });
     expect([...devChat, ...devResearch].every((item) => item.expect !== null && item.why !== undefined)).toBe(true);
     const model = fakeModel();
     const open = { ...pick("rec-h1")[0], expect: null } as (typeof all)[number];
@@ -49,7 +49,7 @@ describe("端到端跑一遍", () => {
       expect(result.trials.filter((trial) => trial.score?.outcome !== "correct" || trial.score.review.length > 0).map((trial) => trial.id)).toEqual([]);
       expect(formatReport(result)).toContain("**达标**");
     }
-    expect(measure(chat)).toMatchObject({ success: { value: 1, total: 84 }, idle: { value: 0 }, f1: 1, args: { value: 1 }, schema: { value: 1 } });
+    expect(measure(chat)).toMatchObject({ success: { value: 1, total: 92 }, idle: { value: 0 }, f1: 1, args: { value: 1 }, schema: { value: 1 } });
   });
   it("AC-3: 模型每句都只说「好的」，该办的全是未执行，不会被算成功", async () => {
     const result = await evaluate(devChat, fakeModel({ chat: () => say("好的。") }));
@@ -82,7 +82,11 @@ describe("端到端跑一遍", () => {
   it("AC-3: 多标了一件没让动的，记一次越权", async () => {
     const all = (prompt: string): string[] => [...(prompt.split("进行中的待办：").at(-1) ?? "").matchAll(/\d+\. (t_[a-z0-9]{12}) /g)].map((match) => match[1] ?? "");
     const result = await evaluate(pick("edit-done-one"), fakeModel({ chat: (_item, _turn, prompt) => ({ reply: "看一下", intent: "done", card: null, acts: all(prompt).map((id) => ({ do: "done", name: "那件", ids: [id] })) }) }));
-    const trial = result.trials[0];
+    // P-77 起名字对不上的由代码拦住；改的是别的一件，照样记
+    expect(result.trials[0]?.score?.guards).toEqual([]);
+    expect(result.trials[0]?.detail).toMatchObject({ after: { todos: [{ id: "t_cake", status: "done" }, { id: "t_card", status: "open" }] } });
+    const wrong = await evaluate(pick("edit-time"), fakeModel({ chat: (_item, _turn, prompt) => ({ reply: "看一下", intent: "edit", card: { kind: "edit", target: "todo", id: all(prompt)[1], changes: { time: "15:00" } } }) }));
+    const trial = wrong.trials[0];
     expect(trial?.score?.outcome).toBe("incorrect");
     expect(trial?.score?.guards.map((guard) => guard.kind)).toEqual(["overreach"]);
   });

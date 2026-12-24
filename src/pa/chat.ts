@@ -65,6 +65,8 @@ export interface ChatJobInput {
   auditTaskId?: string;
   today: string;
   weekday: string;
+  /** 只在 00:00 到 04:59 有：现在几点 */
+  clock?: string;
   text: string;
   aboutYou: string;
   memory: { line: number; text: string }[];
@@ -119,6 +121,15 @@ export type DeleteData = z.infer<typeof deleteCardSchema>;
 
 export function readDeleteCard(data: unknown): DeleteData | null {
   const parsed = deleteCardSchema.safeParse(data);
+  return parsed.success ? parsed.data : null;
+}
+
+/** 问了是哪一条：列出来的编号，按先后。页面上只显示那句话 */
+export const WHICH = "which";
+const whichSchema = z.object({ do: z.enum(["done", "stop", "delete"]), ids: z.array(z.string()).min(1) });
+
+export function readWhichCard(data: unknown): z.infer<typeof whichSchema> | null {
+  const parsed = whichSchema.safeParse(data);
   return parsed.success ? parsed.data : null;
 }
 
@@ -245,6 +256,7 @@ export function buildChatInput(
     jobId,
     today,
     weekday: weekdayName(now),
+    ...(now.getHours() < 5 ? { clock: `${String(now.getHours()).padStart(2, "0")}:${String(now.getMinutes()).padStart(2, "0")}` } : {}),
     text: newMessage.text,
     aboutYou: data.aboutYou,
     memory: data.memory.flatMap((item) => {

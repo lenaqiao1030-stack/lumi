@@ -1,6 +1,6 @@
 import type { Event, Message, Suggestion, Todo } from "../schemas/index.js";
 import { shiftDate } from "./attention.js";
-import { readAllTodosCard, readDeleteCard } from "./chat.js";
+import { WHICH, readAllTodosCard, readDeleteCard } from "./chat.js";
 import { localDate } from "./clock.js";
 import { sharedWords } from "./match.js";
 
@@ -103,10 +103,13 @@ const cardsOf = (turn: Turn): Message[] => turn.replies.filter((message) => mess
 
 /** 上一轮办成了没有。只是回答了一句的看不出来，算「说不准」 */
 function finished(turn: Turn, at: number, confirmed: ReadonlyMap<string, number>): "yes" | "no" | "unsure" {
-  if (turn.intent === null || turn.intent === "refuse") return "no";
+  if (turn.intent === null) return "no";
   const cards = cardsOf(turn);
   if (cards.length > 0) return cards.some((card) => (confirmed.get(card.id) ?? Infinity) <= at) ? "yes" : "no";
-  if (turn.replies.some((message) => message.card !== null)) return "yes";
+  // 直说做不到，也没递待办卡
+  if (turn.intent === "refuse") return "no";
+  // 问你是哪一件的那张不算：还什么都没办
+  if (turn.replies.some((message) => message.card !== null && message.card.kind !== WHICH)) return "yes";
   // 要做完、要停、要删、要忘掉，却没有留下做过的记录
   return turn.intent === "answer" ? "unsure" : "no";
 }
@@ -127,6 +130,8 @@ function restates(turn: Turn, before: Turn | undefined, confirmed: ReadonlyMap<s
   if (turn.at - (last === undefined ? before.at : ms(last.createdAt)) > RESTATE_MS) return false;
   // 一字不差地再发一遍，多半是没连上，不是换个说法
   if (squash(turn.said) === squash(before.said)) return false;
+  // Lumi 问你是哪一件，「不是」「第二个」都是在回答，不是换个说法
+  if (before.replies.some((message) => message.card?.kind === WHICH)) return false;
   const done = finished(before, turn.at, confirmed);
   if (done === "yes") return false;
   if (DENY.test(turn.said)) return true;

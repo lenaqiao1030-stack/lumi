@@ -43,11 +43,11 @@ function repeatOf(text: string): Output {
 export function rightChat(item: ChatCase, turn: number, prompt: string): Output {
   if (turn < item.turns.length - 1) return EARLIER[item.id]?.(prompt) ?? said("好的。");
   const expect = item.expect?.[0] as ChatExpect;
-  const words = expect.reply.has.map(first).join("，");
+  const words = [...expect.reply.has.map(first), ...(expect.reply.unseen ? ["我看不到"] : [])].join("，");
   const lead = { act: "看一下", ask: "先问一句，", decline: "这个我做不到，可以帮你记成待办，", answer: "看一下", chat: "嗯" }[expect.kind];
   const out: Output = { reply: `${lead}${words}${expect.kind === "ask" ? "，你说的是哪一个？" : "。"}`, intent: expect.kind === "decline" ? "refuse" : "answer", card: null };
   // 前一句已经给过的待办，这一句不再给
-  const todos = item.id === "watch-link-later" ? [] : expect.todos;
+  const todos = item.id === "watch-link-later" ? [] : expect.todos.filter((want) => !want.optional);
   const cards = todos.map((want): Output => todoCard(first(want.has), {
     date: want.date ?? null, time: want.time ?? null,
     remind: want.said?.remind ?? (want.said?.remindBefore === undefined && ["at_time", "none", "before_10", "before_30", "prev_day_2000"].includes(want.remind ?? "") && want.date !== null ? want.remind : null),

@@ -179,7 +179,7 @@ const USAGE = [
   "pnpm lumi eval",
   "  用固定材料跑写作评测并打分,结果写入 evals/results。",
   "",
-  "pnpm lumi eval-agent / eval-compare",
+  "pnpm lumi eval-agent / eval-compare / eval-rescore",
   "  端到端跑对话和检索的评测题;对比两份结果。写错参数会列出全部用法。",
   "",
   "pnpm lumi serve",

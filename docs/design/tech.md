@@ -138,8 +138,8 @@ A3 的一句话结论由 A2 的判断、A4 的写作顺带产出,不单独调模
 | title | 文本 1–60 字 |  |
 | kind | once / repeat |  |
 | date、time | 日期、HH:MM,都可空 | 时间标签(今天 / 明天 / 周三 / 12月28日)由代码算 |
-| remind | same\_day\_0800 / hour\_before / prev\_day\_2000 / none | 只有一次性待办有 |
-| repeat | {everyMinutes: 30/60/120, from, to, days: weekdays/everyday/weekends},可空 | 只有重复待办有;每天次数由代码算 |
+| remind | at\_time / before\_10 / before\_30 / hour\_before / same\_day\_0800 / prev\_day\_2000 / none | 只有一次性待办有;读到不认识的按 none 显示,原样留着 |
+| repeat | {everyMinutes: 30/60/120, from, to, days: weekdays/everyday/weekends 或 1–7 的数组},可空 | 只有重复待办有;每天次数由代码算 |
 | repeatLog | {date, count} | 今天完成了几次 |
 | goalId | g\_ 编号,可空 | 所属目标 |
 | order | 数字 | 你拖动决定;新建的排最后 |
@@ -274,8 +274,13 @@ P-02 已有的 /briefings 改名为 /news,旧地址 301 跳转。所有 POST 校
 | open | todo\_delete | deleted | 追踪结束(todo\_deleted);资料删除;留撤销快照 |
 
 - **时间标签**:今天 HH:MM / 明天 / 7 天内写「周三 10:00」/ 更远写「12月28日」;今天和明天用橙字;过了时间还没完成写红字「已过期 N 天」;没有时间不显示。全部由代码算,不存。
+- **一天一次**:不加字段。写成每 120 分钟、从 22:00 到 22:01,一天只有一个时点;不填时间的写成每 30 分钟、从 00:00 到 00:01,算一天一次、不提醒。显示和计次由 src/pa/repeat.ts 特殊处理,最晚 23:58。
 - **重复待办**:按 everyMinutes、from、to、days 算出今天的计划次数;repeatLog 记今天完成几次,第二天自动归零;做满就是「今天已达成」;不在 days 里就是「今天不提醒」。
-- **提醒时间**:same\_day\_0800 = 当天 08:00;hour\_before = 待办时间前 60 分钟;prev\_day\_2000 = 前一天 20:00;只有日期没有时间的待办,hour\_before 当作当天 08:00。
+- **提醒时间**:at\_time = 待办时间;before\_10 / before\_30 / hour\_before = 前 10 / 30 / 60 分钟;same\_day\_0800 = 当天 08:00;prev\_day\_2000 = 前一天 20:00;只有日期没有时间的待办,按钟点算的几档都当作当天 08:00。
+- **选哪一档**(src/pa/remind.ts):模型只填用户说的(remind 或 remindBefore 分钟数,没提到是 null),档位、默认值、已经过了换哪一档都由代码定。
+- **退回旧版本**(src/store/extras.ts):旧版本不认识的提醒和星期几,在 todos.json、events.json 里写成它认识的、最接近的一个(准时和提前 10 / 30 分钟写成 hour\_before,指定星期几写成 weekdays / weekends / everyday),真正的值另存在 todo\_extras.json、event\_extras.json,读的时候合起来。旧版本照常能读;它改过的,以它改的为准。
+- **对话里说做完了、不用盯了、删掉**(src/pa/acts.ts、match.ts):模型给编号和叫法,对上几条由代码看。一条就办,几条就问,没对上再在全部里按标题找一遍。给模型的待办和追踪各最多 50 条:这句话里提到的先进,其余按离今天的远近补满,写明总数。
+- **说做了就必须真的做了**(src/pa/honest.ts):回复里说已完成、已停止、已删除、已记下、已改,数据里没有对应变化的,由代码换成老实话。
 - **过期**:过了时间满 1 天(overdue.askAfterDays)出待确认卡 M,预填明天。
 
 ### 5.3 追踪清单(N3)
@@ -290,7 +295,7 @@ P-02 已有的 /briefings 改名为 /news,旧地址 301 跳转。所有 POST 校
 
 | 到点种类 | 什么时候 | 做什么 |
 | --- | --- | --- |
-| remind | 一次性待办的提醒时间 | 出顶部提醒 |
+| remind | 一次性待办的提醒时间,none 不提醒 | 出顶部提醒 |
 | repeat | 重复待办规则内的每个时点 | 出顶部提醒,带「完成这次」 |
 | watch | 追踪的 nextCheckAt | 启动 check 长任务;之后排到下一天 09:00 |
 | brief | 有时间并挂着追踪的待办,前 brief.daysBefore(默认 2)天的 09:00 | 启动 material 长任务写速览 |
@@ -413,8 +418,11 @@ src/assistant 里所有模型调用都通过 M0 的 ModelClient 接口传入;测
 type ChatOutput = {
   reply: string;                       // ≤300 字
   intent: "goal" | "todo" | "watch" | "edit" | "progress"
-        | "remember" | "forget" | "answer" | "refuse";
+        | "remember" | "forget" | "answer" | "refuse"
+        | "done" | "stop" | "delete";
   card?: DraftGoal | DraftTodo | DraftWatch | EditConfirm | ProgressConfirm;
+  more?: DraftTodo[];                  // 一句话里的第二件起
+  acts?: { do: "done" | "stop" | "delete"; name: string; ids: string[] }[];
   autoWatch?: { query: string; reason: string; todoId?: string; goalId?: string;
                 category: "work" | "study" | "health" | "money" | "relationship" | "other" };
   memory?: { action: "add" | "update" | "remember_now"; factId?: string;
@@ -424,7 +432,9 @@ type ChatOutput = {
 type DraftGoal = { kind: "goal"; title: string; deadline?: string;
                    context: { label: string; text: string }[]; withGoalWatch?: string };
 type DraftTodo = { kind: "todo"; title: string; date?: string; time?: string;
-                   remind: Remind; goalId?: string; youDo: string;
+                   remind: Remind | null; remindBefore?: number;   // 分钟
+                   repeat?: { days: number[]; everyMinutes: 30 | 60 | 120 | null; to?: string };
+                   goalId?: string; youDo: string;
                    lumiDoes: { watchQuery?: string; brief: boolean } };
 type DraftWatch = { kind: "watch"; query: string; until: string };
 type EditConfirm = { kind: "edit"; todoId?: string; goalId?: string;
@@ -436,6 +446,8 @@ type ProgressConfirm = { kind: "progress"; goalId: string;
 | 输出 | 工作循环怎么处理 |
 | --- | --- |
 | card | 存在消息上,等你 card\_confirm;修改卡里的 from 由代码从数据里重取,不用模型写的 |
+| more | 每件一张复述卡,最多 5 件,最后一条带「全部加入 / 都不要」 |
+| acts | 完成和停止对上一条就当场做,留撤销快照;删除先出确认卡 |
 | autoWatch | 过 5.3 的三道闸后开始追踪,对话里出「自动添加追踪」告知,带「移除」 |
 | memory.add / update | 出 U / U2,你点了才写 |
 | memory.remember\_now | 你明说「记住」:直接写,留撤销快照 |

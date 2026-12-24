@@ -158,8 +158,8 @@
       // 你在往上翻旧的，定时刷新就不把你拽回来
       const added = swap(next, sent);
       if (added.length > 0 && (low || sent !== null)) toBottom();
-      // 你点了卡片、移除、撤销，或者 Lumi 自己加了追踪（带「移除」的那条）：外面的看板也该变了
-      const auto = (node) => node.querySelector('form[action^="/watches/"]') !== null;
+      // 你点了卡片、移除、撤销，或者 Lumi 当场做了什么（带「移除」或「撤销」的那条）：外面的看板也该变了
+      const auto = (node) => node.querySelector('form[action^="/watches/"], form[action^="/undo/"]') !== null;
       if (acted || added.some(auto)) tell("changed");
       history.replaceState(null, "", here);
       plan(next);

@@ -23,6 +23,7 @@ export function renderAboutPage(
     COPY.principle2,
     COPY.principle3,
     COPY.principle4,
+    input.hosted === true ? COPY.principleRemindHosted : COPY.principleRemind,
     input.hosted === true ? COPY.principle5Hosted : COPY.principle5,
   ]
     .map((line) => `<li>${escapeHtml(line)}</li>`)

@@ -6,7 +6,7 @@ export interface UndoEntry {
 }
 
 export type RestoreItem = {
-  store: "todos" | "watches" | "materials" | "suggestions" | "goals" | "memory" | "memory_md";
+  store: "todos" | "watches" | "materials" | "suggestions" | "goals" | "memory" | "memory_md" | "notices";
   before: unknown | null;
   id: string;
 };

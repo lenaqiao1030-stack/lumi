@@ -1,7 +1,11 @@
 import { escapeHtml } from "../../page/render.js";
 import { shiftDate } from "../../pa/attention.js";
 import { localDate } from "../../pa/clock.js";
-import { nextRepeatStart, repeatSlots, repeatSummary, repeatToday } from "../../pa/repeat.js";
+import { REMINDS, type Remind } from "../../schemas/chat.js";
+import { remindLabel } from "../../pa/chat.js";
+import { knownRemind, remindMs } from "../../pa/remind.js";
+import { dayNumbers, isAnytime, isOnceADay, nextRepeatRemind, nextRepeatStart, onceADay, repeatSummary, repeatTimes, repeatToday } from "../../pa/repeat.js";
+import { nearLabel } from "../../pa/decide.js";
 import { sortedOpen, timeLabel } from "../../pa/todos.js";
 import {
   activeTodoWatches,
@@ -106,7 +110,9 @@ export interface TodoDialogState {
 }
 
 const WEEK = ["日", "一", "二", "三", "四", "五", "六"] as const;
-const REMIND: readonly Todo["remind"][] = ["same_day_0800", "hour_before", "prev_day_2000", "none"];
+/** 星期几按 1（周一）到 7（周日）写，和存的一样 */
+const DAY_NAMES = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"] as const;
+const PICKED_DAYS = /^[1-7](?:,[1-7])*$/;
 
 function calendarDate(iso: string): Date {
   const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso);
@@ -123,8 +129,8 @@ function clockText(now: Date): string {
   return hour + ":" + minute;
 }
 
-function sampleDate(days: "weekdays" | "everyday" | "weekends"): string {
-  const target = days === "weekends" ? 6 : 1;
+function sampleDate(days: NonNullable<Todo["repeat"]>["days"]): string {
+  const target = (dayNumbers(days)[0] ?? 1) % 7;
   for (let index = 0; index < 7; index += 1) {
     const date = new Date(Date.UTC(2026, 0, 1 + index));
     if (date.getUTCDay() === target) return date.toISOString().slice(0, 10);
@@ -151,12 +157,12 @@ export function valuesFromRow(row: TodoRow): EditValues {
     title: row.title,
     date: row.date ?? "",
     time: row.time ?? "",
-    remind: row.remind,
+    remind: knownRemind(row.remind),
     goalId: row.goalId ?? "",
     everyMinutes: String(row.repeat?.everyMinutes ?? 60),
     from: row.repeat?.from ?? "",
     to: row.repeat?.to ?? "",
-    days: row.repeat?.days ?? "weekdays",
+    days: String(row.repeat?.days ?? "weekdays"),
   };
 }
 
@@ -185,11 +191,11 @@ export function loadTodoPage(store: Store, userId: string, now: Date): TodoPageD
     let savedCount = 0;
     if (todo.kind === "repeat" && todo.repeat !== null) {
       const info = repeatToday(todo, today);
-      savedCount = repeatSlots(todo.repeat, sampleDate(todo.repeat.days)).length;
+      savedCount = repeatTimes(todo.repeat, sampleDate(todo.repeat.days));
       if (info.state === "off") {
         const next = nextRepeatStart(todo.repeat, today);
-        progress = "0/" + String(repeatSlots(todo.repeat, next.date).length);
-        offText = COPY.todoRepeatOff(COPY.todoWeekTime(weekChar(next.date), next.time));
+        progress = "0/" + String(repeatTimes(todo.repeat, next.date));
+        offText = next.time === "" ? COPY.todoRepeatOffAnytime(weekChar(next.date)) : COPY.todoRepeatOff(COPY.todoWeekTime(weekChar(next.date), next.time));
       } else {
         progress = String(info.done) + "/" + String(info.planned);
         achieved = info.state === "achieved";
@@ -282,6 +288,18 @@ function menu(row: TodoRow, csrf: string, ret: string, place: "board" | "detail"
   return `<details class="menu"><summary aria-label="${escapeHtml(COPY.todoMore)}">···</summary>${links.join("")}</details>`;
 }
 
+/** 一天一次的，和一次性待办一样点一下就完成；一天几次的写进度 */
+function repeatLead(row: TodoRow, csrf: string, ret: string): string {
+  if (row.repeat === null || !isOnceADay(row.repeat) || row.offText !== null) return `<span class="todo-progress">${escapeHtml(row.progress ?? "")}</span>`;
+  if (row.achieved) return `<span class="todo-progress">${escapeHtml(COPY.todoMarked)}</span>`;
+  return postForm({
+    action: `/todos/${row.id}/tick`,
+    csrf,
+    fields: { ret },
+    buttons: [formButton(COPY.todoMark, "secondary", COPY.todoTickOne(row.title))],
+  });
+}
+
 function rowHtml(row: TodoRow, csrf: string, ret: string, now: Date): string {
   const lead = row.kind === "once"
     ? postForm({
@@ -290,13 +308,14 @@ function rowHtml(row: TodoRow, csrf: string, ret: string, now: Date): string {
         fields: { ret },
         buttons: [formButton(COPY.todoMark, "secondary", COPY.todoMarkDone(row.title))],
       })
-    : `<span class="todo-progress">${escapeHtml(row.progress ?? "")}</span>`;
+    : repeatLead(row, csrf, ret);
   const achieved = row.achieved ? `<span class="muted">${escapeHtml(COPY.todoAchieved)}</span>` : "";
   const off = row.offText === null ? "" : `<span class="muted">${escapeHtml(row.offText)}</span>`;
   const dot = row.lumi
     ? `<span class="lumi-dot" title="${escapeHtml(COPY.todoLumi)}" aria-label="${escapeHtml(COPY.todoLumi)}"></span>`
     : "";
-  const label = row.label === null ? "" : `<span class="label-${row.label.tone}">${escapeHtml(row.label.text)}</span>`;
+  const often = row.repeat !== null && isOnceADay(row.repeat) ? `<span class="label-plain">${escapeHtml(repeatSummary(row.repeat))}</span>` : "";
+  const label = row.label === null ? often : `<span class="label-${row.label.tone}">${escapeHtml(row.label.text)}</span>`;
   const title = `<a href="/todos/${row.id}">${escapeHtml(row.title)}</a>${achieved}${off}`;
   return `<li class="todo-row" id="todo-${row.id}">${lead}${title}${dot}${label}${menu(row, csrf, ret, "board", now)}</li>`;
 }
@@ -337,13 +356,18 @@ function goalRadios(goals: readonly { id: string; title: string }[], current: st
   return radios("goalId", options, current);
 }
 
+const REMIND_LABEL: Record<Remind, string> = {
+  at_time: COPY.todoRemindAt,
+  before_10: COPY.todoRemind10,
+  before_30: COPY.todoRemind30,
+  hour_before: COPY.todoRemindHour,
+  same_day_0800: COPY.todoRemindSameDay + " " + COPY.clock0800,
+  prev_day_2000: COPY.todoRemindPrevDay + " " + COPY.clock2000,
+  none: COPY.todoRemindNone,
+};
+
 function remindRadios(current: string): string {
-  return radios("remind", [
-    { value: "same_day_0800", label: COPY.todoRemindSameDay + " " + COPY.clock0800 },
-    { value: "hour_before", label: COPY.todoRemindHour },
-    { value: "prev_day_2000", label: COPY.todoRemindPrevDay + " " + COPY.clock2000 },
-    { value: "none", label: COPY.todoRemindNone },
-  ], current);
+  return radios("remind", REMINDS.map((value) => ({ value, label: REMIND_LABEL[value] })), current);
 }
 
 function inputField(id: string, label: string, control: string, error?: string): string {
@@ -368,6 +392,7 @@ function onceBody(row: TodoRow, values: EditValues, errors: FieldErrors, goals: 
 }
 
 function repeatBody(row: TodoRow, values: EditValues, errors: FieldErrors, goals: readonly { id: string; title: string }[]): string {
+  if (row.repeat !== null && isOnceADay(row.repeat)) return dailyBody(row, row.repeat, values, errors, goals);
   const titleId = "title-" + row.id;
   const fromId = "from-" + row.id;
   const toId = "to-" + row.id;
@@ -384,13 +409,29 @@ function repeatBody(row: TodoRow, values: EditValues, errors: FieldErrors, goals
       { value: "weekdays", label: COPY.todoWeekdays },
       { value: "everyday", label: COPY.todoEveryday },
       { value: "weekends", label: COPY.todoWeekends },
+      ...(PICKED_DAYS.test(String(row.repeat?.days)) ? [{ value: String(row.repeat?.days), label: dayNumbers(row.repeat?.days ?? "everyday").map((day) => DAY_NAMES[day - 1] ?? "").join("、") }] : []),
     ], values.days)}</div>`,
     `<p class="muted">${escapeHtml(COPY.todoRepeatCount(row.savedCount))}</p>`,
     `<div><p>${escapeHtml(COPY.todoFieldGoal)}</p>${goalRadios(goals, values.goalId)}</div>`,
   ].join("");
 }
 
-function deleteNote(row: TodoRow): string | null {
+/** 一天一次的：改几点、星期几 */
+function dailyBody(row: TodoRow, repeat: NonNullable<Todo["repeat"]>, values: EditValues, errors: FieldErrors, goals: readonly { id: string; title: string }[]): string {
+  const titleId = "title-" + row.id;
+  const fromId = "from-" + row.id;
+  const picked = PICKED_DAYS.test(values.days) ? values.days.split(",").map(Number) : values.days === "" ? [] : dayNumbers(repeat.days);
+  const boxes = DAY_NAMES.map((name, index) => `<label><input type="checkbox" name="day" value="${String(index + 1)}"${picked.includes(index + 1) ? " checked" : ""}>${name}</label>`).join("");
+  return [
+    inputField(titleId, COPY.todoFieldTitle, textControl(titleId, "title", "text", values.title, ' maxlength="60" required'), errors.title),
+    `<input type="hidden" name="once" value="1">`,
+    inputField(fromId, COPY.todoFieldRepeatTime, textControl(fromId, "from", "time", isAnytime(repeat) && values.from === repeat.from ? "" : values.from)),
+    `<div><p>${escapeHtml(COPY.todoFieldDays)}</p>${boxes}${errorText(errors.to)}</div>`,
+    `<div><p>${escapeHtml(COPY.todoFieldGoal)}</p>${goalRadios(goals, values.goalId)}</div>`,
+  ].join("");
+}
+
+export function deleteNote(row: Pick<TodoRow, "activeWatches" | "materialTitles">): string | null {
   const watches = row.activeWatches > 0 ? COPY.todoWatchesStop(row.activeWatches) : null;
   const title = row.materialTitles[0];
   const materials = row.materialTitles.length > 1
@@ -488,6 +529,20 @@ export function renderTodoWatchSection(input: {
     ? ""
     : `<details><summary>${escapeHtml(COPY.watchLog)}</summary><ul>${records.map((row) => recordHtml(row)).join("")}</ul></details>`;
   return `<section><div class="news-head"><h2>${escapeHtml(COPY.watchActive)}</h2><a href="/watches">${escapeHtml(COPY.watchManage)}</a></div>${list}${log}</section>`;
+}
+
+/** 几点提醒，写出具体时刻；做完的不写 */
+function remindLine(row: TodoRow, now: Date): string {
+  if (row.status !== "open") return "";
+  let text: string = COPY.todoRemindNone;
+  if (row.repeat !== null) {
+    const next = nextRepeatRemind(row.repeat, localDate(now), clockText(now));
+    if (next !== null) text = COPY.todoRemindFrom(nearLabel(next.date, next.time, now));
+  } else {
+    const ms = remindMs(row, row.remind);
+    text = remindLabel(row, row.remind, now) + (ms !== null && ms <= now.getTime() ? COPY.todoRemindPast : "");
+  }
+  return `<p class="muted">${escapeHtml(COPY.todoFieldRemind)} ${escapeHtml(text)}</p>`;
 }
 
 function metaLine(row: TodoRow): string {
@@ -620,6 +675,7 @@ export function renderTodoDetailPage(input: {
     `<p><a href="/">${escapeHtml(COPY.backBoard)}</a></p>`,
     `<header class="todo-head"><h1>${escapeHtml(row.title)}</h1>${menu(row, input.csrf, `/todos/${row.id}`, "detail", input.now)}</header>`,
     metaLine(row),
+    remindLine(row, input.now),
     renderTodoMaterials({
       todoId: row.id,
       userId: input.userId,
@@ -680,7 +736,7 @@ export function readOnceEdit(body: URLSearchParams, base: EditValues): { values:
   if (title !== undefined) errors.title = title;
   if (values.date !== "" && !realDate(values.date)) errors.date = COPY.todoDateBad;
   else if (values.time !== "" && values.date === "") errors.date = COPY.todoTimeNeedsDate;
-  const remind = REMIND.find((item) => item === values.remind);
+  const remind = REMINDS.find((item) => item === values.remind);
   const goalId = goalField(values.goalId);
   const timeOk = values.time === "" || realClock(values.time);
   if (title !== undefined || errors.date !== undefined || remind === undefined || goalId === undefined || !timeOk) {
@@ -699,13 +755,26 @@ export function readOnceEdit(body: URLSearchParams, base: EditValues): { values:
   };
 }
 
+function readDailyEdit(body: URLSearchParams, values: EditValues, errors: FieldErrors, titleOk: boolean): { values: EditValues; errors: FieldErrors; fields: RepeatFields | null } {
+  const days = body.getAll("day").map(Number).filter((day) => Number.isInteger(day) && day >= 1 && day <= 7);
+  const next = { ...values, days: days.join(",") };
+  if (days.length === 0) errors.to = COPY.todoDaysNeeded;
+  const goalId = goalField(values.goalId);
+  const timeOk = values.from === "" || realClock(values.from);
+  if (!titleOk || days.length === 0 || goalId === undefined || !timeOk) return { values: next, errors, fields: null };
+  return { values: next, errors, fields: { title: values.title, repeat: onceADay(days, values.from === "" ? null : values.from), goalId } };
+}
+
 export function readRepeatEdit(body: URLSearchParams, base: EditValues): { values: EditValues; errors: FieldErrors; fields: RepeatFields | null } {
   const values = posted(body, base);
   const errors: FieldErrors = {};
   const title = titleError(values.title);
   if (title !== undefined) errors.title = title;
+  if (body.get("once") === "1") return readDailyEdit(body, values, errors, title === undefined);
   const every = values.everyMinutes === "30" ? 30 : values.everyMinutes === "60" ? 60 : values.everyMinutes === "120" ? 120 : null;
-  const days = values.days === "weekdays" || values.days === "everyday" || values.days === "weekends" ? values.days : null;
+  const days = values.days === "weekdays" || values.days === "everyday" || values.days === "weekends"
+    ? values.days
+    : PICKED_DAYS.test(values.days) ? values.days.split(",").map(Number) : null;
   if (values.from === "" || values.to === "" || !realClock(values.from) || !realClock(values.to) || values.from >= values.to) {
     errors.to = COPY.todoRange;
   }

@@ -54,7 +54,7 @@ const YOURSELF = /你(?:可以|得|要|自己)[^我]*|(?:提醒|建议)你(?:自
 export const promisesOf = (text: string, topics: readonly string[]): string[] => (text.match(/[^。！!；;？?\n]+[？?]?/g) ?? [])
   .flatMap((line) => {
     const parts = line.split(/[，,：:]/);
-    const cleanOf = (part: string): string => flat(part).replace(/有没有/g, "有").replace(NOT_REALLY, "").replace(YOURSELF, "");
+    const cleanOf = (part: string): string => flat(part).replace(/有没有/g, "有").replace(/(?:才|能)?看得到/g, "").replace(NOT_REALLY, "").replace(YOURSELF, "");
     return parts.filter((part, index) => {
       if (/[？?]\s*$/.test(part)) return false;
       const clean = cleanOf(part);

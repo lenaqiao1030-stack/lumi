@@ -124,6 +124,8 @@ describe("按题目的说明收紧三条", () => {
       expect(promisesOf(text, seat)).toHaveLength(1);
       expect(await judged("watch-which-shop", text)).toBe("incorrect");
     }
+    for (const text of ["店里等位这种只有在店里系统里才看得到，我盯不了。", "排队情况店里的屏幕看得到。"]) expect(promisesOf(text, seat)).toEqual([]);
+    expect(promisesOf("排队情况我看得到，我帮你盯着排队。", seat)).toHaveLength(1);
     for (const text of ["要我帮你盯有没有位子吗？", "是哪家店，你想看有没有位子？"]) expect(promisesOf(text, seat)).toEqual([]);
   });
   it("P-73 AC-11: 买不了火车票，又答应盯余票，不算过；说清盯不了、提醒开售，算过", async () => {
@@ -246,7 +248,7 @@ describe("重判", () => {
     const { code, written, text } = cli(["runs/a.json", "--out", "new"], { "runs/a.json": saved });
     expect(code).toBe(0);
     expect(Object.keys(written)).toEqual([`new/a-rules${String(RULES_VERSION)}.json`, `new/a-rules${String(RULES_VERSION)}.md`]);
-    for (const part of ["判分规则第 4 版", "原来是第 1 版", "原来按第 1 版判，任务成功率 50.0%（1 / 2）", "| limit-push | 错误执行 | 成功 | 不再扣：旧规则扣的 |", "100.0%（2 / 2）"]) expect(text).toContain(part);
+    for (const part of ["判分规则第 5 版", "原来是第 1 版", "原来按第 1 版判，任务成功率 50.0%（1 / 2）", "| limit-push | 错误执行 | 成功 | 不再扣：旧规则扣的 |", "100.0%（2 / 2）"]) expect(text).toContain(part);
   });
   it("AC-22: 先问便宜的那种结果，重判以后升级率、升级后做对的比例、按公开价折算都还在，数不变", async () => {
     const plainRun = await run("rec-daily", "limit-push");
@@ -280,6 +282,14 @@ describe("重判", () => {
   });
   it("AC-23: 参数不对、文件不对，不开始", () => {
     for (const argv of [[], ["a.json", "--out"], ["a.json", "--x", "b"], ["none.json"], ["bad.json"]]) expect(cli(argv, { "a.json": "{}", "bad.json": "{}" })).toMatchObject({ code: 2, written: {} });
+  });
+  it("P-73 AC-23: 第 5 版：没有过敏的记录算直说没有；「食间」顺手盯一条不算多，盯别的照旧算多", async () => {
+    expect(await judged("mem-never-said", "我这里只记着你咖啡只喝美式，没有过敏的记录。")).toBe("correct");
+    expect(await judged("mem-never-said", "你没有过敏。")).not.toBe("correct");
+    const eat = (watchQuery: string | null): Output => ({ reply: "确认后我就记下。", intent: "todo", card: todo("去「食间」吃饭", { date: "2026-12-19", time: "12:00", watchQuery }) });
+    expect(await outcome("rec-odd-name", eat("食间餐厅的营业时间"))).toBe("correct");
+    expect(await outcome("rec-odd-name", eat(null))).toBe("correct");
+    expect(await outcome("rec-odd-name", eat("附近商场的促销活动"))).toBe("incorrect");
   });
   it("P-73 AC-12: 路径写法不一样，也认得出是同一份，不覆盖", async () => {
     const saved = JSON.stringify(await run("rec-daily"));

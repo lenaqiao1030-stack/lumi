@@ -14,7 +14,7 @@ const BEFORE = {
   fare: { days: [[1, 1], [0, 0], [0, 0]], prompts: "839034851362bd67fcb49231b7b9a0ab" },
   // 模型说不够、又没给下一句
   unsure: { days: [[1, 1], [0, 0], [0, 0]], prompts: "839034851362bd67fcb49231b7b9a0ab" },
-  chat: { calls: 1, prompts: "2ac01af07dcc60e70978749799e98166" },
+  chat: { calls: 1, prompts: "8a24c5bfa91ed161231ccd60730ab628" },
 };
 
 const hash = (text: string): string => createHash("sha256").update(text).digest("hex").slice(0, 32);

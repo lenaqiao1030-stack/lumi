@@ -112,7 +112,7 @@ import {
 import { localDate } from "./clock.js";
 import { newBriefingId, newId } from "./ids.js";
 import { resolveActs } from "./acts.js";
-import { fitWatches, mergeEdits, onceNote, refuseUnseen, withoutConfirm, withoutDaily, withoutMemory } from "./chat-fix.js";
+import { asksWhich, fitWatches, mergeEdits, onceNote, refuseUnseen, withoutConfirm, withoutDaily, withoutMemory, withoutUnclear } from "./chat-fix.js";
 import { clearEnding, isGoalId, readGoalEndCard, type GoalEnd, type GoalEndData } from "./goal-end.js";
 import { pickFrom, saysNo, saysYes } from "./said.js";
 import { keepCondition, numberRuleOf } from "./number-rule.js";
@@ -2345,7 +2345,7 @@ export function createWorker(ctx: WorkerContext): Worker {
     const source = readMessages().items.find((item) => item.id === job.messageId);
     const said = source?.text ?? "";
     const picked = answer === null ? null : pickedAct(answer, source);
-    const output = answer === null ? null : picked !== null && "intent" in picked ? picked : fitAnswer(refuseUnseen({ ...answer, reply: plainDates(answer.reply, localDate(now), datesIn(answer)) }));
+    const output = answer === null ? null : picked !== null && "intent" in picked ? picked : fitAnswer(withoutUnclear(refuseUnseen({ ...answer, reply: plainDates(answer.reply, localDate(now), datesIn(answer)) })));
     replaceJob(finishJob(job, output !== null, tokens, iso));
     const messageId = allocate("c", new Set(readMessages().items.map((item) => item.id)));
     if (output === null) {
@@ -2367,7 +2367,7 @@ export function createWorker(ctx: WorkerContext): Worker {
     }
     const progress = output.card?.kind === "progress" ? output.card.goalId : null;
     const post = postman(job.id, now);
-    const { did, asking } = runActs(output.acts ?? [], said, source?.context?.id ?? null, progress, post, now, picked !== null);
+    const { did, asking } = runActs(output.acts ?? [], said, source?.context?.id ?? null, progress, post, now, picked !== null, droppedTalk(source));
     let answered: { message: Message; pending: boolean } | null = null;
     // 只说了做完、不用盯、删掉的，结果由上面说，模型写的那句不用
     if (output.intent !== "done" && output.intent !== "stop" && output.intent !== "delete") answered = postAnswer(output, source?.context ?? null, said, post, now);
@@ -2429,6 +2429,19 @@ export function createWorker(ctx: WorkerContext): Worker {
     return [...cards, ...readTodos().items.map((todo) => todo.date), ...readGoals().items.map((goal) => goal.deadline)].filter((date) => typeof date === "string");
   }
 
+  /** 上一句还在问盯哪个、没有建追踪，用户说算了：返回刚才说的那几句，别的情况是 null */
+  function droppedTalk(source: Message | undefined): string | null {
+    if (source === undefined || !/算了|不用了|不用盯|不盯了|先不|不管/.test(source.text)) return null;
+    const mine = readMessages().items.filter((item) => item.userId === ctx.userId);
+    const before = mine.slice(0, mine.findIndex((item) => item.id === source.id));
+    const jobId = before.at(-1)?.jobId ?? null;
+    if (jobId === null) return null;
+    const last = before.filter((item) => item.jobId === jobId);
+    const replies = last.filter((item) => item.role === "lumi");
+    const watching = replies.some(({ card }) => card !== null && (card.kind === "watch" || card.kind === "auto_watch" || card.kind === WHICH || (isRecord(card.data) && (card.data.watchQuery ?? card.data.withGoalWatch ?? null) !== null)));
+    return watching || !replies.some((item) => asksWhich(item.text).length > 0) ? null : last.map((item) => item.text).join("\n");
+  }
+
   function pickedGoals(reply: string, kind: ChatAct["do"], ids: readonly string[], said: string): ChatOutput | { text: string; card: null } {
     if (!ids.some((id) => findOwnGoal(id)?.status === "active")) return { text: NOT_ACTIVE, card: null };
     return { reply, intent: kind, card: null, acts: [{ do: kind, name: clip(said, 60), ids: [...ids] }] };
@@ -2444,7 +2457,7 @@ export function createWorker(ctx: WorkerContext): Worker {
   }
 
   /** 做完了、不用盯了：对上一条就当场做，带撤销；删除待办、结束目标先出确认卡。返回真的做了哪些，有没有等着确认的 */
-  function runActs(acts: readonly ChatAct[], said: string, entryId: string | null, progressGoal: string | null, post: Post, now: Date, picked: boolean): { did: Set<Claim>; asking: boolean } {
+  function runActs(acts: readonly ChatAct[], said: string, entryId: string | null, progressGoal: string | null, post: Post, now: Date, picked: boolean, dropped: string | null): { did: Set<Claim>; asking: boolean } {
     const did = new Set<Claim>();
     const done: ActedData["items"] = [];
     const restore: RestoreItem[] = [];
@@ -2458,7 +2471,9 @@ export function createWorker(ctx: WorkerContext): Worker {
       if ("text" in step) {
         // 刚在这一句里做完的又说了一遍，不用再说没找到
         if (step.do !== "stop" && step.ask === undefined && done.some((item) => sharedWords(step.name, item.title) > 0)) continue;
-        if (!extra.includes(step.text)) extra.push(step.text);
+        // 说的是刚才还没建起来的那条：不是没找到，是不盯了
+        const text = step.do === "stop" && step.ask === undefined && dropped !== null && (sharedWords(dropped, step.name) > 0 || /^(?:它|[那这][个条款])/.test(step.name)) ? "好，先不盯了。" : step.text;
+        if (!extra.includes(text)) extra.push(text);
         if (step.ask !== undefined) asks.push({ do: step.do, ids: step.ask });
         continue;
       }

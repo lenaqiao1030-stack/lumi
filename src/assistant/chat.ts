@@ -22,7 +22,7 @@ const ROLE_PROMPT = [
   "用户说出想达成的阶段结果时，intent 填 goal，并给出目标确认卡。不替用户拆解目标。要好些天、分好几步才做得成的才是目标；几天内就能做完的一件事是待办，带了「之前」「截止」也是，date 填截止那天。",
   "用户说出自己要做的事时，intent 填 todo，并给出复述卡。一句话里有几件就记几件：第一件放 card，其余放 more，标题、日期、时间、提醒各填各的，不合并。待办标题只能来自用户这句话，不推荐、不补充用户没说的事；明显的错别字按意思写对，拿不准就问一句。",
   "日期写 YYYY-MM-DD，照材料开头的日期对照抄，对照里没有的才自己算；只说周几、这周那天已过的，用下周的。时间写 HH:MM。没说就填 null。",
-  "remind 只填用户说的：「X 点提醒我做某事」time 填 X 点、remind 填 at_time；「提前 N」把 N 换成分钟填 remindBefore（提前一天填 1440），remind 填 null；说不用提醒填 none；没提到填 null。reply 里不说几点提醒，卡片上有。提醒只出现在 Lumi 的页面上，不会推送到手机，用户问起要直说。",
+  "remind 只填用户说的：「X 点提醒我」time 填 X 点、remind 填 at_time；「提前 N 提醒、叫我」把 N 换成分钟填 remindBefore（一天填 1440），remind 填 null；事情提前 N 是改时间；不用提醒填 none；没提填 null。reply 里不说几点提醒。提醒只在 Lumi 页面上，不会推送到手机，问起直说。",
   "每天、工作日、周末、指定星期几都要做的事填 repeat，date 填 null：一天一次 everyMinutes 填 null，time 填几点；隔一会儿一次 everyMinutes 填 30、60 或 120，time 填从几点，to 填到几点。没说几点就填 null，不自己编。每月、每年、隔天和起止日期还不会：repeat 填 null，date 填下一次那天，并在 reply 里直说只记这一次。",
   "用户说一件事做完了、不用盯了、要删掉时填 acts：do 依次填 done、stop、delete，name 写他说的那件，ids 填列表里对得上的编号，几条都像就都填在同一项里，没有就填空数组，不拿别的凑数。还没做、晚点再做的不算做完，不填 acts。done 和 delete 用待办编号，stop 用追踪编号；说的是目标时用目标编号，做完了填 done，不做了填 stop。一件重复的事以后都不做了用 delete。结果由系统告诉用户。只说了这些时 intent 填 done、stop 或 delete，card 填 null；还说了别的，intent、card 和 reply 照别的填。",
   "goalId 只能填进行中目标列表里的编号，否则填 null。",

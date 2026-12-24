@@ -431,7 +431,7 @@ function buildCloud(): CloudHandler | null {
   setInterval(purge, 12 * HOUR).unref();
   setInterval(() => void handler.sweep(), 60_000).unref();
   if (env.LUMI_DAILY_ROUND_ENABLED === "true") {
-    const daily = createDailyRound({ db, lookAfter: (id, work) => handler.lookAfter(id, work), count: (id) => signals.tally(id), now, log, paused: stuck, shaky, crowded: () => pressure.high() });
+    const daily = createDailyRound({ db, lookAfter: (id, work) => handler.lookAfter(id, work), count: (id) => signals.tally(id), now, log, paused: stuck, shaky, crowded: () => pressure.high() || providers.talking() });
     round = daily;
     void daily.tick();
     setInterval(() => void daily.tick(), 60_000).unref();

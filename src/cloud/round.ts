@@ -25,7 +25,7 @@ const SOON_MINUTES = 11;
 const MAX_HELD_STEP = 3;
 /** 一直出错时一天最多跑几趟；因为模型停着没做成的不算 */
 const MAX_PASSES = 8;
-/** 处理器忙的时候，下一位最多再等这么久 */
+/** 处理器忙、有人在说话的时候，下一位最多再等这么久 */
 const YIELD_MS = MINUTE;
 
 export interface RoundOptions {
@@ -37,7 +37,7 @@ export interface RoundOptions {
   paused?: () => boolean;
   /** 主模型停过、还没试成：一次只照看一位，免得几位一起白试 */
   shaky?: () => boolean;
-  /** 处理器忙不过来：先让说话的人 */
+  /** 处理器忙不过来，或者有人正在等回答：先让说话的人 */
   crowded?: () => boolean;
   /** 顺便重算这位访客每天那几个数，一天一次；不会抛错 */
   count?: (visitorId: string) => Promise<void>;

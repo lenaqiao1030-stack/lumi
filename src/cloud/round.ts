@@ -20,7 +20,9 @@ const VISITOR_MS = 10 * MINUTE;
 const POLL_MS = 200;
 /** 别的实例占着、备资料没做成：隔这么久再看一趟 */
 const SOON_MINUTES = 11;
-/** 一直出错时一天最多跑几趟 */
+/** 模型一直停着：越隔越久再来，最长是 SOON_MINUTES 的几倍 */
+const MAX_HELD_STEP = 3;
+/** 一直出错时一天最多跑几趟；因为模型停着没做成的不算 */
 const MAX_PASSES = 8;
 
 export interface RoundOptions {
@@ -30,6 +32,8 @@ export interface RoundOptions {
   log: (text: string) => void;
   /** 主模型停着：先不替大家看，过一会儿再来 */
   paused?: () => boolean;
+  /** 主模型停过、还没试成：一次只照看一位，免得几位一起白试 */
+  shaky?: () => boolean;
   concurrency?: number;
   visitorMs?: number;
   pollMs?: number;
@@ -65,6 +69,11 @@ export function createDailyRound(options: RoundOptions): DailyRound {
   let day = "";
   let passes = 0;
   let nextPassMs = 0;
+  /** 这一趟有人因为模型停着没看成；连着几趟都这样 */
+  let held = false;
+  let heldPasses = 0;
+  /** 今天已经试过、没成的：排到后面，先看还没试过的 */
+  const tried = new Set<string>();
   /** 今天最后一行日志写的是不是「做完了」；null 是今天还没写过 */
   let loggedFinished: boolean | null = null;
   let running = false;
@@ -73,6 +82,11 @@ export function createDailyRound(options: RoundOptions): DailyRound {
 
   function retryAt(minutes: number): void {
     nextPassMs = Math.min(nextPassMs, nowMs() + minutes * MINUTE);
+  }
+
+  function hold(): void {
+    held = true;
+    retryAt(SOON_MINUTES * Math.min(MAX_HELD_STEP, heldPasses + 1));
   }
 
   async function wait(session: CloudSession): Promise<boolean> {
@@ -93,19 +107,20 @@ export function createDailyRound(options: RoundOptions): DailyRound {
     const before = await read();
     if (before.owed(0)) {
       if (stopped) return;
-      if (options.paused?.() === true) return retryAt(SOON_MINUTES);
+      if (options.paused?.() === true) return hold();
       if (claimedByOther(before.claim, options.now(), null)) return retryAt(SOON_MINUTES);
       caring.add(visitorId);
       const since = options.now().toISOString();
       try {
         await options.lookAfter(visitorId, async (session) => {
-          if (!(await session.catchUp())) return retryAt(SOON_MINUTES);
+          if (!(await session.catchUp())) return options.paused?.() === true ? hold() : retryAt(SOON_MINUTES);
           const finished = await wait(session);
           const done = session.tally(since);
           sum.visitors += 1;
           sum.watches += done.watches;
           sum.changed += done.changed;
           sum.failed += done.failed + (finished ? 0 : 1);
+          if (done.failed > 0) tried.add(visitorId);
         });
       } finally {
         caring.delete(visitorId);
@@ -135,15 +150,22 @@ export function createDailyRound(options: RoundOptions): DailyRound {
   async function pass(startedMs: number): Promise<void> {
     sum = { visitors: 0, watches: 0, changed: 0, failed: 0, modelCalls: 0, searches: 0, costMicros: 0 };
     nextPassMs = Number.POSITIVE_INFINITY;
-    const queue = await options.db.recentVisitors(new Date(nowMs() - SEEN_WITHIN_DAYS * 24 * 60 * MINUTE).toISOString());
+    held = false;
+    const recent = await options.db.recentVisitors(new Date(nowMs() - SEEN_WITHIN_DAYS * 24 * 60 * MINUTE).toISOString());
+    const queue = [...recent.filter((id) => !tried.has(id)), ...recent.filter((id) => tried.has(id))];
+    let active = 0;
     const worker = async (): Promise<void> => {
       for (let id = queue.shift(); id !== undefined && !stopped; id = queue.shift()) {
+        while (active > 0 && options.shaky?.() === true && !stopped) await pause(options.pollMs ?? POLL_MS);
+        active += 1;
         try {
           await care(id);
         } catch {
           // 一位访客出错不影响下一位；过一会儿再试
           sum.failed += 1;
           retryAt(SOON_MINUTES);
+        } finally {
+          active -= 1;
         }
       }
     };
@@ -162,6 +184,8 @@ export function createDailyRound(options: RoundOptions): DailyRound {
       if (day !== localDate(now)) {
         day = localDate(now);
         passes = 0;
+        heldPasses = 0;
+        tried.clear();
         loggedFinished = null;
         nextPassMs = 0;
       }
@@ -171,6 +195,8 @@ export function createDailyRound(options: RoundOptions): DailyRound {
       const startedMs = Date.now();
       try {
         await pass(startedMs);
+        heldPasses = held ? heldPasses + 1 : 0;
+        if (held) passes -= 1;
       } catch {
         // 名单没读到：也算一趟，数据库一直不通时不会整天重试
         nextPassMs = nowMs() + 5 * MINUTE;

@@ -1,5 +1,6 @@
 import type { ModelClient } from "../agent/index.js";
 import { buildContext } from "./harness/context.js";
+import { cutReply } from "./cut-reply.js";
 import { runAssistant, type CallDeps } from "./harness/call.js";
 import type { ChatJobInput } from "../pa/chat.js";
 import { chatOutputSchema, type ChatOutput } from "../schemas/chat.js";
@@ -84,7 +85,7 @@ function taskText(input: ChatJobInput): string {
   ].join("\n");
 }
 
-export async function runChat(input: ChatJobInput, deps: CallDeps & { quota?: Pick<QuotaGate, "blocked" | "why" | "closed"> }): Promise<ChatResult> {
+export async function runChat(input: ChatJobInput, deps: CallDeps & { quota?: Pick<QuotaGate, "blocked" | "why" | "closed" | "ended"> }): Promise<ChatResult> {
   // 失败会变成文字往外传，所以在模型这一层记住最后一次原来的错误
   let last: unknown = null;
   const model: ModelClient = {
@@ -117,13 +118,15 @@ export async function runChat(input: ChatJobInput, deps: CallDeps & { quota?: Pi
     now: deps.now(),
     rules: deps.rules,
   });
-  const result = await runAssistant(context, chatOutputSchema, callDeps);
+  const result = await runAssistant(context, chatOutputSchema, callDeps, cutReply);
   const tokens = result.usage.inputTokens + result.usage.outputTokens;
   if (result.ok) return { ok: true, output: result.value, tokens };
   const detail = result.detail.length === 0 ? "" : ` ${result.detail}`;
   const failed = { ok: false as const, error: `${result.reason}${detail}`, tokens };
   if (deps.quota?.blocked(last) === true) return { ...failed, blocked: await deps.quota.why(last) };
   if (deps.quota?.closed?.(last) === true) return { ...failed, closed: true };
+  // 邀请停用或到期：页面这时已经打不开，恢复以后看到的是「没接住」，不是用完了
+  if (deps.quota?.ended?.(last) === true) return { ...failed, down: true };
   if (isModelBusy(last)) return { ...failed, busy: true };
   return result.reason === "timeout" || isModelDown(last) ? { ...failed, down: true } : failed;
 }

@@ -5,7 +5,7 @@ import type { CloudAccess } from "./access.js";
 import type { Budget } from "./budget.js";
 import type { CloudDb, Visitor } from "./db.js";
 import { CODE_ELSEWHERE, endedVisit, exitedVisit, holdsOther, removeByRecovery, seeDemo, sendInviteEnded } from "./ended.js";
-import { cloudBar, deletePage, inviteFullPage, invitePage, notePage, quotaPage, recoverEndedPage, recoverPage, recoveryCodePage } from "./pages.js";
+import { brokenPage, cloudBar, deletePage, inviteFullPage, invitePage, notePage, quotaPage, recoverEndedPage, recoverPage, recoveryCodePage } from "./pages.js";
 import { SESSION_PORT, type CloudSession } from "./session.js";
 import { COOKIE, first, hashToken, HTML, INVITE, namedCookie, placeOf, readBody, readCookie, SEE_DEMO_PATH, send, TOKEN, type Handler, type Place } from "./web.js";
 
@@ -411,11 +411,13 @@ export function createCloudHandler(options: CloudOptions): CloudHandler {
       }
       if (visitor !== null && token !== null) return await visit(visitor, token, secure, publicOrigin, req, res);
       if (ended !== null) return await endedVisit({ why: ended.why, place, req, res, demo: options.demo, remove: () => remove(ended.id) });
-      if (token !== null && known === null && options.access !== undefined) return await exitedVisit(place, req, res, options.demo);
+      // 删完以后 cookie 也清了，旧标签页里再点一次删除同样说清楚
+      const deletedTwice = token === null && method === "POST" && pathname === "/my-data/delete";
+      if ((token !== null || deletedTwice) && known === null && options.access !== undefined) return await exitedVisit(place, req, res, options.demo);
       if (pathname === SEE_DEMO_PATH) return seeDemo(place, res);
     } catch (error) {
       note({ event: "page_unavailable", page: pageKind(method, pathname), ...errorFacts(error) });
-      return send(res, 503, { ...HTML, "retry-after": "10" }, notePage("暂时打不开", "Lumi 这边出了点问题，你的数据没有丢。请过一会儿再试。"));
+      return send(res, 503, { ...HTML, "retry-after": "10" }, brokenPage(place));
     }
     await options.demo(req, res);
   }

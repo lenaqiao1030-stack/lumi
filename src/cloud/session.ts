@@ -15,11 +15,12 @@ import { newBriefingId } from "../pa/ids.js";
 import { CATCH_UP_FILES, owedToday, readCatchUpData } from "../pa/catch-up.js";
 import { parseRules } from "../pa/rules.js";
 import { createUndoRegistry } from "../pa/undo.js";
-import { briefingsFileSchema, jobsFileSchema } from "../schemas/index.js";
+import { briefingsFileSchema, jobsFileSchema, messagesFileSchema, stopsFileSchema } from "../schemas/index.js";
 import type { AppRequest, AppResponse } from "../server/handler.js";
 import { createFileStore, type FsLike } from "../store/index.js";
 import type { SearchProvider } from "../tools/index.js";
 import { CloudDbConflictError, type CloudDb, type LoadedFiles, type SharedReport } from "./db.js";
+import { TALK_FILE, mergeTalk } from "./merge-talk.js";
 import { reportIdOf, type SharedReports } from "./reports.js";
 
 /** 一位访客的 Lumi：数据先放内存，改动随后存进数据库；下次打开从数据库读回来。 */
@@ -27,6 +28,11 @@ import { reportIdOf, type SharedReports } from "./reports.js";
 export const SESSION_PORT = 4173;
 const SAVE_DELAY_MS = 400;
 const SAVE_RETRY_MS = 5_000;
+/** 收起时没存上：隔这么久再试，一直试到时限；平时收起最多试这么久 */
+const LAST_SAVE_RETRY_MS = 300;
+const LAST_SAVE_MS = 1_500;
+/** 补对话时又被别处抢先，最多再来几次 */
+const RESCUE_TRIES = 5;
 /** 模型调用记录只留在内存里，不存进数据库 */
 const NOT_SAVED = /^data\/traces\//;
 
@@ -90,6 +96,8 @@ export interface SessionOptions {
   graceMs?: () => number;
   /** 主模型停着：后台的检查先不开始 */
   paused?: () => boolean;
+  /** 今天对方坏的次数太多，不再替这位发请求 */
+  tooManyFailures?: () => boolean;
   /** 打开时如果别的实例正在答，最多等这么久、多久看一次；测试用 */
   handover?: { waitMs: number; pollMs: number };
   /** 不是访客自己打开的：不更新「最近来过」 */
@@ -163,7 +171,11 @@ export async function openCloudSession(options: SessionOptions): Promise<CloudSe
   let closing = false;
   const holder = randomBytes(8).toString("hex");
   let claimedUntil = 0;
-  let owe: () => number = () => 0;
+  /** 上一次存好时的对话 */
+  let savedTalk = files.get(TALK_FILE);
+  /** 做到一半邀请停用或到期了：等这位访客下次能打开页面再接着做 */
+  let ended = false;
+  let owe: (lifted?: readonly string[]) => number = () => 0;
   let leave: () => void = () => {};
   let markStarted: () => void = () => {};
   const started = new Promise<void>((resolve) => {
@@ -190,10 +202,12 @@ export async function openCloudSession(options: SessionOptions): Promise<CloudSe
       try {
         const saved = await options.db.saveVersionedFiles(options.visitorId, changed);
         for (const [path, version] of saved) versions.set(path, version);
+        savedTalk = changed.get(TALK_FILE)?.content ?? savedTalk;
         storage = dirty.size === 0 ? "saved" : "saving";
       } catch (error) {
         for (const path of paths) dirty.add(path);
         if (error instanceof CloudDbConflictError) {
+          if (await rescueTalk().catch(() => false)) continue;
           storage = "conflict";
           return false;
         }
@@ -203,6 +217,34 @@ export async function openCloudSession(options: SessionOptions): Promise<CloudSe
       }
     }
     return true;
+  }
+
+  /**
+   * 别处也在说话，这次没存上：把这边新说的、新答的补进最新的对话。
+   * 别处只动了对话、这边也只加了新的，返回 true，其余的接着存；不然只补对话，这一份要重新打开。
+   */
+  async function rescueTalk(): Promise<boolean> {
+    for (let count = 0; count < RESCUE_TRIES; count += 1) {
+      const latest = await options.db.loadVersionedFiles(options.visitorId);
+      const merged = mergeTalk(savedTalk, files.get(TALK_FILE), latest.files.get(TALK_FILE));
+      const newer = [...latest.versions].filter(([path, version]) => version > (versions.get(path) ?? 0)).map(([path]) => path);
+      const content = `${JSON.stringify(messagesFileSchema.parse({ version: 1, items: merged.items }), null, 2)}\n`;
+      const version = latest.versions.get(TALK_FILE) ?? 0;
+      if (merged.onlyAdded && newer.length > 0 && newer.every((path) => path === TALK_FILE)) {
+        versions.set(TALK_FILE, version);
+        savedTalk = latest.files.get(TALK_FILE);
+        put(TALK_FILE, content);
+        return true;
+      }
+      if (merged.added === 0) return false;
+      try {
+        await options.db.saveVersionedFiles(options.visitorId, new Map([[TALK_FILE, { content, expectedVersion: version }]]));
+        return false;
+      } catch (error) {
+        if (!(error instanceof CloudDbConflictError)) throw error;
+      }
+    }
+    return false;
   }
 
   function flush(): Promise<boolean> {
@@ -292,6 +334,14 @@ export async function openCloudSession(options: SessionOptions): Promise<CloudSe
   const listening = new Promise<(req: AppRequest) => Promise<AppResponse>>((resolve) => {
     resolveHandler = resolve;
   });
+  const quota: QuotaGate | undefined = options.quota === undefined ? undefined : {
+    ...options.quota,
+    ended(error) {
+      const hit = options.quota?.ended?.(error) === true;
+      if (hit) ended = true;
+      return hit;
+    },
+  };
   const deps: CliDeps = {
     env: { ...options.env, LUMI_PORT: String(SESSION_PORT) },
     stdout: () => {},
@@ -317,7 +367,12 @@ export async function openCloudSession(options: SessionOptions): Promise<CloudSe
     undo,
     hosted: {
       recheck: options.recheck,
-      quota: options.quota,
+      quota,
+      tooManyFailures: options.tooManyFailures,
+      async saveFirst() {
+        await flush();
+        return storage !== "conflict";
+      },
       turns: options.turns,
       outputTokens: SESSION_OUTPUT_TOKENS,
       onStart(run, stopStarting) {
@@ -377,15 +432,29 @@ export async function openCloudSession(options: SessionOptions): Promise<CloudSe
     return true;
   }
 
+  const stopped = (): string[] => store.read("stops", stopsFileSchema, { version: 1, items: [] }).items.map((item) => item.targetId);
+
+  /** 之前额度不够停下的：现在够了，就都可以接着做 */
+  async function liftable(): Promise<string[]> {
+    if (options.quota?.enough === undefined || stopped().length === 0) return [];
+    return (await options.quota.enough().catch(() => false)) ? stopped() : [];
+  }
+
   async function catchUpOnce(): Promise<boolean> {
-    if (closing || busy() || owedToday(readCatchUpData(store, "me"), options.now(), rules).length === 0) return true;
+    if (closing || ended || busy()) return true;
+    const lifted = await liftable();
+    if (closing || busy()) return true;
+    if (lifted.length === 0 && owedToday(readCatchUpData(store, "me"), options.now(), rules).length === 0) return true;
     if (options.paused?.() === true) return false; // 模型连不上时先不开始，下一分钟再看
     try {
       if (!(await claim())) return false;
     } catch {
       return false; // 被别人抢先，或数据库暂时不通：下一分钟再看
     }
-    if (!closing) owe();
+    if (closing) return true;
+    // 先去掉「停在这里」，再算还欠什么：今天已经查过的不会再查
+    if (lifted.length > 0) store.write("stops", stopsFileSchema, { version: 1, items: [] });
+    owe(lifted);
     return true;
   }
 
@@ -416,6 +485,11 @@ export async function openCloudSession(options: SessionOptions): Promise<CloudSe
       const state = await options.reports.todayState();
       if (state?.status === "failed") showFailed(state.day);
       newsWriting = state?.status === "generating";
+      if (ended || stopped().length > 0) {
+        // 能走到这里，邀请就是开着的。额度够了先去掉「停在这里」，这一眼看到的就是对的
+        ended = false;
+        await catchUp();
+      }
       return handler(req);
     },
     busy,
@@ -453,9 +527,13 @@ export async function openCloudSession(options: SessionOptions): Promise<CloudSe
       if (claimedUntil > options.now().getTime()) put(CLAIM_FILE, claimText(options.now().getTime()));
       if (timer !== null) clearTimeout(timer);
       timer = null;
-      await flush();
+      const saveUntil = Math.max(deadline, Date.now() + LAST_SAVE_MS);
+      while (!(await flush()) && storage !== "conflict" && Date.now() < saveUntil) {
+        await new Promise((resolve) => setTimeout(resolve, LAST_SAVE_RETRY_MS));
+      }
       closed = true;
-      if (dirty.size > 0) await flush();
+      if (timer !== null) clearTimeout(timer);
+      timer = null;
     },
   };
 }

@@ -16,11 +16,14 @@ export interface WatchGroups {
   ended: Watch[];
 }
 
+/** failures：停下是因为今天对方坏的次数太多，不是额度用完。只在显示时换，存的还是 today */
+export type ShownStop = Omit<Stop, "reason"> & { reason: Stop["reason"] | "failures" };
+
 /** 正在做的、因为额度停下的；按追踪、待办或目标的编号找 */
 export interface LiveWork {
   /** 正在查或排着队 */
   checking: ReadonlySet<string>;
-  stops: readonly Stop[];
+  stops: readonly ShownStop[];
   /** 还在排队、没开始查的；也在 checking 里 */
   lining?: ReadonlySet<string>;
   /** 上一次备资料没查成的待办和目标 */
@@ -30,11 +33,12 @@ export interface LiveWork {
 export const NO_LIVE: LiveWork = { checking: new Set(), stops: [] };
 
 /** 额度不够停下的那句话；没停就是 null */
-export function stopLine(stops: readonly Stop[], targetId: string, now: Date): string | null {
+export function stopLine(stops: readonly ShownStop[], targetId: string, now: Date): string | null {
   const stop = stops.find((item) => item.targetId === targetId);
   if (stop === undefined) return null;
   if (stop.reason === "trial") return COPY.quotaTrial;
-  return localDate(new Date(stop.at)) === localDate(now) ? COPY.quotaToday : COPY.quotaAgain;
+  if (localDate(new Date(stop.at)) !== localDate(now)) return COPY.quotaAgain;
+  return stop.reason === "failures" ? COPY.quotaFailures : COPY.quotaToday;
 }
 
 /** 正在查、额度停下时先说这个；都不是就返回 null，照常写上一次的结果 */

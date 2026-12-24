@@ -1,7 +1,7 @@
-import type { Job, Run, Stop, Watch } from "../schemas/index.js";
+import type { Job, Run, Watch } from "../schemas/index.js";
 import { COPY } from "../server/copy.js";
 import { firstCheckOwed } from "./catch-up.js";
-import { latestLine, stopLine } from "./watch-view.js";
+import { latestLine, stopLine, type ShownStop } from "./watch-view.js";
 
 export type StepState = "done" | "doing";
 
@@ -64,7 +64,7 @@ export function firstCheckSteps(
   runs: readonly Run[],
   now: Date,
   waitMinutes: number,
-  stops: readonly Stop[] = [],
+  stops: readonly ShownStop[] = [],
   /** 打断的会自己接着查（真实版） */
   resumes = false,
   /** 还在排队、没开始 */

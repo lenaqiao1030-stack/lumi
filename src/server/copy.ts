@@ -289,6 +289,7 @@ export const COPY = {
   watchChecking: "正在查…",
   quotaTrial: "试用额度用完了，这条先停在这里。",
   quotaToday: "今天的额度用完了，明天接着查。",
+  quotaFailures: "今天连不上的次数太多，明天接着查。",
   quotaAgain: "之前的额度用完了，今天接着查。",
   watchToday: "今天",
   watchYesterday: "昨天",

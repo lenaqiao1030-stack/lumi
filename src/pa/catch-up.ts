@@ -49,7 +49,7 @@ function newest(runs: readonly Run[]): Run | undefined {
 }
 
 /** 第一次还没查完（中断了，或排着队就重启了）：不等 09:00，打开页面就接着查 */
-export function firstCheckOwed(watch: Watch, data: Pick<CatchUpData, "runs" | "jobs" | "stops">): boolean {
+export function firstCheckOwed(watch: Watch, data: Pick<CatchUpData, "runs" | "jobs"> & { stops?: readonly Pick<Stop, "targetId">[] }): boolean {
   return watch.status === "active"
     && !data.runs.some((run) => run.watchId === watch.id)
     && !(data.stops ?? []).some((stop) => stop.targetId === watch.id)

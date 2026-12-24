@@ -163,11 +163,12 @@ describe("P-60 对话先用快的模型", () => {
 
     const now = { ms: 0 };
     const lane = createFastLane({ now: () => new Date(now.ms), log: () => {} });
-    for (let count = 0; count < 2; count += 1) lane.leave(lane.enter() ?? "normal", "bad");
+    for (let count = 0; count < 2; count += 1) lane.leave(lane.enter() ?? { probe: null }, "bad");
     now.ms = 10 * MIN;
-    expect([lane.enter(), lane.enter()]).toEqual(["probe", null]);
-    lane.leave("probe", "unknown");
-    expect(lane.enter()).toBe("probe");
+    const probe = lane.enter();
+    expect([probe, lane.enter()]).toEqual([{ probe: 1 }, null]);
+    lane.leave(probe ?? { probe: null }, "unknown");
+    expect(lane.enter()).toEqual({ probe: 2 });
   });
 
   it("AC-4: 剩的钱占不下快的、占得下主模型就用主模型，不算快的坏了；两个都占不下才算用完", async () => {

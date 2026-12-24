@@ -42,7 +42,7 @@ export interface CheckJobInput {
 
 export type CheckRun =
   | { ok: true; output: CheckOutput; sources: { id: string; title: string; url: string }[]; tokens: number }
-  | { ok: false; error: string; tokens: number; blocked?: QuotaStop };
+  | { ok: false; error: string; tokens: number; blocked?: QuotaStop; ended?: true };
 
 export const CHECK_ROLE = [
   "判断查到的内容和这件事有没有关系。",

@@ -95,13 +95,21 @@ export function inviteEndedPage(why: Ended): string {
   return page(title, `<h1>${title}</h1><p>${text}</p><div class="acts">${DEMO_LINK}</div>`);
 }
 
-type Availability = Pick<UsageStatus, "state" | "tomorrow" | "guard">;
+type Availability = Pick<UsageStatus, "state" | "tomorrow" | "guard" | "tooManyFailures">;
+
+/** 我们这边出错了。删到一半出错，删没删成说不准 */
+export function brokenPage(place: { method: string; pathname: string }): string {
+  return place.method === "POST" && place.pathname.endsWith("/delete")
+    ? notePage("不确定删掉没有", "Lumi 这边出了点问题，请重新打开看看。内容还在的话，再删一次。")
+    : notePage("暂时打不开", "Lumi 这边出了点问题，你的数据没有丢。请过一会儿再试。");
+}
 
 /** 现在不能说话时的说明；看板照常能用 */
 export function quotaPage(status: Availability): string {
   const rest = "这句没有算进句数。看板上的待办和资料照常能看、能改。";
   if (status.guard !== undefined) return notePage("Lumi 暂时停用了", "Lumi 暂时停用了，我们在处理。看板上的待办和资料照常能看、能改。");
   if (status.state === "unknown") return notePage("现在说不了话", `过一会儿再试。${rest}`);
+  if (status.tooManyFailures === true) return notePage("今天连不上的次数太多", `明天再来。${rest}`);
   if (status.tomorrow === true) return notePage(status.state === "visitor" ? "今天先聊到这里" : "今天来的人有点多", `明天可以接着说。${rest}`);
   return notePage("这次试用聊到这里了", rest);
 }
@@ -169,6 +177,8 @@ export function cloudBar(left: number, status: Availability, storage: "saved" | 
     ? `还能说 ${String(left)} 句`
     : status.state === "unknown"
       ? "现在说不了话，稍后再试"
+      : status.tooManyFailures === true
+        ? "今天连不上的次数太多，明天再来"
       : status.tomorrow === true
         ? `今天先聊到这里，明天还能说 ${String(left)} 句`
         : "这次试用聊到这里了";

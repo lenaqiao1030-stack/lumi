@@ -15,6 +15,10 @@ const PAUSE_MS = 10 * 60 * 1000;
 const OVERLOAD_PAUSE_MS = 60_000;
 /** 主模型也连续用不了：停这么久，期间不再发请求 */
 export const MAIN_PAUSE_MS = 60_000;
+/** 去试还是不行，就停得更久：1、2、4 分钟，最长 5 分钟；试成一次就回到 1 分钟 */
+export const MAIN_PAUSE_MAX_MS = 5 * 60_000;
+/** 去试的那个这么久还没回，就放下一个去试；前一个不杀 */
+const PROBE_MS = 20_000;
 /** 快的最多等这么久，排队不算；一句话总共 90 秒，剩下的留给主模型 */
 const FAST_MS = 30_000;
 
@@ -44,42 +48,64 @@ export function parseChatModel(
   return invalid.length === 0 ? { rate, invalid } : { rate: null, invalid };
 }
 
-type Turn = "normal" | "probe";
+/** probe 是第几次去试；null 是平常发的 */
+export interface Turn {
+  readonly probe: number | null;
+}
 
-/** 全站共用：一个模型连续用不了就先停一阵，到点只放一个去试 */
+/** 全站共用：一个模型连续用不了就先停一阵，到点只放一个去试，20 秒没回再放下一个 */
 export interface FastLane {
   /** 返回 null 就是停着，不要发 */
   enter(): Turn | null;
   /** 现在发会被拦下；到点、还没人去试时是 false */
   paused(): boolean;
+  /** 停过、还没试成：这时发出去的多半不成 */
+  shaky(): boolean;
   leave(turn: Turn, result: "ok" | "bad" | "overloaded" | "unknown", why?: string): void;
 }
 
-export function createFastLane(options: { now: () => Date; log: (text: string) => void; pauseMs?: number; event?: string }): FastLane {
+export function createFastLane(options: { now: () => Date; log: (text: string) => void; pauseMs?: number; maxPauseMs?: number; event?: string }): FastLane {
   const pauseMs = options.pauseMs ?? PAUSE_MS;
   let fails = 0;
   let pausedUntil: number | null = null;
-  let probing = false;
-  const paused = (): boolean => pausedUntil !== null && (probing || options.now().getTime() < pausedUntil);
+  /** 连着几次去试都不行 */
+  let probesFailed = 0;
+  let probes = 0;
+  /** 正在试的最新一个，和它什么时候开始的 */
+  let probing: { id: number; since: number } | null = null;
+  const paused = (): boolean => {
+    if (pausedUntil === null) return false;
+    const at = options.now().getTime();
+    return at < pausedUntil || (probing !== null && at - probing.since < PROBE_MS);
+  };
   return {
     paused,
+    shaky: () => pausedUntil !== null,
     enter() {
-      if (pausedUntil === null) return "normal";
+      if (pausedUntil === null) return { probe: null };
       if (paused()) return null;
-      probing = true;
-      return "probe";
+      probes += 1;
+      probing = { id: probes, since: options.now().getTime() };
+      return { probe: probes };
     },
     leave(turn, result, why = "other") {
-      if (turn === "probe") probing = false;
       if (result === "ok") {
+        // 哪一个成了都算好了，包括等了很久才回的
         fails = 0;
+        probesFailed = 0;
         pausedUntil = null;
+        probing = null;
+        return;
       }
-      // 停下之前发出去、停下之后才失败的，不再往后延
-      if (result === "ok" || result === "unknown" || (turn === "normal" && pausedUntil !== null)) return;
+      const latest = turn.probe !== null && turn.probe === probing?.id;
+      if (latest) probing = null;
+      // 停下之前发出去、停下之后才失败的，和已经换了下一个去试的，不再往后延
+      if (result === "unknown" || (turn.probe === null ? pausedUntil !== null : !latest)) return;
       fails += 1;
-      if (result === "bad" && turn === "normal" && fails < FAILS_TO_PAUSE) return;
-      const ms = result === "overloaded" ? Math.min(pauseMs, OVERLOAD_PAUSE_MS) : pauseMs;
+      if (result === "bad" && turn.probe === null && fails < FAILS_TO_PAUSE) return;
+      if (turn.probe !== null) probesFailed += 1;
+      const longer = Math.max(pauseMs, Math.min(pauseMs * 2 ** probesFailed, options.maxPauseMs ?? pauseMs));
+      const ms = result === "overloaded" ? Math.min(pauseMs, OVERLOAD_PAUSE_MS) : longer;
       pausedUntil = options.now().getTime() + ms;
       options.log(JSON.stringify({ event: options.event ?? "chat_model_paused", minutes: ms / 60_000, reason: why }));
     },

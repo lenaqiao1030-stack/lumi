@@ -102,7 +102,7 @@ describe("pnpm lumi eval", () => {
     expect(model.requests).toHaveLength(8);
     expect(model.requests.every((request) => request.system === WRITER_SYSTEM_PROMPT)).toBe(true);
     expect(lines).toHaveLength(9);
-    expect(lines.slice(0, 8).every((line) => /^\S+ complete 写作 1 次 检查 \d+\/\d+ 数字 - \d+\.\d 秒$/.test(line))).toBe(true);
+    expect(lines.slice(0, 8).every((line) => /^\S+ complete 写作 1 次 检查 \d+\/\d+ 数字 - \d+\.\d 秒( 没过：.+)?$/.test(line))).toBe(true);
     expect(lines[8]).toContain("汇总");
     expect(saved).toBeTypeOf("string");
     const file = JSON.parse(saved ?? "") as {

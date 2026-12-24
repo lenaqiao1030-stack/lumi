@@ -36,4 +36,3 @@ export type {
   RoutingEvalObservation,
   RoutingEvalResult,
 } from "./model-routing.js";
-export { CHAT_CASES_PATH, parseChatCases, scoreChatCase, type ChatCase } from "./chat-cases.js";

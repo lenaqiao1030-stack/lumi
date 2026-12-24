@@ -4,7 +4,8 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 import { dirname } from "node:path";
 import { pathToFileURL } from "node:url";
 import type { AppRequest, AppResponse } from "../server/handler.js";
-import { runCli } from "./run.js";
+import { runEvalAgent } from "./eval-agent.js";
+import { runCli, type CliDeps } from "./run.js";
 
 const BODY_LIMIT = 16 * 1024;
 
@@ -170,8 +171,15 @@ function listen(opts: {
 
 const entry = process.argv[1];
 const launched = entry !== undefined && import.meta.url === pathToFileURL(entry).href;
+/** 评测只在这里接上：run.ts 还要打包进演示版，不带评测的代码 */
+function start(argv: string[], deps: CliDeps): Promise<number> {
+  const [command, ...rest] = argv;
+  if (command === "eval-agent" || command === "eval-compare") return runEvalAgent(command, rest, deps);
+  return runCli(argv, deps);
+}
+
 const code = launched
-  ? await runCli(process.argv.slice(2), {
+  ? await start(process.argv.slice(2), {
   env: process.env,
   stdout: (text) => {
     process.stdout.write(text);

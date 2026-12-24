@@ -20,6 +20,11 @@ export function isModelBusy(error: unknown): boolean {
   return error instanceof ModelHttpError && (error.status === 429 || error.status === 503) && error.errorType !== PROVIDER_NO_QUOTA;
 }
 
+/** 对方说自己太忙，不是我们问得太快 */
+export function isModelOverloaded(error: unknown): boolean {
+  return error instanceof ModelHttpError && error.errorType === "engine_overloaded_error";
+}
+
 /** 对方用不了：欠费、密钥或地址不对、对方出错、断网、超时。换一个模型可能就好；400 和看不懂的回答不算 */
 export function isModelDown(error: unknown): boolean {
   if (error instanceof ModelUnavailableError) return error.kind === "down";

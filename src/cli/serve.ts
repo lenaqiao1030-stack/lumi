@@ -38,8 +38,10 @@ import {
   clockFileSchema,
   defaultSettings,
   goalsFileSchema,
+  jobsFileSchema,
   materialsFileSchema,
   reportSchema,
+  runsFileSchema,
   settingsFileSchema,
   type Report,
   todosFileSchema,
@@ -253,6 +255,16 @@ export async function runServe(deps: CliDeps): Promise<number> {
   const caps = deps.hosted?.outputTokens;
   const capsFor = (kind: "check" | "material") => (caps === undefined ? {} : { researchOutputTokens: caps.research, maxOutputTokens: caps[kind] });
 
+  const turns = deps.hosted?.turns;
+  /** 排到了才开始。这件事从来没做成过，就是用户刚点的第一次 */
+  function inTurn<T>(jobId: string, signal: AbortSignal, run: () => Promise<T>): Promise<T> {
+    const targetId = store.read("jobs", jobsFileSchema, { version: 1, items: [] }).items.find((job) => job.id === jobId)?.targetId ?? null;
+    if (turns === undefined || targetId === null) return run();
+    const again = store.read("runs", runsFileSchema, { version: 1, items: [] }).items.some((item) => item.watchId === targetId)
+      || store.read("materials", materialsFileSchema, { version: 1, items: [] }).items.some((item) => item.todoId === targetId || item.goalId === targetId);
+    return turns.work({ targetId, first: !again, signal }, run);
+  }
+
   function appendTrace(jobId: string, line: string): void {
     if (!JOB_TRACE.test(jobId)) return;
     const path = `data/traces/${jobId}.jsonl`;
@@ -274,7 +286,7 @@ export async function runServe(deps: CliDeps): Promise<number> {
       : async (input: ListJobInput): Promise<ListRun> => {
           const execute =
             injectedList ??
-            ((item: ListJobInput) => withQuota(quota, { model: researchModel, writerModel: writingModel, search: chatSearch }, (clients) =>
+            ((item: ListJobInput) => inTurn(item.jobId, deps.signal, () => withQuota(quota, { model: researchModel, writerModel: writingModel, search: chatSearch }, (clients) =>
               runListJob(item, {
                 ...clients,
                 evidenceStore: deps.evidenceStore,
@@ -290,7 +302,7 @@ export async function runServe(deps: CliDeps): Promise<number> {
                 quota,
                 ...capsFor("material"),
                 onResearchContextStats: deps.onResearchContextStats,
-              })));
+              }))));
           const result = await execute(input);
           if (!traces.has(`data/traces/${input.jobId}.jsonl`)) {
             emitTrace(traceFor(input.jobId), () => clock.now(), {
@@ -314,7 +326,7 @@ export async function runServe(deps: CliDeps): Promise<number> {
       : async (input: BriefJobInput): Promise<BriefRun> => {
           const execute =
             injectedBrief ??
-            ((item: BriefJobInput) => withQuota(quota, { model: researchModel, writerModel: writingModel, search: chatSearch }, (clients) =>
+            ((item: BriefJobInput) => inTurn(item.jobId, deps.signal, () => withQuota(quota, { model: researchModel, writerModel: writingModel, search: chatSearch }, (clients) =>
               runBriefJob(item, {
                 ...clients,
                 evidenceStore: deps.evidenceStore,
@@ -330,7 +342,7 @@ export async function runServe(deps: CliDeps): Promise<number> {
                 quota,
                 ...capsFor("material"),
                 onResearchContextStats: deps.onResearchContextStats,
-              })));
+              }))));
           const result = await execute(input);
           if (!traces.has(`data/traces/${input.jobId}.jsonl`)) {
             emitTrace(traceFor(input.jobId), () => clock.now(), {
@@ -347,6 +359,7 @@ export async function runServe(deps: CliDeps): Promise<number> {
           return result;
         };
 
+  const signalOf = (hooks?: CheckProgressHooks): AbortSignal => (hooks?.signal === undefined ? deps.signal : AbortSignal.any([deps.signal, hooks.signal]));
   const injectedCheck = configured.ok ? readInjectedRunCheck(deps) : undefined;
   const runCheck =
     !configured.ok || researchModel === undefined || writingModel === undefined || chatSearch === undefined
@@ -354,7 +367,7 @@ export async function runServe(deps: CliDeps): Promise<number> {
       : async (input: CheckJobInput, hooks?: CheckProgressHooks): Promise<CheckRun> => {
           const result = await forwardRunCheck(
             injectedCheck,
-            (item, next) => withQuota(quota, { model: researchModel, writerModel: writingModel, search: chatSearch }, (clients) => {
+            (item, next) => inTurn(item.jobId, signalOf(next), () => withQuota(quota, { model: researchModel, writerModel: writingModel, search: chatSearch }, (clients) => {
               const checkDeps = {
                 ...clients,
                 evidenceStore: deps.evidenceStore,
@@ -362,7 +375,7 @@ export async function runServe(deps: CliDeps): Promise<number> {
                 resolveHost: deps.resolveHost,
                 rules: parsedRules.rules,
                 trace: traceFor(item.jobId),
-                signal: next?.signal === undefined ? deps.signal : AbortSignal.any([deps.signal, next.signal]),
+                signal: signalOf(next),
                 now: () => clock.now(),
                 secrets,
                 onProgress: next?.onProgress,
@@ -373,7 +386,7 @@ export async function runServe(deps: CliDeps): Promise<number> {
                 onResearchContextStats: deps.onResearchContextStats,
               };
               return recheck === undefined ? runCheckJob(item, checkDeps) : runRecheck(item, checkDeps, recheckNotes, recheck);
-            }),
+            })),
             input,
             hooks,
           );
@@ -455,14 +468,15 @@ export async function runServe(deps: CliDeps): Promise<number> {
               : chatModel;
             const key = input.auditTaskId ?? input.jobId;
             deps.hosted?.onChat(key, "started");
-            return runChat(input, {
+            const answer = () => runChat(input, {
               model: selected,
               rules: parsedRules.rules,
               trace: traceFor(input.jobId),
               now: () => clock.now(),
               quota: deps.hosted?.quota,
               ...(caps === undefined ? {} : { maxOutputTokens: caps.chat }),
-            }).finally(() => deps.hosted?.onChat(key, "finished"));
+            });
+            return (turns === undefined ? answer() : turns.chat(answer)).finally(() => deps.hosted?.onChat(key, "finished"));
           },
     runCheck,
     runBrief,
@@ -507,6 +521,7 @@ export async function runServe(deps: CliDeps): Promise<number> {
     newsForYou: deps.hosted !== undefined,
     newsWriting: deps.hosted?.newsWriting,
     newsOff: deps.hosted?.newsOff,
+    turns,
     rules: parsedRules.rules,
     worker,
     undoState: {

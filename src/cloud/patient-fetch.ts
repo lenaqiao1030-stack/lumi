@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { markCallRejected } from "../billing/call-boundary.js";
 import { PROVIDER_NO_QUOTA } from "../model/busy.js";
+import { askedWaitMs } from "./retry-after.js";
 
 /** 对方忙的时候等一下再试。在一次调用里面重试，所以只占一次预留。 */
 
@@ -22,18 +23,6 @@ function errorTypeOf(raw: string): string | null {
   } catch {
     return null;
   }
-}
-
-/** 对方说了等多久就听它的：Retry-After 是秒数或日期，X-RateLimit-Reset 是秒数或时间戳 */
-function askedWaitMs(headers: Headers): number | null {
-  const text = headers.get("retry-after") ?? headers.get("x-ratelimit-reset");
-  if (text === null || text.trim() === "") return null;
-  const value = Number(text);
-  const ms = Number.isNaN(value) ? Date.parse(text) - Date.now()
-    : value > 1e12 ? value - Date.now()
-    : value > 1e9 ? value * 1_000 - Date.now()
-    : value * 1_000;
-  return Number.isFinite(ms) ? Math.max(0, ms) : null;
 }
 
 /** 等的时候被取消或到了时限：上一次已经被拒绝，这一次还没发，所以不花钱 */

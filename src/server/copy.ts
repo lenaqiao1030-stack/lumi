@@ -217,8 +217,10 @@ export const COPY = {
   chatSend: "发送",
   chatThinking: "Lumi 正在想…",
   chatThinkingHard: "Lumi 正在苦思冥想…",
+  chatAhead: (ahead: number) => (ahead === 0 ? "现在人有点多，马上就到你…" : "现在人有点多，前面还有 " + String(ahead) + " 位…"),
   chatStuck: "这句我没想明白，卡住了。",
   stepPrepare: "Lumi 准备去查了…",
+  stepLining: "排队中，排到就开始查。",
   stepSearch: (pagesRead: number) =>
     pagesRead > 0 ? "Lumi 正在到处翻资料… 已看了 " + String(pagesRead) + " 个网页" : "Lumi 正在到处翻资料…",
   stepPagesSeen: (pagesRead: number) => "看了 " + String(pagesRead) + " 个网页",

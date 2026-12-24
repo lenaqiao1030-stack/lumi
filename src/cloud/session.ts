@@ -6,6 +6,7 @@ import type { ResearchContextAggregate } from "../assistant/harness/pipeline.js"
 import type { ResearchLimits } from "../assistant/harness/researcher.js";
 import type { ToolContextCompactionPolicy } from "../assistant/harness/tool-context.js";
 import type { QuotaGate } from "../assistant/quota.js";
+import type { Turns } from "../assistant/turns.js";
 import type { RecheckOptions } from "../assistant/recheck/index.js";
 import type { CliDeps } from "../cli/run.js";
 import type { ModelTask } from "../model/index.js";
@@ -37,8 +38,8 @@ export const SESSION_RESEARCH_LIMITS: ResearchLimits = { maxSearches: 4, pageCha
 /** 一次最多输出多少 token，思考算在内。线上思考调低以后最多用到 470（P-61） */
 export const SESSION_OUTPUT_TOKENS = { chat: 2_000, research: 2_000, check: 2_000, material: 3_000 } as const;
 
-/** 对话最多答这么久；比它早的「正在答」一定是中断了 */
-const CHAT_ALIVE_MS = 100_000;
+/** 对话最多排 75 秒、答 90 秒；比它早的「正在答」一定是中断了 */
+const CHAT_ALIVE_MS = 170_000;
 
 /** 谁在替这位访客做今天的事。存在访客自己的数据里，靠版本号保证同一时间只有一个实例在做 */
 export const CLAIM_FILE = "data/round.json";
@@ -107,6 +108,8 @@ export interface SessionOptions {
   recheck?: RecheckOptions;
   /** 传入才先看额度再开始检查、备资料和目标研究 */
   quota?: QuotaGate;
+  /** 人多时排队 */
+  turns?: Turns;
   reports: SharedReports;
   /** 没配早报钟点 */
   newsOff?: boolean;
@@ -315,6 +318,7 @@ export async function openCloudSession(options: SessionOptions): Promise<CloudSe
     hosted: {
       recheck: options.recheck,
       quota: options.quota,
+      turns: options.turns,
       outputTokens: SESSION_OUTPUT_TOKENS,
       onStart(run, stopStarting) {
         owe = run;

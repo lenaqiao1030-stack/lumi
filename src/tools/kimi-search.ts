@@ -1,7 +1,7 @@
 import type { SearchHit, SearchProvider } from "./search-provider.js";
 import { z } from "zod";
 import { ModelConfigError, joinEndpoint, redactSecret } from "../model/openai-compatible.js";
-import { markCallNotSent, markCallRejected } from "../billing/call-boundary.js";
+import { isCallNotSent, markCallNotSent, markCallRejected } from "../billing/call-boundary.js";
 
 export interface KimiSearchConfig {
   baseUrl: string;
@@ -90,7 +90,8 @@ function networkError(error: unknown, secret: string): SearchHttpError {
 }
 
 function rethrowTransport(error: unknown, signal: AbortSignal, secret: string): never {
-  if (signal.aborted) {
+  // 排着队没发出去的，照原样说
+  if (signal.aborted || isCallNotSent(error)) {
     throw error;
   }
   throw networkError(error, secret);

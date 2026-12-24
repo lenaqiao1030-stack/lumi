@@ -3,6 +3,7 @@ import { summarizeToolInput, type AgentEvent } from "./events.js";
 import { describeError, runPostToolUse, runPreToolUse } from "./hooks.js";
 import { resolveRunLimits, type Limits, type LimitsInput } from "./limits.js";
 import type { EventSink } from "./sinks.js";
+import { createTimeLimit, timedBy, type TimeLimit } from "./time-limit.js";
 import type {
   Hooks,
   Message,
@@ -34,6 +35,7 @@ interface RunState {
   maxTurns: number;
   clock: Clock;
   startedAt: number;
+  limit: TimeLimit;
   stop: { reason?: StopReason };
   abort(reason: StopReason, cause: unknown): void;
 }
@@ -230,21 +232,15 @@ async function executeWithTimeout(
   if (ctx.signal.aborted) {
     return errorOutput(ctx.signal.reason ?? new Error("aborted"));
   }
-  let execution: Promise<ToolOutput>;
-  try {
-    execution = tool.execute(input, ctx);
-  } catch (error) {
-    return errorOutput(error);
-  }
-  const timer = setTimeout(() => {
+  const limit = createTimeLimit(tool.timeoutMs, () => {
     controller.abort(new Error(`tool "${tool.name}" exceeded timeoutMs ${tool.timeoutMs}`));
-  }, tool.timeoutMs);
+  });
   try {
-    return await withSignal(ctx.signal, execution);
+    return await withSignal(ctx.signal, timedBy(limit, () => tool.execute(input, ctx)));
   } catch (error) {
     return errorOutput(error);
   } finally {
-    clearTimeout(timer);
+    limit.clear();
   }
 }
 
@@ -408,6 +404,11 @@ function unexecutedCalls(messages: readonly Message[]): ToolCall[] {
   return assistant.toolCalls.filter((call) => !answered.has(call.id));
 }
 
+/** 用了多久，不算排队的时间 */
+function outOfTime(state: RunState): boolean {
+  return state.clock.now().getTime() - state.startedAt - state.limit.heldMs() >= state.limits.maxDurationMs;
+}
+
 function haltReason(state: RunState): StopReason | undefined {
   if (state.stop.reason !== undefined) {
     return state.stop.reason;
@@ -416,7 +417,7 @@ function haltReason(state: RunState): StopReason | undefined {
     state.stop.reason = "aborted";
     return "aborted";
   }
-  if (state.clock.now().getTime() - state.startedAt >= state.limits.maxDurationMs) {
+  if (outOfTime(state)) {
     state.abort("timeout", new Error("run exceeded maxDurationMs"));
     return "timeout";
   }
@@ -430,7 +431,12 @@ export function runAgent(opts: RunOptions): Promise<RunResult> {
   const clock = opts.clock ?? { now: () => new Date() };
   const runController = new AbortController();
   const stop: { reason?: StopReason } = {};
+  // 不 unref:只挂在 AbortSignal 上、没有其他句柄时,unref 会让进程在超时触发前退出。
+  const limit = createTimeLimit(resolved.limits.maxDurationMs, () => {
+    state.abort("timeout", new Error("run exceeded maxDurationMs"));
+  });
   const state: RunState = {
+    limit,
     runId: opts.newRunId?.() ?? randomUUID(),
     signal: runController.signal,
     limits: resolved.limits,
@@ -447,16 +453,12 @@ export function runAgent(opts: RunOptions): Promise<RunResult> {
     },
   };
   const recorder = createRecorder(state.runId, clock, opts.sink);
-  // 不 unref:只挂在 AbortSignal 上、没有其他句柄时,unref 会让进程在超时触发前退出。
-  const timer = setTimeout(() => {
-    state.abort("timeout", new Error("run exceeded maxDurationMs"));
-  }, state.limits.maxDurationMs);
   const unlinkExternal = linkExternal(opts.signal, (cause) => {
     state.abort("aborted", cause);
   });
 
-  return runLoop(opts, messages, registry, state, recorder).finally(() => {
-    clearTimeout(timer);
+  return timedBy(limit, () => runLoop(opts, messages, registry, state, recorder)).finally(() => {
+    limit.clear();
     unlinkExternal();
   });
 }
@@ -495,7 +497,7 @@ async function runLoop(
     if (state.stop.reason !== undefined || state.signal.aborted) {
       return true;
     }
-    if (state.clock.now().getTime() - state.startedAt >= state.limits.maxDurationMs) {
+    if (outOfTime(state)) {
       return true;
     }
     return usage.inputTokens + usage.outputTokens > state.limits.maxTotalTokens;

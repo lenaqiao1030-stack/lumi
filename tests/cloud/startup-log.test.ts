@@ -64,6 +64,7 @@ describe("P-43 启动日志", () => {
       limits: { concurrency: 14, rpm: 95, search_qps: 3 },
       search_host: "search.example.com",
       pricing_policy: "price-table-1",
+      research: "lean",
       briefing: false,
       off: [],
     });
@@ -75,6 +76,12 @@ describe("P-43 启动日志", () => {
     const lines = await start({ LUMI_PROVIDER_CONCURRENCY: "38", LUMI_PROVIDER_RPM: "90", LUMI_SEARCH_QPS: "5" });
     expect(config(lines)).toMatchObject({ limits: { concurrency: 38, rpm: 90, search_qps: 5 } });
     expect((await start({ LUMI_PROVIDER_RPM: "0" })).join("")).toContain("LUMI_PROVIDER_RPM");
+  });
+
+  it("P-72 AC-6: 查资料的新查法默认开；填 false 回到一步步查，日志写明", async () => {
+    expect(config(await start({ LUMI_LEAN_RESEARCH_ENABLED: "true" }))).toMatchObject({ research: "lean" });
+    vi.restoreAllMocks();
+    expect(config(await start({ LUMI_LEAN_RESEARCH_ENABLED: "false" }))).toMatchObject({ research: "steps" });
   });
 
   it("AC-16: 开了备用模型和早报时一起写明；价格没配齐时编号是空的", async () => {
@@ -164,7 +171,7 @@ describe("P-65 可以不填的变量填 off 等于没填", () => {
     expect(config(lines)).toMatchObject({ candidate: { reasoning: "off" }, off: [] });
   });
 
-  it.each(["LUMI_RECHECK_ENABLED", "LUMI_DAILY_ROUND_ENABLED"])("AC-3: %s 不填是开着，填 off 报填错，不悄悄打开", async (name) => {
+  it.each(["LUMI_RECHECK_ENABLED", "LUMI_DAILY_ROUND_ENABLED", "LUMI_LEAN_RESEARCH_ENABLED"])("AC-3: %s 不填是开着，填 off 报填错，不悄悄打开", async (name) => {
     expect(said(await start({ [name]: "off" })).join("")).toContain(`不合法：${name}`);
   });
 

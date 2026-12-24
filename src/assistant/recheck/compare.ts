@@ -86,6 +86,11 @@ const SIGNAL = new RegExp(
   ].join("|"),
 );
 
+/** 这一句带不带日期、地点、价格、名额、状态这类字 */
+export function hasSignal(text: string): boolean {
+  return SIGNAL.test(text.normalize("NFKC").toLowerCase());
+}
+
 const STOP_PAIRS = new Set(["活动", "报名", "时间", "地点", "最新", "消息", "更新", "通知", "是否", "变化", "有没", "没有", "信息", "情况", "什么", "时候", "今年", "关于", "公告", "追踪", "日期", "截止", "名额", "进展"]);
 const STOP_WORDS = new Set(["the", "and", "for", "with", "from", "that", "this", "are", "was", "will", "any", "new", "news", "update", "updates", "latest", "date", "time", "when", "what", "about", "has", "have", "its"]);
 

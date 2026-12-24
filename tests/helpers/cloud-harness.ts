@@ -3,6 +3,7 @@ import type { AddressInfo } from "node:net";
 import { createBudget } from "../../src/cloud/budget.js";
 import type { Turns } from "../../src/assistant/turns.js";
 import type { RecheckOptions } from "../../src/assistant/recheck/index.js";
+import type { ResearchStats } from "../../src/assistant/harness/meter.js";
 import type { EvidenceStore } from "../../src/assistant/harness/evidence.js";
 import type { ToolContextCompactionPolicy } from "../../src/assistant/harness/tool-context.js";
 import type { CloudAccess } from "../../src/cloud/access.js";
@@ -132,6 +133,9 @@ export async function withCloud(
     onModelTask?: (task: ModelTask) => void;
     env?: Record<string, string | undefined>;
     researchContextCompaction?: ToolContextCompactionPolicy;
+    /** 代码先查、模型一次写出结论 */
+    leanResearch?: boolean;
+    onResearchDone?: (stats: ResearchStats) => void;
     now?: () => Date;
     maxSessions?: number;
     /** 换掉假模型，用来模拟没发出去或问得很慢 */
@@ -210,6 +214,8 @@ export async function withCloud(
         search: budget.wrapSearch(visitorId, "interactive", options.search ?? createDemoSearch()),
         evidenceStore: options.evidenceStore,
         researchContextCompaction: options.researchContextCompaction,
+        leanResearch: options.leanResearch,
+        onResearchDone: options.onResearchDone,
         reports: options.reports ?? NO_REPORTS,
         fetchImpl: options.fetchImpl ?? createDemoFetch(),
         recheck: options.recheck,

@@ -15,6 +15,7 @@ import {
   type ToolContextCompactionPolicy,
   type ToolContextCompactionStats,
 } from "./tool-context.js";
+import type { ResearchMeter } from "./meter.js";
 import { clipChars, emitTrace, emptyUsage, type TraceSink, type Usage } from "./trace.js";
 
 export type { ResearchPage } from "./context.js";
@@ -64,6 +65,8 @@ export interface ResearchDeps {
   researchOutputTokens?: number;
   /** 写结论最多输出多少 token；这里只用来估要留多少钱 */
   maxOutputTokens?: number;
+  /** 记账用；由流水线装上 */
+  meter?: Pick<ResearchMeter, "read">;
 }
 
 const PAGE_CHARS = 3000;
@@ -251,7 +254,8 @@ export async function runResearcher(request: unknown, deps: ResearchDeps): Promi
       const key = canonicalEvidenceUrl(input.url);
       if (successfulFetches.has(key)) return duplicateFetchOutput(substantiveEvidenceCount(pages));
       if (!(await canGoOn({ morePageBytes: NEXT_PAGE_BYTES }))) return moneyLimitOutput();
-      const output = await rawFetchTool.execute(input, ctx);
+      const fetchPage = (): Promise<ToolOutput> => rawFetchTool.execute(input, ctx);
+      const output = await (deps.meter === undefined ? fetchPage() : deps.meter.read(fetchPage));
       // 抓取失败不缓存，避免一次网络故障变成错误负缓存。
       if (output.isError !== true && stripFetchHeader(output.content).trim().length > 0) {
         successfulFetches.add(key);

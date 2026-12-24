@@ -1,6 +1,6 @@
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { briefOutputSchema } from "../../src/assistant/material.js";
 import { runServe } from "../../src/cli/serve.js";
 import type { CliDeps } from "../../src/cli/run.js";
@@ -184,6 +184,7 @@ describe("server goal list", () => {
 
     const ac = new AbortController();
     let runListInvoked = false;
+    const LIST_TRACE = /^data\/traces\/j_[a-z0-9]{12}\.jsonl$/;
     const harness = createServeDeps({
       signal: ac.signal,
       runList: async () => {
@@ -206,17 +207,20 @@ describe("server goal list", () => {
         if (token === undefined) throw new Error("缺少 csrf");
         await jumpNextDue(opts.handler, opts.port, token, "listdue00001");
         await jumpNextDue(opts.handler, opts.port, token, "listdue00002");
-        setTimeout(() => ac.abort(), 1000);
+        // 等到清单做完、过程写下来为止；慢的机器最多等 10 秒
+        void vi.waitFor(() => expect(runListInvoked && [...harness.written.keys()].some((path) => LIST_TRACE.test(path))).toBe(true), 10_000)
+          .catch(() => {})
+          .finally(() => ac.abort());
         return { close: async () => {} };
       },
     });
     const code = await runServe(harness);
     expect(code).toBe(0);
     expect(runListInvoked).toBe(true);
-    const tracePaths = [...harness.written.keys()].filter((path) => /^data\/traces\/j_[a-z0-9]{12}\.jsonl$/.test(path));
+    const tracePaths = [...harness.written.keys()].filter((path) => LIST_TRACE.test(path));
     expect(tracePaths.length).toBeGreaterThan(0);
     expect(DEFAULT_RULES.list.at).toBe("09:00");
-  });
+  }, 20_000);
 
   it("AC-15: P-12 速览行为不变(briefOutputSchema 仍拒绝空 recent)", () => {
     expect(

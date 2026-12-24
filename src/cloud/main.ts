@@ -37,6 +37,7 @@ import { createSteadyDb } from "./steady-db.js";
 import { createCloudHandler, type CloudHandler } from "./http.js";
 import { CHECK_MIN_COST_MICROS, createQuotaGate } from "./quota.js";
 import { createSharedReports } from "./reports.js";
+import { researchLog } from "./research-log.js";
 import { createDailyRound, type DailyRound } from "./round.js";
 import { SESSION_OUTPUT_TOKENS, openCloudSession } from "./session.js";
 
@@ -104,6 +105,8 @@ const envSchema = z.object({
   LUMI_RECHECK_ENABLED: z.enum(["true", "false"]).default("true"),
   LUMI_RECHECK_SEARCH_DAYS: z.coerce.number().int().min(1).max(30).default(3),
   LUMI_RECHECK_MAX_OUTPUT_TOKENS: z.coerce.number().int().min(200).max(8_192).default(2_000),
+  /** 查资料时代码先搜先读、模型一次写出结论；出问题时填 false，退回让模型一步步查 */
+  LUMI_LEAN_RESEARCH_ENABLED: z.enum(["true", "false"]).default("true"),
   /** 每天 09:00 后替没打开页面的访客看一遍；出问题时填 false，只在打开页面时补 */
   LUMI_DAILY_ROUND_ENABLED: z.enum(["true", "false"]).default("true"),
   /** 剩下的钱少于这么多，就不开始检查、备资料和目标研究 */
@@ -286,6 +289,10 @@ function buildCloud(): CloudHandler | null {
       unsafe_fallbacks: stats.unsafeFallbacks,
     }));
   };
+  const lean = env.LUMI_LEAN_RESEARCH_ENABLED === "true";
+  const researchAudit: NonNullable<Parameters<typeof openCloudSession>[0]["onResearchDone"]> = (stats) => {
+    log(researchLog(stats, { policy: moneyCostPolicy, modelId: env.LUMI_LLM_MODEL, cacheTtl: env.LUMI_LLM_PROVIDER === "kimi" ? "5m" : null }));
+  };
   const modelsFor = (visitorId: string | null, scope: "interactive" | "background") => {
     const providers: RoutedProvider[] = [{
       id: "original",
@@ -419,6 +426,8 @@ function buildCloud(): CloudHandler | null {
         evidenceStore,
         researchContextCompaction: contextCompaction.policy,
         onResearchContextStats: contextAudit,
+        leanResearch: lean,
+        onResearchDone: researchAudit,
         ...(env.LUMI_RECHECK_ENABLED === "false" ? {} : { recheck }),
         quota: createQuotaGate({
           status: () => budget.status(visitorId, "interactive"),
@@ -476,6 +485,7 @@ function buildCloud(): CloudHandler | null {
     limits: { concurrency: env.LUMI_PROVIDER_CONCURRENCY, rpm: env.LUMI_PROVIDER_RPM, search_qps: env.LUMI_SEARCH_QPS },
     search_host: new URL(env.LUMI_SEARCH_BASE_URL).host,
     pricing_policy: moneyCostPolicy?.id ?? null,
+    research: lean ? "lean" : "steps",
     briefing: env.LUMI_BRIEFING_UTC_HOUR !== undefined,
     // 填了 off、当成没填的变量
     off,

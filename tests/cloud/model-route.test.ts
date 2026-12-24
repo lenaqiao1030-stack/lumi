@@ -145,6 +145,7 @@ describe("P-76 先问便宜的，不行就换主模型", () => {
     ["停追踪却填了待办的编号", say("好。", { intent: "stop", acts: [{ do: "stop", name: "花展", ids: ["t_real"] }] }), "unknown_id"],
     ["要忘的那一行不存在", say("好。", { intent: "forget", forget: { lines: [9], contextIds: [] } }), "unknown_id"],
     ["说做了却没有要求任何动作", say("已完成：取蛋糕。"), "claim_without_action"],
+    ["用户说的是蛋糕，停的却是花展（P-77）", say("好。", { intent: "stop", acts: [{ do: "stop", name: "花展", ids: ["w_real"] }] }), "name_mismatch"],
   ])("AC-3: %s：同一句里换主模型重答，两笔各按各的价钱，只算一句话", async (_name, bad, reason) => {
     const world = await setup("cheap", { cheap: bad });
     expect(replyOf(await world.chat())).toBe("主模型答的。");

@@ -50,8 +50,8 @@ export type Message =
 /** 先问便宜的那类调用。chat 对话，research 查资料写结论，recheck 复查比对 */
 export type RouteKind = "chat" | "research" | "recheck";
 export type RouteChoice = "original" | "candidate";
-/** 回答本身不能用：格式不对、编号不存在、说做了却没要求动作、来源对不上 */
-export type ReplyProblem = "format" | "unknown_id" | "claim_without_action" | "source_mismatch";
+/** 回答本身不能用：格式不对、编号不存在、说做了却没要求动作、来源对不上、动的不是用户说的那件、没做完却标完成 */
+export type ReplyProblem = "format" | "unknown_id" | "claim_without_action" | "source_mismatch" | "name_mismatch" | "not_done";
 /** 为什么换另一家：回答不能用，或者对方用不了 */
 export type SwitchReason = ReplyProblem | "timeout" | "rate_limited" | "offline" | "error" | "paused";
 

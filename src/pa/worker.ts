@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import type { Limits, ModelClient } from "../agent/index.js";
 import type { CliDeps } from "../cli/run.js";
-import { chatOutputSchema, type ChatAct, type ChatOutput, type DraftTodo } from "../schemas/chat.js";
+import { chatOutputSchema, type ChatAct, type ChatOutput } from "../schemas/chat.js";
 import {
   briefingsFileSchema,
   clockFileSchema,
@@ -70,6 +70,7 @@ import type { Store } from "../store/index.js";
 import type { SearchProvider } from "../tools/index.js";
 import type { ClockOffset } from "./clock.js";
 import {
+  WHICH,
   acceptNoteCard,
   buildChatInput,
   citedCardSources,
@@ -95,6 +96,7 @@ import {
   readProgressCard,
   readStoredNote,
   readWatchCard,
+  readWhichCard,
   settleTodo,
   type ActedData,
   type ChatBuildData,
@@ -108,7 +110,9 @@ import {
 } from "./check.js";
 import { localDate } from "./clock.js";
 import { newBriefingId, newId } from "./ids.js";
-import { resolveTodo, resolveWatch } from "./acts.js";
+import { resolveActs } from "./acts.js";
+import { fitWatches, onlyFirstTime, withoutMemory } from "./chat-fix.js";
+import { pickFrom, saysNo, saysYes } from "./said.js";
 import { honestReply, type Claim } from "./honest.js";
 import { sharedWords } from "./match.js";
 import {
@@ -2286,11 +2290,20 @@ export function createWorker(ctx: WorkerContext): Worker {
     const raw = isRecord(payload.result) ? payload.result : {};
     const tokens = tokenCount(raw.tokens);
     const parsed = payload.ok ? chatOutputSchema.safeParse(raw.output) : null;
-    const output = parsed !== null && parsed.success ? parsed.data : null;
+    const answer = parsed !== null && parsed.success ? parsed.data : null;
+    const source = readMessages().items.find((item) => item.id === job.messageId);
+    const said = source?.text ?? "";
+    const picked = answer === null ? null : pickedAct(answer, source);
+    const output = answer === null ? null : picked !== null && "intent" in picked ? picked : fitAnswer(answer);
     replaceJob(finishJob(job, output !== null, tokens, iso));
     const messageId = allocate("c", new Set(readMessages().items.map((item) => item.id)));
     if (output === null) {
       appendMessage(lumiMessage(messageId, chatFailText(raw), job.id, null, iso));
+      succeed(event.id);
+      return;
+    }
+    if (picked !== null && "text" in picked) {
+      appendMessage(lumiMessage(messageId, picked.text, job.id, picked.card, iso));
       succeed(event.id);
       return;
     }
@@ -2301,11 +2314,9 @@ export function createWorker(ctx: WorkerContext): Worker {
       succeed(event.id);
       return;
     }
-    const source = readMessages().items.find((item) => item.id === job.messageId);
-    const said = source?.text ?? "";
     const progress = output.card?.kind === "progress" ? output.card.goalId : null;
     const post = postman(job.id, now);
-    const did = runActs(output.acts ?? [], progress, post, now);
+    const did = runActs(output.acts ?? [], said, source?.context?.id ?? null, progress, post, now);
     let answered: { message: Message; pending: boolean } | null = null;
     // 只说了做完、不用盯、删掉的，结果由上面说，模型写的那句不用
     if (output.intent !== "done" && output.intent !== "stop" && output.intent !== "delete") answered = postAnswer(output, source?.context ?? null, said, post, now);
@@ -2331,35 +2342,67 @@ export function createWorker(ctx: WorkerContext): Worker {
     };
   }
 
+  /** 刚问完是哪一件，用户只答「第二个」「是」「不是」：照刚才问的那几件办，不看模型填的编号 */
+  function pickedAct(answer: ChatOutput, source: Message | undefined): ChatOutput | { text: string; card: Message["card"] } | null {
+    if (source === undefined) return null;
+    const items = readMessages().items;
+    const asked = items.slice(0, items.findIndex((item) => item.id === source.id)).filter((item) => item.userId === ctx.userId && item.role === "lumi").at(-1);
+    const which = asked?.card?.kind === WHICH ? readWhichCard(asked.card.data) : null;
+    if (asked === undefined || which === null) return null;
+    if (saysNo(source.text)) return { text: "好，没有动。", card: null };
+    const yes = saysYes(source.text);
+    // 列了几件，只答「是」分不清是哪件：同一张单子再问一次
+    if (yes && which.ids.length > 1) return { text: ["是哪一条？说「第一个」「第二个」就行。", ...asked.text.split("\n").filter((line) => /^\d+\. /.test(line))].join("\n"), card: asked.card };
+    const picked = yes ? [0] : pickFrom(source.text, which.ids.length);
+    if (picked === null) return null;
+    const ids = picked.flatMap((index) => which.ids[index] ?? []);
+    // 问完以后，那件已经在看板上点掉了
+    const live = which.do === "stop"
+      ? readWatchesFile().items.filter((item) => item.userId === ctx.userId && item.status === "active")
+      : readTodos().items.filter((item) => item.userId === ctx.userId && item.status === "open");
+    if (!ids.some((id) => live.some((item) => item.id === id))) return { text: "这件已经不在进行中了，没有动。", card: null };
+    return { reply: answer.reply, intent: which.do, card: null, acts: ids.map((id) => ({ do: which.do, name: clip(source.text, 60), ids: [id] })) };
+  }
+
+  /** 同一句里内容一样的追踪只留一条 */
+  function fitAnswer(answer: ChatOutput): ChatOutput {
+    const mine = readWatchesFile().items.filter((watch) => watch.userId === ctx.userId);
+    return fitWatches(answer, (auto) => {
+      const link = linkAutoWatch(auto, readTodos().items, readGoals().items, ctx.userId);
+      return (link.todoId !== null || link.goalId !== null) && gateAutoWatch(auto, mine, chatRules().watch).ok;
+    });
+  }
+
   /** 做完了、不用盯了：对上一条就当场做，带撤销；删除先出确认卡。返回真的做了哪些 */
-  function runActs(acts: readonly ChatAct[], progressGoal: string | null, post: Post, now: Date): Set<Claim> {
+  function runActs(acts: readonly ChatAct[], said: string, entryId: string | null, progressGoal: string | null, post: Post, now: Date): Set<Claim> {
     const did = new Set<Claim>();
     const done: ActedData["items"] = [];
     const restore: RestoreItem[] = [];
     const extra: string[] = [];
+    const asks: { do: ChatAct["do"]; ids: string[] }[] = [];
     const removing: Todo[] = [];
     let ask = false;
-    for (const act of acts) {
-      if (act.ids.some((id) => done.some((item) => item.id === id))) continue;
-      if (act.do === "stop") {
-        const found = resolveWatch(act, readWatchesFile().items, ctx.userId);
-        if ("text" in found) {
-          extra.push(found.text);
-          continue;
-        }
-        restore.push(...endWatch(found.hit, found.hit.source === "auto" ? "removed" : "stopped", now));
-        done.push({ do: "stop", id: found.hit.id, title: found.hit.query, goalId: null });
+    const steps = resolveActs(acts, said, { userId: ctx.userId, todos: readTodos().items, watches: readWatchesFile().items, goals: readGoals().items, entryId, now });
+    for (const step of steps) {
+      if ("text" in step) {
+        // 刚在这一句里做完的又说了一遍，不用再说没找到
+        if (step.do !== "stop" && step.ask === undefined && done.some((item) => sharedWords(step.name, item.title) > 0)) continue;
+        if (!extra.includes(step.text)) extra.push(step.text);
+        if (step.ask !== undefined) asks.push({ do: step.do, ids: step.ask });
+        continue;
+      }
+      if (done.some((item) => item.id === step.hit.id)) continue;
+      if (step.do === "stop") {
+        // 停掉一件待办时，挂着的追踪可能已经一起停了
+        const watch = readWatchesFile().items.find((item) => item.id === step.hit.id && item.status === "active");
+        if (watch === undefined) continue;
+        restore.push(...endWatch(watch, watch.source === "auto" ? "removed" : "stopped", now));
+        done.push({ do: "stop", id: watch.id, title: watch.query, goalId: null });
         did.add("stop");
         continue;
       }
-      const found = resolveTodo(act, readTodos().items, ctx.userId, now);
-      if ("text" in found) {
-        // 刚在这一句里做完的又说了一遍，不用再说没找到
-        if (!done.some((item) => sharedWords(act.name, item.title) > 0)) extra.push(found.text);
-        continue;
-      }
-      const todo = found.hit;
-      if (act.do === "delete") {
+      const todo = step.hit;
+      if (step.do === "delete") {
         if (!removing.some((item) => item.id === todo.id)) removing.push(todo);
         continue;
       }
@@ -2394,7 +2437,9 @@ export function createWorker(ctx: WorkerContext): Worker {
       const text = [...lines, ...(ask ? [ASK_HOW] : [])].join("\n");
       post(text, { kind: "acted", status: "confirmed", data: { undoId, items: done }, resultIds: done.map((item) => item.id) });
     }
-    if (extra.length > 0) post(extra.join("\n"), null);
+    // 只问了一件事时，记下列的先后，用户答「第二个」才对得上
+    const which = asks.length === 1 ? asks[0] : undefined;
+    if (extra.length > 0) post(extra.join("\n"), which === undefined ? null : { kind: WHICH, status: "declined", data: which, resultIds: [] });
     if (removing.length > 0) {
       const watches = readWatchesFile().items;
       const materials = readMaterials();
@@ -2411,7 +2456,7 @@ export function createWorker(ctx: WorkerContext): Worker {
 
   /** 模型的回复和卡片。几件待办各出一张卡，再加一条「全部加入」 */
   function postAnswer(output: ChatOutput, context: Message["context"], said: string, post: Post, now: Date): { message: Message; pending: boolean } {
-    const drafts: DraftTodo[] = [...(output.card?.kind === "todo" ? [output.card] : []), ...(output.more ?? [])];
+    const drafts = withoutMemory([...(output.card?.kind === "todo" ? [output.card] : []), ...(output.more ?? [])], context?.kind === "news" || context?.kind === "material" ? null : (output.memory?.text ?? null));
     const taken = drafts.slice(0, TODOS_AT_ONCE);
     const left = drafts.slice(TODOS_AT_ONCE);
     const goals = readGoals().items;
@@ -2430,7 +2475,8 @@ export function createWorker(ctx: WorkerContext): Worker {
       return { message, pending: ids.length > 0 || (other?.card ?? null) !== null };
     }
     const only = cards[0];
-    return { message: post(output.reply + (only?.notes ?? []).join(""), only === undefined ? null : { kind: "todo", status: "pending", data: only.data, resultIds: [] }), pending: only !== undefined };
+    const first = only === undefined || only.data.repeat != null ? null : onlyFirstTime(output.reply, said, only.data.date === null ? null : nearLabel(only.data.date, null, now));
+    return { message: post((first ?? output.reply) + (only?.notes ?? []).join(""), only === undefined ? null : { kind: "todo", status: "pending", data: only.data, resultIds: [] }), pending: only !== undefined };
   }
 
   function cardLead(title: string, notes: readonly string[]): string {

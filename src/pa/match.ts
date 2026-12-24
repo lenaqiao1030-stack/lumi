@@ -8,7 +8,7 @@ function plain(text: string): string {
 const FILLER = /已经|不用|不要|不再|别再|完成|做完|搞定|好了|弄好|取消|删掉|删除|停掉|停止|盯了|追踪|提醒|待办|那条|这条|那件|这件|帮我|一下|今天|明天|后天|昨天/g;
 
 /** 中文按相邻两个字，英文和数字按整个词 */
-function pieces(text: string): Set<string> {
+export function pieces(text: string): Set<string> {
   const out = new Set<string>();
   for (const word of plain(text).match(/[a-z0-9]+|[^a-z0-9\s]+/g) ?? []) {
     if (/^[a-z0-9]+$/.test(word)) {

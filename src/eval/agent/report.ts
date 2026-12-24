@@ -92,7 +92,7 @@ const withCount = (item: Rate): string => (item.value === null ? "—" : `${pct(
 const yuan = (value: number): string => `${value.toFixed(value < 0.1 ? 4 : 2)} 元`;
 const seconds = (ms: number | null): string => (ms === null ? "—" : `${(ms / 1000).toFixed(1)} 秒`);
 const REASON: Record<SwitchReason, string> = {
-  format: "格式不对", unknown_id: "编号不存在", claim_without_action: "说做了却没有动作", source_mismatch: "来源对不上", timeout: "超过 20 秒", rate_limited: "被限流", offline: "断线", error: "报错", paused: "正停着",
+  format: "格式不对", unknown_id: "编号不存在", claim_without_action: "说做了却没有动作", source_mismatch: "来源对不上", name_mismatch: "不是用户说的那件", not_done: "还没做却标完成", timeout: "超过 20 秒", rate_limited: "被限流", offline: "断线", error: "报错", paused: "正停着",
 };
 function reasons(list: readonly SwitchReason[]): string {
   const counts = new Map<SwitchReason, number>();

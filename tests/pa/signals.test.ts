@@ -118,6 +118,22 @@ describe("P-75 重说率", () => {
     expect(turns("不是很急")).toMatchObject({ turnsRephrased: 0 });
   });
 
+  it.each(["是", "不是", "不是，是取蛋糕那件", "取包裹拿了"])("P-77 AC-3: Lumi 问是不是那一件，答「%s」是在回答，不算重说", (said) => {
+    const t = talk();
+    t.say(at(9), "包裹拿了", "done", [{ text: "是哪一条？说「第一个」「第二个」就行。\n1. 取包裹\n2. 寄包裹", card: { kind: "which", status: "declined", data: { do: "done", ids: ["t_a", "t_b"] } } }]);
+    t.say(at(9, 1), said, "answer");
+    expect(count(t.data)).toMatchObject({ cardsGiven: 0, turnsRephrased: 0 });
+  });
+  it("P-77 AC-7: 做不到但递了待办卡：确认了就算办成，没确认照旧能算重说", () => {
+    const run = (tap: boolean): number | undefined => {
+      const t = talk();
+      const [card = ""] = t.say(at(9), "给牙科打电话约时间", "refuse", [todo("给牙科打电话")]);
+      if (tap) t.confirm(at(9, 1), card);
+      t.say(at(9, 1, 30), "牙科打电话约时间呀", "refuse");
+      return count(t.data)?.turnsRephrased;
+    };
+    expect([run(true), run(false)]).toEqual([0, 1]);
+  });
   it("AC-3: 只有日子一样的两件事不算同一件", () => {
     expect(sameThing("周六下午三点看牙", "周六下午三点买猫粮")).toBe(false);
     expect(sameThing("周六去医院看牙", "周日去医院看牙")).toBe(true);

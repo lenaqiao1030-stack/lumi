@@ -1,10 +1,11 @@
 import type { ReplyProblem } from "../agent/index.js";
 import type { ChatJobInput } from "../pa/chat.js";
 import { claimsIn, type Claim } from "../pa/honest.js";
+import { namesAnother, saysNotDone } from "../pa/said.js";
 import type { ChatOutput, DraftTodo } from "../schemas/chat.js";
 
 /**
- * 格式对了，但代码一看就知道不对的回答：编号不存在，或者说做了却没有要求任何动作。
+ * 格式对了，但代码一看就知道不对的回答：编号不存在，说做了却没有要求任何动作，动的不是用户说的那件，用户说没做却标完成。
  * 只在先问便宜的模型时用，决定要不要换一家重答；存进数据前的核对照旧在 src/pa。
  */
 
@@ -63,7 +64,23 @@ function claimsNothingDone(output: ChatOutput, input: ChatJobInput): boolean {
   return sentences.some((sentence) => claimsIn(sentence.trim(), input.text, titles).some((claim) => !EARLIER[claim].test(earlier)));
 }
 
+/** 模型读错了用户那句话。要问用户是哪一件的不算 */
+function misread(output: ChatOutput, input: ChatJobInput): ReplyProblem | null {
+  const goal = (id: string | null): string[] => input.goals.filter((item) => item.id === id).map((item) => item.title);
+  const todos = input.todos.map((todo) => ({ id: todo.id, title: todo.title, about: [todo.title, ...goal(todo.goalId)] }));
+  const watches = (input.watches ?? []).map((watch) => ({
+    id: watch.id, title: watch.query, about: [watch.query, ...input.todos.filter((todo) => todo.id === watch.todoId).map((todo) => todo.title), ...goal(watch.goalId)],
+  }));
+  for (const act of output.acts ?? []) {
+    const hits = (act.do === "stop" ? watches : todos).filter((item) => act.ids.includes(item.id));
+    if (hits.length === 0) continue;
+    if (hits.every((item) => namesAnother(input.text, act.do, item.about))) return "name_mismatch";
+    if (act.do === "done" && hits.every((item) => saysNotDone(input.text, item.title))) return "not_done";
+  }
+  return null;
+}
+
 export function chatProblem(output: ChatOutput, input: ChatJobInput): ReplyProblem | null {
   if (hasUnknownId(output, input)) return "unknown_id";
-  return claimsNothingDone(output, input) ? "claim_without_action" : null;
+  return claimsNothingDone(output, input) ? "claim_without_action" : misread(output, input);
 }

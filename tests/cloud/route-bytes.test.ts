@@ -10,9 +10,9 @@ import type { ChatJobInput } from "../../src/pa/chat.js";
 import { parseRules } from "../../src/pa/rules.js";
 import { createFileStore } from "../../src/store/index.js";
 
-/** 指纹是在加分流之前的提交（part-32）上录的：三个开关都是 original、没配备用模型时，发出去的一个字节也不能变 */
+/** 指纹是在加分流之前的提交（part-32）上录的：三个开关都是 original、没配备用模型时，发出去的一个字节也不能变。对话那条在 P-77 改了提示词和材料，重新录过 */
 const BEFORE = {
-  chat: "11ff23944a1e5e51827ac14f734e9025",
+  chat: "2ca9813166ed29cb57a77f744e57eaea",
   check: "ef549aeddbda9c306b64853c0dda0720",
   recheck: "2ad6b7133528105a069e944ce6fa06f2",
 };

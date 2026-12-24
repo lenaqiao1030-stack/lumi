@@ -154,6 +154,8 @@ export const chatOutputSchema = z
     if (output.intent === "edit") return output.card?.kind === "edit";
     if (output.intent === "progress") return output.card?.kind === "progress";
     if (output.intent === "note") return output.card?.kind === "note";
+    // 直说做不到，同时递一张能做的待办卡
+    if (output.intent === "refuse" && output.card?.kind === "todo") return true;
     return output.card === null;
   }, { error: "intent 与卡片不匹配" });
 

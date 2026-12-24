@@ -9,6 +9,7 @@ export interface ResearchPage {
 
 export type BlockName =
   | "role"
+  | "today"
   | "about_you"
   | "memory"
   | "entry"
@@ -20,6 +21,8 @@ export type BlockName =
 export interface ContextInput {
   role: "assistant" | "writer";
   rolePrompt: string;
+  /** 一天才变一次的：排在最前面，同一天里说的每句话都能命中缓存 */
+  today?: string;
   aboutYou: string | null;
   memory: { text: string; updatedAt: string }[];
   entry: { label: string; text: string; untrusted: boolean } | null;
@@ -150,6 +153,8 @@ export function buildContext(input: ContextInput): BuiltContext {
   const pieces: Piece[] = [];
   const role = piece("role", input.rolePrompt);
   if (role !== null) pieces.push(role);
+  const todayPiece = piece("today", input.today ?? null);
+  if (todayPiece !== null) pieces.push(todayPiece);
   const aboutPiece = piece("about_you", about === null ? null : headed("关于你", about));
   if (aboutPiece !== null) pieces.push(aboutPiece);
   const memoryPiece = piece("memory", memoryText);

@@ -13,7 +13,7 @@ export function modelAttemptLog(
     cache_ttl: config.cacheTtl,
     pricing_policy: config.pricingPolicy,
     status: attempt.status,
-    // 从发出到收完，不含预留和结算；没有发出去是 null
+    // 从发出到收完，不含预留、结算和排队；没有发出去是 null
     latency_ms: attempt.latencyMs ?? null,
     // 写到输出上限被截断；没有回答时是 null
     truncated: attempt.status === "success" ? attempt.truncated === true : null,

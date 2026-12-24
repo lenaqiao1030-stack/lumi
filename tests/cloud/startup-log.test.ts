@@ -61,12 +61,19 @@ describe("P-43 启动日志", () => {
       model: { provider: "kimi", model_id: "kimi-main", host: "model.example.com", reasoning: "low" },
       candidate: null,
       chat_model: null,
+      limits: { concurrency: 14, rpm: 95, search_qps: 3 },
       search_host: "search.example.com",
       pricing_policy: "price-table-1",
       briefing: false,
     });
     const all = lines.join("");
     for (const secret of [...Object.values(SECRETS), "/private", "trace=hidden"]) expect(all).not.toContain(secret);
+  });
+
+  it("P-62 AC-1: 限速的三个变量可以改；填错了说出是哪个", async () => {
+    const lines = await start({ LUMI_PROVIDER_CONCURRENCY: "38", LUMI_PROVIDER_RPM: "90", LUMI_SEARCH_QPS: "5" });
+    expect(config(lines)).toMatchObject({ limits: { concurrency: 38, rpm: 90, search_qps: 5 } });
+    expect((await start({ LUMI_PROVIDER_RPM: "0" })).join("")).toContain("LUMI_PROVIDER_RPM");
   });
 
   it("AC-16: 开了备用模型和早报时一起写明；价格没配齐时编号是空的", async () => {

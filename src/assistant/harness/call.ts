@@ -1,3 +1,4 @@
+import { createTimeLimit, timedBy } from "../../agent/time-limit.js";
 import type { Message, ModelClient, ModelResponse } from "../../agent/index.js";
 import type { Rules } from "../../pa/rules.js";
 import { z, type ZodError, type ZodType } from "zod";
@@ -147,12 +148,11 @@ async function runCall<T>(
   const usage = emptyUsage();
   let attempts = 0;
   let timedOut = false;
-  const timeoutController = new AbortController();
-  const timer = setTimeout(() => {
+  const limit = createTimeLimit(timeoutSec * 1000, (abort) => {
     timedOut = true;
-    timeoutController.abort(new DOMException("已超时", "TimeoutError"));
-  }, timeoutSec * 1000);
-  const signals: AbortSignal[] = [timeoutController.signal];
+    abort(new DOMException("已超时", "TimeoutError"));
+  });
+  const signals: AbortSignal[] = [limit.signal];
   if (deps.signal !== undefined) signals.push(deps.signal);
   const signal = AbortSignal.any(signals);
   const messages: Message[] = [{ role: "user", content: ctx.user }];
@@ -200,19 +200,19 @@ async function runCall<T>(
       let response: ModelResponse;
       try {
         response = await take(
-          deps.model.complete({
+          timedBy(limit, () => deps.model.complete({
             system,
             messages,
             tools: [],
             signal,
             auditTaskId,
             ...(deps.maxOutputTokens === undefined ? {} : { maxOutputTokens: deps.maxOutputTokens }),
-          }),
+          })),
           signal,
         );
       } catch (error) {
         if (deps.signal?.aborted) return fail("aborted", "已中止");
-        if (timedOut || timeoutController.signal.aborted) return fail("timeout", "已超时");
+        if (timedOut || limit.signal.aborted) return fail("timeout", "已超时");
         return fail("model_error", describeError(error));
       }
       if (deps.signal?.aborted) return fail("aborted", "已中止");
@@ -277,7 +277,7 @@ async function runCall<T>(
     if (timedOut) return fail("timeout", "已超时");
     return fail("model_error", describeError(error));
   } finally {
-    clearTimeout(timer);
+    limit.clear();
   }
 }
 

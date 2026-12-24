@@ -1,18 +1,21 @@
 import { z } from "zod";
 import type { ModelClient } from "../agent/index.js";
+import { createTimeLimit, timedBy } from "../agent/time-limit.js";
 import type { ModelMoneyRate } from "../billing/cost.js";
 import { isCallNotSent, isCallRejected, markCallNotSent } from "../billing/call-boundary.js";
 import { ModelHttpError, attemptErrorKind, latencyOf, truncatedOf, type ModelAttemptAudit } from "../model/index.js";
-import { ModelUnavailableError, isModelDown } from "../model/busy.js";
+import { ModelUnavailableError, isModelDown, isModelOverloaded } from "../model/busy.js";
 import { BudgetError } from "./budget.js";
 
 /** 用户说一句、在那里等的这一次，先用快的模型；用不了就在同一句里换回主模型。 */
 
 const FAILS_TO_PAUSE = 2;
 const PAUSE_MS = 10 * 60 * 1000;
+/** 对方说自己太忙：很快会好，一次就停，只停这么久 */
+const OVERLOAD_PAUSE_MS = 60_000;
 /** 主模型也连续用不了：停这么久，期间不再发请求 */
 export const MAIN_PAUSE_MS = 60_000;
-/** 快的最多等这么久；一句话总共 90 秒，剩下的留给主模型 */
+/** 快的最多等这么久，排队不算；一句话总共 90 秒，剩下的留给主模型 */
 const FAST_MS = 30_000;
 
 const PRICES = {
@@ -49,7 +52,7 @@ export interface FastLane {
   enter(): Turn | null;
   /** 现在发会被拦下；到点、还没人去试时是 false */
   paused(): boolean;
-  leave(turn: Turn, result: "ok" | "bad" | "unknown", why?: string): void;
+  leave(turn: Turn, result: "ok" | "bad" | "overloaded" | "unknown", why?: string): void;
 }
 
 export function createFastLane(options: { now: () => Date; log: (text: string) => void; pauseMs?: number; event?: string }): FastLane {
@@ -73,11 +76,12 @@ export function createFastLane(options: { now: () => Date; log: (text: string) =
         pausedUntil = null;
       }
       // 停下之前发出去、停下之后才失败的，不再往后延
-      if (result !== "bad" || (turn === "normal" && pausedUntil !== null)) return;
+      if (result === "ok" || result === "unknown" || (turn === "normal" && pausedUntil !== null)) return;
       fails += 1;
-      if (turn === "normal" && fails < FAILS_TO_PAUSE) return;
-      pausedUntil = options.now().getTime() + pauseMs;
-      options.log(JSON.stringify({ event: options.event ?? "chat_model_paused", minutes: pauseMs / 60_000, reason: why }));
+      if (result === "bad" && turn === "normal" && fails < FAILS_TO_PAUSE) return;
+      const ms = result === "overloaded" ? Math.min(pauseMs, OVERLOAD_PAUSE_MS) : pauseMs;
+      pausedUntil = options.now().getTime() + ms;
+      options.log(JSON.stringify({ event: options.event ?? "chat_model_paused", minutes: ms / 60_000, reason: why }));
     },
   };
 }
@@ -126,10 +130,9 @@ export function createFastChat(options: {
     async complete(request) {
       const turn = lane.enter();
       if (turn === null) return main.complete(request);
-      const limit = new AbortController();
-      const timer = setTimeout(() => limit.abort(new DOMException("快的模型等得太久", "TimeoutError")), options.fastMs ?? FAST_MS);
+      const limit = createTimeLimit(options.fastMs ?? FAST_MS, (abort) => abort(new DOMException("快的模型等得太久", "TimeoutError")));
       try {
-        const response = await fast.complete({ ...request, signal: AbortSignal.any([request.signal, limit.signal]) });
+        const response = await timedBy(limit, () => fast.complete({ ...request, signal: AbortSignal.any([request.signal, limit.signal]) }));
         lane.leave(turn, "ok");
         onAttempt({ task: "complex_reasoning", provider: "chat", status: "success", usage: response.usage, latencyMs: latencyOf(response), ...truncatedOf(response) });
         return response;
@@ -140,13 +143,13 @@ export function createFastChat(options: {
         const bad = !stopped && !(error instanceof ModelUnavailableError) && (late || error instanceof ModelHttpError || isModelDown(error));
         // 钱不够占快的：没有发出去，也不是快的坏了
         const short = error instanceof BudgetError && error.reason === "cost";
-        lane.leave(turn, bad ? "bad" : "unknown", reasonOf(error));
+        lane.leave(turn, !bad ? "unknown" : isModelOverloaded(error) ? "overloaded" : "bad", reasonOf(error));
         if (!(error instanceof BudgetError)) {
           onAttempt({ task: "complex_reasoning", provider: "chat", status: "error", errorKind: late ? "transient" : attemptErrorKind(error), latencyMs: latencyOf(error) });
         }
         if (stopped || !(bad || short)) throw error;
       } finally {
-        clearTimeout(timer);
+        limit.clear();
       }
       return main.complete(request);
     },

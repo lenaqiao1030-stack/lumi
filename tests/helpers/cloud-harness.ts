@@ -1,6 +1,7 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { createBudget } from "../../src/cloud/budget.js";
+import type { Turns } from "../../src/assistant/turns.js";
 import type { RecheckOptions } from "../../src/assistant/recheck/index.js";
 import type { EvidenceStore } from "../../src/assistant/harness/evidence.js";
 import type { ToolContextCompactionPolicy } from "../../src/assistant/harness/tool-context.js";
@@ -144,6 +145,8 @@ export async function withCloud(
     /** 收起时再等多久 */
     graceMs?: () => number;
     handover?: { waitMs: number; pollMs: number };
+    /** 人多时排队 */
+    turns?: Turns;
   } = {},
 ): Promise<void> {
   const db = options.db ?? memoryDb();
@@ -169,6 +172,7 @@ export async function withCloud(
         paused: options.paused,
         graceMs: options.graceMs,
         handover: options.handover,
+        turns: options.turns,
         db,
         csrfToken: `csrf-${visitorId}`,
         env: { ...MODEL_ENV, ...options.env },

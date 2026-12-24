@@ -1,5 +1,5 @@
 import type { Message, ModelClient, ModelResponse, ToolCall, ToolDefinition } from "../agent/types.js";
-import { markCallNotSent, markCallRejected } from "../billing/call-boundary.js";
+import { isCallNotSent, markCallNotSent, markCallRejected } from "../billing/call-boundary.js";
 import { z } from "zod";
 
 const REASONING_EFFORTS = ["low", "high", "max"] as const;
@@ -385,7 +385,8 @@ function parseCompletion(raw: string, secret: string): ModelResponse {
 }
 
 function rethrowTransport(error: unknown, signal: AbortSignal, secret: string): never {
-  if (signal.aborted) {
+  // 排着队没发出去的，照原样说
+  if (signal.aborted || isCallNotSent(error)) {
     throw error;
   }
   throw networkError(error, secret);

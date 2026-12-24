@@ -1,4 +1,5 @@
 import type { QuotaGate } from "../assistant/quota.js";
+import type { Turns } from "../assistant/turns.js";
 import type { RecheckOptions } from "../assistant/recheck/index.js";
 import {
   createJsonlSink,
@@ -251,6 +252,8 @@ export interface CliDeps {
     quota?: QuotaGate;
     /** 一次最多输出多少 token，按用途分 */
     outputTokens?: { chat: number; research: number; check: number; material: number };
+    /** 人多时排队：对话先走，检查和备资料排到了才开始 */
+    turns?: Turns;
   };
   /** 真实版传入全站共用的早报;不传时自己检索和写作 */
   runBriefing?: () => Promise<{ reportId: string | null; error?: string }>;

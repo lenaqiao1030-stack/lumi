@@ -67,6 +67,8 @@ export function firstCheckSteps(
   stops: readonly Stop[] = [],
   /** 打断的会自己接着查（真实版） */
   resumes = false,
+  /** 还在排队、没开始 */
+  lining = false,
 ): CheckStepsView | null {
   const job = firstCheck(watch, jobs, runs);
   if (job === undefined) {
@@ -80,6 +82,7 @@ export function firstCheckSteps(
     return { steps: [{ state: "doing", text: COPY.stepPrepare }], live: true };
   }
   const pages = job.progress.pagesRead;
+  if (lining && job.status === "running") return { steps: [{ state: "doing", text: COPY.stepLining }], live: true };
   if (job.status === "running" && job.progress.stage === "search") {
     return { steps: [{ state: "doing", text: COPY.stepSearch(pages) }], live: true };
   }

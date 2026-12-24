@@ -95,6 +95,8 @@ export interface HandlerContext {
   newsOff?: boolean;
   /** 真实版传 true:早报里和你的目标、待办、追踪有关的排最前并标出来 */
   newsForYou?: boolean;
+  /** 真实版传入：人多时在排队的对话和检查 */
+  turns?: { chatAhead(): number | null; lining(): ReadonlySet<string> };
   rules: Rules;
   worker: { kick(): void; waitFor(eventId: string, timeoutMs: number): Promise<void>; queued?(): string[] };
   readReport: (reportId: string) => Report | null;
@@ -488,6 +490,12 @@ export function createHandler(ctx: HandlerContext): (req: AppRequest) => Promise
     });
   }
 
+  function boardWork(): { checking: boolean; lining: boolean } {
+    const { checking, lining } = liveWork();
+    const some = ctx.hosted === true && checking.size > 0;
+    return { checking: some, lining: some && [...checking].every((id) => lining?.has(id) === true) };
+  }
+
   /** 正在查的、排着队的、到点了还没轮到的，加上额度停下的 */
   function liveWork(): LiveWork {
     const checking = new Set(ctx.worker.queued?.() ?? []);
@@ -498,7 +506,7 @@ export function createHandler(ctx: HandlerContext): (req: AppRequest) => Promise
       if (event.userId !== ctx.userId || event.status !== "pending" || event.type !== "timer_due" || event.payload.targetId === null) continue;
       if (event.payload.kind === "watch" || event.payload.kind === "brief" || event.payload.kind === "list") checking.add(event.payload.targetId);
     }
-    return { checking, stops: ownStops(), missed: missedMaterials() };
+    return { checking, lining: ctx.turns?.lining(), stops: ownStops(), missed: missedMaterials() };
   }
 
   /** 最近一次备资料没查成、之后还会再查的。真实版不补目标清单（P-53），所以那边不算目标 */
@@ -568,7 +576,7 @@ export function createHandler(ctx: HandlerContext): (req: AppRequest) => Promise
       goals: renderGoalBlock(loadGoals(ctx.store, ctx.userId, now), cards),
       suggestions: renderSuggestionSection(suggestions, boardAsk(query)),
       greeting: boardGreeting(now),
-      checking: ctx.hosted === true && liveWork().checking.size > 0,
+      ...boardWork(),
       start: ctx.guideStart === true && nothingYet(),
       dialog: todoDialog ?? goals ?? frame.dialog,
       toast: frame.toast,
@@ -779,7 +787,8 @@ export function createHandler(ctx: HandlerContext): (req: AppRequest) => Promise
       context: resolved === null ? null : { title: resolved.title, value: `${resolved.kind}:${resolved.id}` },
       newsTitle: (newsId) => readNewsCard(newsId, (reportId) => loadReport(reportId))?.card.title ?? null,
       defaultDays: ctx.rules.watch.defaultDays,
-      running: running === undefined ? null : { startedAt: running.startedAt },
+      running: running === undefined ? null : { startedAt: running.startedAt, ahead: ctx.turns?.chatAhead() },
+      lining: ctx.turns?.lining(),
       now,
       slowHintSec: ctx.rules.assistant.slowHintSec,
       csrf: ctx.csrfToken,

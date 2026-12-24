@@ -26,6 +26,7 @@ import { parseCloudContextCompaction } from "./context-compaction.js";
 import { createClosedHandler } from "./ended.js";
 import { MAIN_PAUSE_MS, createFastChat, createFastLane, guardMain, parseChatModel } from "./fast-chat.js";
 import { createPatientFetch } from "./patient-fetch.js";
+import { createProviderQueue } from "./provider-queue.js";
 import { createSupabaseDb } from "./db.js";
 import { createGuardLog } from "./guard-log.js";
 import { createSteadyDb } from "./steady-db.js";
@@ -71,6 +72,10 @@ const envSchema = z.object({
   LUMI_TRIAL_USER_CAPACITY: z.coerce.number().int().min(1).max(1000).optional(),
   LUMI_MODEL_MAX_OUTPUT_TOKENS: z.coerce.number().int().positive().optional(),
   LUMI_SEARCH_TOKENS: z.coerce.number().int().positive().optional(),
+  /** 发给供应商的请求最多同时几个、每分钟几次，搜索每秒几次；按账号的限速留一点余量 */
+  LUMI_PROVIDER_CONCURRENCY: z.coerce.number().int().min(1).max(1_000).default(14),
+  LUMI_PROVIDER_RPM: z.coerce.number().int().min(1).max(10_000).default(95),
+  LUMI_SEARCH_QPS: z.coerce.number().int().min(1).max(100).default(3),
   LUMI_MAX_ACTIVE_SESSIONS: z.coerce.number().int().min(1).max(100).optional(),
   LUMI_MAX_QUEUE: z.coerce.number().int().min(1).max(500).optional(),
   LUMI_QUEUE_WAIT_MS: z.coerce.number().int().min(100).max(60_000).optional(),
@@ -209,7 +214,9 @@ function buildCloud(): CloudHandler | null {
     return null;
   }
   // 对方忙的时候等一下再试；只有真实版的模型和搜索走它
-  const patientFetch = createPatientFetch({ fetchImpl: fetch, log });
+  const providers = createProviderQueue({ concurrency: env.LUMI_PROVIDER_CONCURRENCY, rpm: env.LUMI_PROVIDER_RPM, searchQps: env.LUMI_SEARCH_QPS, log });
+  const modelFetch = providers.fetch("model", fetch);
+  const patientFetch = createPatientFetch({ fetchImpl: modelFetch, log });
   const rawOriginal = measureLatency(createProviderClient({
     provider: env.LUMI_LLM_PROVIDER,
     baseUrl: env.LUMI_LLM_BASE_URL,
@@ -225,7 +232,7 @@ function buildCloud(): CloudHandler | null {
     baseUrl: env.LUMI_LLM_BASE_URL,
     apiKey: env.LUMI_LLM_API_KEY,
     model: chatRate.modelId,
-    fetchImpl: fetch,
+    fetchImpl: modelFetch,
     ...(reasoning === undefined ? {} : { reasoning }),
     ...(chatRate.cacheTtl === "5m" ? { cache: { ttl: "5m" as const } } : {}),
   }));
@@ -239,11 +246,12 @@ function buildCloud(): CloudHandler | null {
         baseUrl: env.LUMI_CANDIDATE_BASE_URL ?? env.LUMI_LLM_BASE_URL,
         apiKey: env.LUMI_CANDIDATE_API_KEY ?? "",
         model: env.LUMI_CANDIDATE_MODEL ?? "",
-        fetchImpl: patientFetch,
+        // 换了一家的，不占这一家的名额
+        fetchImpl: env.LUMI_CANDIDATE_BASE_URL === undefined || new URL(env.LUMI_CANDIDATE_BASE_URL).host === new URL(env.LUMI_LLM_BASE_URL).host ? patientFetch : createPatientFetch({ fetchImpl: fetch, log }),
         ...(env.LUMI_CANDIDATE_REASONING === undefined ? {} : { reasoning: env.LUMI_CANDIDATE_REASONING }),
         ...(env.LUMI_CANDIDATE_PROVIDER === "kimi" ? { cache: { ttl: "5m" as const } } : {}),
       }));
-  const rawSearch = createKimiSearchProvider({ baseUrl: env.LUMI_SEARCH_BASE_URL, apiKey: env.LUMI_SEARCH_API_KEY, fetchImpl: patientFetch });
+  const rawSearch = createKimiSearchProvider({ baseUrl: env.LUMI_SEARCH_BASE_URL, apiKey: env.LUMI_SEARCH_API_KEY, fetchImpl: createPatientFetch({ fetchImpl: providers.fetch("search", fetch), log }) });
   const evidenceStore = new InMemoryEvidenceStore(env.LUMI_EVIDENCE_CACHE_ENTRIES ?? 1_000);
   const attemptAudit = (attempt: ModelAttemptAudit): void => {
     const candidate = attempt.provider === "candidate";
@@ -406,6 +414,7 @@ function buildCloud(): CloudHandler | null {
         }),
         graceMs: () => drainUntil - Date.now(),
         paused: () => mainLane.paused(),
+        turns: providers.visitor(),
         reports,
         newsOff: env.LUMI_BRIEFING_UTC_HOUR === undefined,
         fetchImpl: fetch,
@@ -449,6 +458,7 @@ function buildCloud(): CloudHandler | null {
       reasoning: env.LUMI_CANDIDATE_REASONING ?? null,
     },
     chat_model: chatRate?.modelId ?? null,
+    limits: { concurrency: env.LUMI_PROVIDER_CONCURRENCY, rpm: env.LUMI_PROVIDER_RPM, search_qps: env.LUMI_SEARCH_QPS },
     search_host: new URL(env.LUMI_SEARCH_BASE_URL).host,
     pricing_policy: moneyCostPolicy?.id ?? null,
     briefing: env.LUMI_BRIEFING_UTC_HOUR !== undefined,

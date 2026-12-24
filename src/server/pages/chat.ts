@@ -21,7 +21,8 @@ export interface ChatPageInput {
   stops?: readonly Stop[];
   context: { title: string; value: string } | null;
   defaultDays: number;
-  running: { startedAt: string } | null;
+  /** ahead：排队等着回答时，前面还有几位 */
+  running: { startedAt: string; ahead?: number | null } | null;
   now: Date;
   slowHintSec: number;
   csrf: string;
@@ -30,6 +31,8 @@ export interface ChatPageInput {
   panel?: boolean;
   /** 真实版：等回答时每秒看一次 */
   hosted?: boolean;
+  /** 还在排队、没开始查的追踪 */
+  lining?: ReadonlySet<string>;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -342,6 +345,7 @@ interface StepSource {
   runs: readonly Run[];
   stops: readonly Stop[];
   resumes: boolean;
+  lining: ReadonlySet<string> | undefined;
   now: Date;
   noteLive(): void;
 }
@@ -365,7 +369,7 @@ function checkStepsHtml(message: Message, source: StepSource): string {
     if (!id.startsWith("w_")) continue;
     const watch = source.watches.find((item) => item.id === id);
     if (watch === undefined) continue;
-    const view = firstCheckSteps(watch, source.jobs, source.runs, source.now, 10, source.stops, source.resumes);
+    const view = firstCheckSteps(watch, source.jobs, source.runs, source.now, 10, source.stops, source.resumes, source.lining?.has(id) === true);
     if (view === null) continue;
     if (view.live) source.noteLive();
     blocks.push(stepsList(view));
@@ -400,7 +404,8 @@ function renderCard(
   return body + checkStepsHtml(message, steps);
 }
 
-function thinking(running: { startedAt: string }, now: Date, slowHintSec: number): string {
+function thinking(running: { startedAt: string; ahead?: number | null }, now: Date, slowHintSec: number): string {
+  if (typeof running.ahead === "number") return `<p class="msg-lumi"><span class="step-doing">${escapeHtml(COPY.chatAhead(running.ahead))}</span></p>`;
   const started = new Date(running.startedAt).getTime();
   const elapsed = now.getTime() - started;
   const hard = Number.isFinite(elapsed) && elapsed >= slowHintSec * 1000;
@@ -429,6 +434,7 @@ export function renderChatPage(input: ChatPageInput): string {
     runs: input.runs,
     stops: input.stops ?? [],
     resumes: input.hosted === true,
+    lining: input.lining,
     now: input.now,
     noteLive() {
       stepsLive = true;

@@ -93,6 +93,18 @@ describe("P-60 线上入口", () => {
     expect(world.attempts().map((line) => [line.provider, line.status, line.error_kind])).toEqual([["chat", "error", "quota"], ["original", "success", null]]);
   });
 
+  it("P-62 AC-1: 快的和主模型共用一份名额，对话经过线上入口也排队", async () => {
+    const world = await start({ LUMI_CHAT_MODEL: "quick", ...PRICES, LUMI_PROVIDER_RPM: "1" });
+    expect((await world.ask("complex_reasoning"))?.text).toBe("quick");
+    let answered = false;
+    void world.ask("research")?.then(() => {
+      answered = true;
+    });
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    expect(answered).toBe(false);
+    expect(world.bodies.map((body) => body.model)).toEqual(["quick"]);
+  });
+
   it.each([
     ["不填", {}, /^$/],
     ["缺一个单价", { LUMI_CHAT_MODEL: "quick", ...PRICES, LUMI_CHAT_CACHE_WRITE_MICROS_PER_MILLION: undefined }, /快模型没有开，改用主模型；.*：LUMI_CHAT_CACHE_WRITE_MICROS_PER_MILLION$/],

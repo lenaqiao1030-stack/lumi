@@ -21,6 +21,8 @@ export interface LiveWork {
   /** 正在查或排着队 */
   checking: ReadonlySet<string>;
   stops: readonly Stop[];
+  /** 还在排队、没开始查的；也在 checking 里 */
+  lining?: ReadonlySet<string>;
   /** 上一次备资料没查成的待办和目标 */
   missed?: ReadonlySet<string>;
 }
@@ -37,6 +39,7 @@ export function stopLine(stops: readonly Stop[], targetId: string, now: Date): s
 
 /** 正在查、额度停下时先说这个；都不是就返回 null，照常写上一次的结果 */
 export function liveLine(live: LiveWork, targetId: string, now: Date): string | null {
+  if (live.lining?.has(targetId) === true) return COPY.stepLining;
   return live.checking.has(targetId) ? COPY.watchChecking : stopLine(live.stops, targetId, now);
 }
 

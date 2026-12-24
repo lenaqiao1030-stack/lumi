@@ -139,6 +139,11 @@ export async function withCloud(
     recheck?: RecheckOptions;
     /** 传入才先看额度；可以改成任何剩余额度 */
     quota?: (found: UsageStatus) => UsageStatus;
+    /** 主模型停着 */
+    paused?: () => boolean;
+    /** 收起时再等多久 */
+    graceMs?: () => number;
+    handover?: { waitMs: number; pollMs: number };
   } = {},
 ): Promise<void> {
   const db = options.db ?? memoryDb();
@@ -161,6 +166,9 @@ export async function withCloud(
       return openCloudSession({
         visitorId,
         quiet: how?.quiet,
+        paused: options.paused,
+        graceMs: options.graceMs,
+        handover: options.handover,
         db,
         csrfToken: `csrf-${visitorId}`,
         env: { ...MODEL_ENV, ...options.env },
@@ -185,14 +193,14 @@ export async function withCloud(
         recheck: options.recheck,
         ...(options.quota === undefined
           ? {}
-          : { quota: createQuotaGate({ status: async () => (options.quota ?? ((found) => found))(await budget.status(visitorId, "interactive")) }) }),
+          : { quota: createQuotaGate({ status: async () => (options.quota ?? ((found) => found))(await budget.status(visitorId, "interactive")), paused: options.paused, pollMs: 5 }) }),
         resolveHost: resolveDemoHost,
         readAsset: () => null,
         now,
       });
     },
   });
-  const round = createDailyRound({ db, lookAfter: (id, work) => handler.lookAfter(id, work), now, log: options.log ?? (() => {}), pollMs: 5 });
+  const round = createDailyRound({ db, lookAfter: (id, work) => handler.lookAfter(id, work), now, log: options.log ?? (() => {}), pollMs: 5, paused: options.paused });
   const server = createServer((req, res) => void handler(req, res));
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const port = (server.address() as AddressInfo).port;

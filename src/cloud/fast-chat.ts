@@ -1,14 +1,17 @@
 import { z } from "zod";
 import type { ModelClient } from "../agent/index.js";
 import type { ModelMoneyRate } from "../billing/cost.js";
-import { ModelHttpError, attemptErrorKind, latencyOf, type ModelAttemptAudit } from "../model/index.js";
-import { isModelBusy, isModelDown } from "../model/busy.js";
+import { isCallNotSent, isCallRejected, markCallNotSent } from "../billing/call-boundary.js";
+import { ModelHttpError, attemptErrorKind, latencyOf, truncatedOf, type ModelAttemptAudit } from "../model/index.js";
+import { ModelUnavailableError, isModelDown } from "../model/busy.js";
 import { BudgetError } from "./budget.js";
 
 /** 用户说一句、在那里等的这一次，先用快的模型；用不了就在同一句里换回主模型。 */
 
 const FAILS_TO_PAUSE = 2;
 const PAUSE_MS = 10 * 60 * 1000;
+/** 主模型也连续用不了：停这么久，期间不再发请求 */
+export const MAIN_PAUSE_MS = 60_000;
 /** 快的最多等这么久；一句话总共 90 秒，剩下的留给主模型 */
 const FAST_MS = 30_000;
 
@@ -40,21 +43,26 @@ export function parseChatModel(
 
 type Turn = "normal" | "probe";
 
-/** 全站共用：快的连续用不了就先停一阵，到点只放一句去试 */
+/** 全站共用：一个模型连续用不了就先停一阵，到点只放一个去试 */
 export interface FastLane {
-  /** 返回 null 就直接用主模型 */
+  /** 返回 null 就是停着，不要发 */
   enter(): Turn | null;
+  /** 现在发会被拦下；到点、还没人去试时是 false */
+  paused(): boolean;
   leave(turn: Turn, result: "ok" | "bad" | "unknown", why?: string): void;
 }
 
-export function createFastLane(options: { now: () => Date; log: (text: string) => void }): FastLane {
+export function createFastLane(options: { now: () => Date; log: (text: string) => void; pauseMs?: number; event?: string }): FastLane {
+  const pauseMs = options.pauseMs ?? PAUSE_MS;
   let fails = 0;
   let pausedUntil: number | null = null;
   let probing = false;
+  const paused = (): boolean => pausedUntil !== null && (probing || options.now().getTime() < pausedUntil);
   return {
+    paused,
     enter() {
       if (pausedUntil === null) return "normal";
-      if (probing || options.now().getTime() < pausedUntil) return null;
+      if (paused()) return null;
       probing = true;
       return "probe";
     },
@@ -68,8 +76,8 @@ export function createFastLane(options: { now: () => Date; log: (text: string) =
       if (result !== "bad" || (turn === "normal" && pausedUntil !== null)) return;
       fails += 1;
       if (turn === "normal" && fails < FAILS_TO_PAUSE) return;
-      pausedUntil = options.now().getTime() + PAUSE_MS;
-      options.log(JSON.stringify({ event: "chat_model_paused", minutes: PAUSE_MS / 60_000, reason: why }));
+      pausedUntil = options.now().getTime() + pauseMs;
+      options.log(JSON.stringify({ event: options.event ?? "chat_model_paused", minutes: pauseMs / 60_000, reason: why }));
     },
   };
 }
@@ -79,6 +87,31 @@ function reasonOf(error: unknown): string {
   if (error.status === 0) return "offline";
   const type = error.errorType !== undefined && /^[a-z0-9_]{1,60}$/i.test(error.errorType) ? ` ${error.errorType}` : "";
   return `${String(error.status)}${type}`;
+}
+
+/** 主模型停着时一个请求也不发，直接说暂时连不上。占钱之前就拦下，所以不记账 */
+export function guardMain(model: ModelClient, lane: FastLane): ModelClient {
+  return {
+    ...model,
+    async complete(request) {
+      const turn = lane.enter();
+      if (turn === null) throw markCallNotSent(new ModelUnavailableError("down", "主模型刚刚连续用不了，先停一下"));
+      try {
+        const response = await model.complete(request);
+        lane.leave(turn, "ok");
+        return response;
+      } catch (error) {
+        lane.leave(turn, mainFailed(error) ? "bad" : "unknown", reasonOf(error));
+        throw error;
+      }
+    },
+  };
+}
+
+/** 对方出错、断线、超时。密钥不对和欠费等一会儿不会好；用户自己停下的不算 */
+function mainFailed(error: unknown): boolean {
+  if (error instanceof ModelHttpError) return error.status === 0 || error.status === 408 || error.status >= 500;
+  return error instanceof Error && error.name === "TimeoutError" && (!isCallNotSent(error) || isCallRejected(error));
 }
 
 export function createFastChat(options: {
@@ -98,12 +131,13 @@ export function createFastChat(options: {
       try {
         const response = await fast.complete({ ...request, signal: AbortSignal.any([request.signal, limit.signal]) });
         lane.leave(turn, "ok");
-        onAttempt({ task: "complex_reasoning", provider: "chat", status: "success", usage: response.usage, latencyMs: latencyOf(response) });
+        onAttempt({ task: "complex_reasoning", provider: "chat", status: "success", usage: response.usage, latencyMs: latencyOf(response), ...truncatedOf(response) });
         return response;
       } catch (error) {
         const stopped = request.signal.aborted;
         const late = !stopped && limit.signal.aborted;
-        const bad = !stopped && (late || isModelBusy(error) || isModelDown(error));
+        // 对方明确回了错误都算它用不了，400 也是：可能只是高速版不认某个参数。自己这边拦下的不算
+        const bad = !stopped && !(error instanceof ModelUnavailableError) && (late || error instanceof ModelHttpError || isModelDown(error));
         // 钱不够占快的：没有发出去，也不是快的坏了
         const short = error instanceof BudgetError && error.reason === "cost";
         lane.leave(turn, bad ? "bad" : "unknown", reasonOf(error));

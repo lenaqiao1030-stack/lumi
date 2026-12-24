@@ -52,7 +52,8 @@ export function reserveInputTokens(requestBytes: number): number {
   return Math.ceil(requestBytes / 2);
 }
 
-function boundMicros(policy: MoneyCostPolicy | undefined, provider: string, modelId: string | undefined, cacheTtl: "5m" | "1h" | undefined, inputTokens: number, maxOutputTokens: number): number | null {
+/** 这么多输入和输出 token 最多多少钱：输入按最贵的类别算 */
+export function modelMicros(policy: MoneyCostPolicy | undefined, provider: string, modelId: string | undefined, cacheTtl: "5m" | "1h" | undefined, inputTokens: number, maxOutputTokens: number): number | null {
   const rate = policy?.models[provider];
   if (rate === undefined || modelId !== rate.modelId || (cacheTtl ?? null) !== rate.cacheTtl) return null;
   return priced(inputTokens, worstInputRate(rate)) + priced(maxOutputTokens, rate.outputMicrosPerMillion);
@@ -60,12 +61,12 @@ function boundMicros(policy: MoneyCostPolicy | undefined, provider: string, mode
 
 /** 调用前占多少钱。输入按最贵的类别算；实际可能超过它，但超不过天花板 */
 export function reserveModelMicros(policy: MoneyCostPolicy | undefined, provider: string, modelId: string | undefined, cacheTtl: "5m" | "1h" | undefined, requestBytes: number, maxOutputTokens: number): number | null {
-  return boundMicros(policy, provider, modelId, cacheTtl, reserveInputTokens(requestBytes), maxOutputTokens);
+  return modelMicros(policy, provider, modelId, cacheTtl, reserveInputTokens(requestBytes), maxOutputTokens);
 }
 
 /** 天花板：1 字节最多 1 个输入 token。实付超过它，说明单价或计费方式配错了 */
 export function ceilingModelMicros(policy: MoneyCostPolicy | undefined, provider: string, modelId: string | undefined, cacheTtl: "5m" | "1h" | undefined, requestBytes: number, maxOutputTokens: number): number | null {
-  return boundMicros(policy, provider, modelId, cacheTtl, requestBytes, maxOutputTokens);
+  return modelMicros(policy, provider, modelId, cacheTtl, requestBytes, maxOutputTokens);
 }
 
 export function actualModelMicros(policy: MoneyCostPolicy | undefined, provider: string, modelId: string | undefined, cacheTtl: "5m" | "1h" | undefined, response: ModelResponse): number | null {

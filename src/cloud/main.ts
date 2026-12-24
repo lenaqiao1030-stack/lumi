@@ -3,6 +3,7 @@ import { lookup } from "node:dns/promises";
 import { createServer } from "node:http";
 import { z } from "zod";
 import { InMemoryEvidenceStore } from "../assistant/harness/evidence.js";
+import type { ModelClient } from "../agent/index.js";
 import type { RecheckOptions } from "../assistant/recheck/index.js";
 import { actualModelMicros, ceilingModelMicros, validateMoneyCostPolicy, type ModelMoneyRate, type MoneyCostPolicy } from "../billing/cost.js";
 import { createDemoHttpHandler } from "../demo/http.js";
@@ -23,19 +24,25 @@ import { DEFAULT_OUTPUT_TOKENS } from "./briefing.js";
 import { BudgetError, createBudget } from "./budget.js";
 import { parseCloudContextCompaction } from "./context-compaction.js";
 import { createClosedHandler } from "./ended.js";
-import { createFastChat, createFastLane, parseChatModel } from "./fast-chat.js";
+import { MAIN_PAUSE_MS, createFastChat, createFastLane, guardMain, parseChatModel } from "./fast-chat.js";
 import { createPatientFetch } from "./patient-fetch.js";
 import { createSupabaseDb } from "./db.js";
+import { createGuardLog } from "./guard-log.js";
+import { createSteadyDb } from "./steady-db.js";
 import { createCloudHandler, type CloudHandler } from "./http.js";
 import { CHECK_MIN_COST_MICROS, createQuotaGate } from "./quota.js";
 import { createSharedReports } from "./reports.js";
 import { createDailyRound, type DailyRound } from "./round.js";
-import { openCloudSession } from "./session.js";
+import { SESSION_OUTPUT_TOKENS, openCloudSession } from "./session.js";
 
 /** 线上服务：没有邀请的人看演示，有邀请的人用真实版。密钥没配齐时只开演示。 */
 
 const KEEP_DAYS = 30;
 const HOUR = 60 * 60 * 1000;
+/** 收到停止信号后，正在答、正在查的最多再等这么久；Render 默认给 30 秒 */
+const DRAIN_MS = 25_000;
+/** 退出前再给后台的记账一点时间 */
+const LAST_WRITES_MS = 3_000;
 
 const envSchema = z.object({
   SUPABASE_URL: z.string().startsWith("https://"),
@@ -113,6 +120,8 @@ const log = (text: string): void => {
 const demo = createDemoHttpHandler();
 const now = (): Date => new Date();
 const access = accessFromEnv(process.env, now);
+/** 收到停止信号才有：这个时间以前，收起会话会先等正在做的事 */
+let drainUntil = 0;
 
 function buildCloud(): CloudHandler | null {
   const parsed = envSchema.safeParse(process.env);
@@ -130,7 +139,7 @@ function buildCloud(): CloudHandler | null {
     return null;
   }
   const resolveHost = async (host: string): Promise<string[]> => (await lookup(host, { all: true })).map((item) => item.address);
-  const db = createSupabaseDb({ url: env.SUPABASE_URL, secretKey: env.SUPABASE_SECRET_KEY, fetchImpl: fetch, now });
+  const db = createSteadyDb(createSupabaseDb({ url: env.SUPABASE_URL, secretKey: env.SUPABASE_SECRET_KEY, fetchImpl: fetch, now }), { log });
   const backgroundDaily = env.LUMI_BACKGROUND_DAILY_TOKENS ?? Math.max(1, Math.min(280_000, Math.floor(env.LUMI_DAILY_TOKENS * 0.2)));
   const trialTotal = env.LUMI_TRIAL_TOTAL_TOKENS ?? env.LUMI_DAILY_TOKENS;
   const backgroundTrial = env.LUMI_BACKGROUND_TRIAL_TOKENS ?? Math.max(1, Math.min(backgroundDaily, trialTotal - 1));
@@ -188,9 +197,11 @@ function buildCloud(): CloudHandler | null {
       backgroundTrialTokens: backgroundTrial,
       trialUserCapacity: env.LUMI_TRIAL_USER_CAPACITY ?? 1,
       modelMaxOutputTokens: env.LUMI_MODEL_MAX_OUTPUT_TOKENS ?? 4_096,
+      chatOutputTokens: SESSION_OUTPUT_TOKENS.chat,
       searchTokens: env.LUMI_SEARCH_TOKENS,
       ...(moneyCostPolicy === undefined ? {} : { moneyCostPolicy }),
       onSpend: (spend) => round?.spent(spend),
+      onGuard: createGuardLog({ now, log }),
       now,
     });
   } catch {
@@ -219,6 +230,8 @@ function buildCloud(): CloudHandler | null {
     ...(chatRate.cacheTtl === "5m" ? { cache: { ttl: "5m" as const } } : {}),
   }));
   const chatLane = createFastLane({ now, log });
+  // 主模型也坏了：对话、查资料、写结论一起停一分钟，到点只放一个去试
+  const mainLane = createFastLane({ now, log, pauseMs: MAIN_PAUSE_MS, event: "main_model_paused" });
   const rawCandidate = env.LUMI_CANDIDATE_ENABLED !== "true"
     ? null
     : measureLatency(createProviderClient({
@@ -291,16 +304,18 @@ function buildCloud(): CloudHandler | null {
       },
       onAttempt: attemptAudit,
     });
-    if (rawChat === null || chatRate === null) return router;
+    const onMain = (task: ModelTask): ModelClient =>
+      task === "simple_chat" || task === "structured_parse" ? router.forTask(task) : guardMain(router.forTask(task), mainLane);
+    if (rawChat === null || chatRate === null) return { ...router, forTask: onMain };
     const chatModel = createFastChat({
       fast: budget.wrapModelAttempt(visitorId, scope, "chat", rawChat, {
         modelId: chatRate.modelId, hasFallback: true, ...(chatRate.cacheTtl === null ? {} : { cacheTtl: chatRate.cacheTtl }),
       }),
-      main: router.forTask("complex_reasoning"),
+      main: onMain("complex_reasoning"),
       lane: chatLane,
       onAttempt: attemptAudit,
     });
-    return { ...router, forTask: (task: ModelTask) => (task === "complex_reasoning" ? chatModel : router.forTask(task)) };
+    return { ...router, forTask: (task: ModelTask) => (task === "complex_reasoning" ? chatModel : onMain(task)) };
   };
   const modelEnv = {
     LUMI_LLM_API_KEY: env.LUMI_LLM_API_KEY,
@@ -383,7 +398,14 @@ function buildCloud(): CloudHandler | null {
         researchContextCompaction: contextCompaction.policy,
         onResearchContextStats: contextAudit,
         ...(env.LUMI_RECHECK_ENABLED === "false" ? {} : { recheck }),
-        quota: createQuotaGate({ status: () => budget.status(visitorId, "interactive"), minCostMicros: env.LUMI_CHECK_MIN_COST_MICROS }),
+        quota: createQuotaGate({
+          status: () => budget.status(visitorId, "interactive"),
+          minCostMicros: env.LUMI_CHECK_MIN_COST_MICROS,
+          planMicros: (plan) => budget.planMicros(plan),
+          paused: () => mainLane.paused(),
+        }),
+        graceMs: () => drainUntil - Date.now(),
+        paused: () => mainLane.paused(),
         reports,
         newsOff: env.LUMI_BRIEFING_UTC_HOUR === undefined,
         fetchImpl: fetch,
@@ -405,7 +427,7 @@ function buildCloud(): CloudHandler | null {
   setInterval(purge, 12 * HOUR).unref();
   setInterval(() => void handler.sweep(), 60_000).unref();
   if (env.LUMI_DAILY_ROUND_ENABLED === "true") {
-    const daily = createDailyRound({ db, lookAfter: (id, work) => handler.lookAfter(id, work), now, log });
+    const daily = createDailyRound({ db, lookAfter: (id, work) => handler.lookAfter(id, work), now, log, paused: () => mainLane.paused() });
     round = daily;
     void daily.tick();
     setInterval(() => void daily.tick(), 60_000).unref();
@@ -433,9 +455,12 @@ function buildCloud(): CloudHandler | null {
   }));
   const close = handler.close;
   return Object.assign(handler, {
-    close() {
+    async close() {
       round?.stop();
-      return close();
+      await close();
+      // 断开的那几笔可能这时才开始记账
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      if (!(await db.settled(LAST_WRITES_MS))) log("退出时还有记账没写完，过期后按预留记");
     },
   });
 }
@@ -461,6 +486,7 @@ for (const signal of ["SIGTERM", "SIGINT"] as const) {
   process.on(signal, () => {
     if (stopping) return;
     stopping = true;
+    drainUntil = Date.now() + DRAIN_MS;
     server.close();
     void (cloud?.close() ?? Promise.resolve()).finally(() => process.exit(0));
   });

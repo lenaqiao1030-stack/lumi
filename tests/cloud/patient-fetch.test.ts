@@ -109,20 +109,20 @@ describe("P-57 对方拒绝时不记账，先等一下再试", () => {
     expect(world.lines).toEqual(['{"event":"provider_rejected","status":429,"type":"exceeded_current_quota_error"}']);
   });
 
-  it.each([401, 403, 404])("AC-9: %d 不重试，也不记账", async (status) => {
+  it.each([400, 401, 403, 404, 500, 504])("AC-9、P-61: %d 不重试，也不记账，不扣句数", async (status) => {
     const world = await setup([{ status }]);
     await world.ask();
     expect(world.times).toHaveLength(1);
-    expect(await world.charged()).toBe(0);
+    expect([await world.charged(), await world.messages()]).toEqual([0, 0]);
   });
 
-  // P-60：对方出错、断线时这句没接住，钱照记，句数不扣
-  it.each([[400, { status: 400 }, 1], [500, { status: 500 }, 0], [504, { status: 504 }, 0], ["断线", new Error("reset"), 0]] as [string | number, Step, number][])("AC-9: %s 照旧按预留记账，不重试", async (_name, step, said) => {
-    const world = await setup([step]);
+  it("AC-9、P-61: 断线不重试，按估算的用量记，不扣句数", async () => {
+    const world = await setup([new Error("reset")]);
     await world.ask();
     expect(world.times).toHaveLength(1);
-    expect(await world.charged()).toBeGreaterThan(1_000);
-    expect(await world.messages()).toBe(said);
+    expect(await world.charged()).toBeGreaterThan(600);
+    expect(await world.charged()).toBeLessThan(700);
+    expect(await world.messages()).toBe(0);
   });
 
   it("AC-10: 等的时候取消或到时限就马上停，不再发，也不记账；共用同一个信号的别的调用不受影响", async () => {
@@ -137,17 +137,20 @@ describe("P-57 对方拒绝时不记账，先等一下再试", () => {
     expect(await world.charged()).toBe(0);
   });
 
-  it("AC-12: 搜索一样：忙就等一下再试，一直忙不记账，500 照旧记账", async () => {
+  it("AC-12: 搜索一样：忙就等一下再试，一直忙、出错、没有结果都不记账；断线照旧记", async () => {
     const recovered = await setup([busy({ "x-ratelimit-reset": "1" }), { status: 200 }]);
     expect(await recovered.find()).toEqual([]);
     expect(recovered.times).toEqual([0, 1_000]);
-    expect(await recovered.charged()).toBe(5_000);
+    expect(await recovered.charged()).toBe(0);
     const refused = await setup([busy()]);
     await refused.find();
     expect(await refused.charged()).toBe(0);
     const broken = await setup([{ status: 500 }]);
     await broken.find();
-    expect(await broken.charged()).toBe(5_000);
+    expect(await broken.charged()).toBe(0);
+    const offline = await setup([new Error("reset")]);
+    await offline.find();
+    expect(await offline.charged()).toBe(5_000);
   });
 
   it("AC-13: 不包这一层就不重试，演示和本地版不变；线上入口的模型和搜索都包了", async () => {

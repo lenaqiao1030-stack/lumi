@@ -1,5 +1,5 @@
 import type { Message, ModelClient, ModelResponse, ToolCall, ToolDefinition } from "../agent/types.js";
-import { markCallNotSent, markIfRejected } from "../billing/call-boundary.js";
+import { markCallNotSent, markCallRejected } from "../billing/call-boundary.js";
 import { z } from "zod";
 
 const REASONING_EFFORTS = ["low", "high", "max"] as const;
@@ -426,11 +426,13 @@ export function createOpenAICompatibleClient(config: OpenAICompatibleConfig): Mo
       try {
         raw = await response.text();
       } catch (error) {
+        // 已经回了错误，只是原因没读完：照样是没有答
+        if (!response.ok) throw markCallRejected(httpError(response.status, "", secret));
         rethrowTransport(error, req.signal, secret);
       }
 
       if (!response.ok) {
-        throw markIfRejected(httpError(response.status, raw, secret));
+        throw markCallRejected(httpError(response.status, raw, secret));
       }
       return parseCompletion(raw, secret);
     },

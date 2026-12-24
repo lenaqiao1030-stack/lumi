@@ -9,6 +9,7 @@ import {
   type Job,
   type Run,
   type Stop,
+  type Watch,
 } from "../schemas/index.js";
 import type { Store } from "../store/index.js";
 import type { Rules } from "./rules.js";
@@ -47,6 +48,14 @@ function newest(runs: readonly Run[]): Run | undefined {
   return runs.reduce<Run | undefined>((best, run) => (best === undefined || run.createdAt >= best.createdAt ? run : best), undefined);
 }
 
+/** 第一次还没查完（中断了，或排着队就重启了）：不等 09:00，打开页面就接着查 */
+export function firstCheckOwed(watch: Watch, data: Pick<CatchUpData, "runs" | "jobs" | "stops">): boolean {
+  return watch.status === "active"
+    && !data.runs.some((run) => run.watchId === watch.id)
+    && !(data.stops ?? []).some((stop) => stop.targetId === watch.id)
+    && data.jobs.filter((job) => job.kind === "check" && job.targetId === watch.id).length < MAX_CHECKS;
+}
+
 /**
  * 今天的到点里还欠着的追踪和事前备资料。只看数据，不看谁在什么时候醒着，
  * 所以打开时补、每天替大家看一遍、重启后接着做，算出来的是同一份。
@@ -54,9 +63,11 @@ function newest(runs: readonly Run[]): Run | undefined {
  */
 export function owedToday(data: CatchUpData, now: Date, rules: Rules): DuePoint[] {
   const slotMs = slotToday(now, rules.watch.checkAt);
-  if (slotMs === null || now.getTime() < slotMs) return [];
-  const slot = new Date(slotMs).toISOString();
   const scheduledFor = now.toISOString();
+  if (slotMs === null || now.getTime() < slotMs) {
+    return data.watches.filter((watch) => firstCheckOwed(watch, data)).map((watch) => ({ kind: "watch", targetId: watch.id, scheduledFor }));
+  }
+  const slot = new Date(slotMs).toISOString();
   const waited = (iso: string, minutes: number): boolean =>
     now.getTime() - new Date(iso).getTime() >= minutes * 60_000;
   const startedToday = (kind: Job["kind"], targetId: string): Job[] =>

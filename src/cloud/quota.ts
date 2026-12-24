@@ -1,14 +1,23 @@
-import type { QuotaGate, QuotaStop } from "../assistant/quota.js";
+import type { QuotaGate, QuotaStop, SpendPlan } from "../assistant/quota.js";
 import { BudgetError } from "./budget.js";
 import type { UsageStatus } from "./db.js";
 
 /** 开始一次检查、备资料或目标研究前，先看剩下的额度够不够。 */
 
-/** 剩下的钱少于这么多就不开始：0.6 元 */
-export const CHECK_MIN_COST_MICROS = 600_000;
+/**
+ * 剩下的钱少于这么多就不开始：0.5 元。
+ * 查两步、搜一次约花 0.13 元，读 1 到 3 个网页写结论要占 0.32 到 0.43 元（资料和清单最多写 3,000 token）。
+ */
+export const CHECK_MIN_COST_MICROS = 500_000;
+const WAIT_MS = 30_000;
+const POLL_MS = 500;
+/** 主模型停着时，后台的检查最多等这么久再开始 */
+const PAUSE_WAIT_MS = 3 * 60_000;
 
 /** 问不到额度时返回 null：照常开始，真的不够时花钱那一步会拦 */
 export function quotaStop(status: UsageStatus, minCostMicros: number): QuotaStop | null {
+  // 全站停用不是谁用完了
+  if (status.guard !== undefined) return null;
   if (status.costRemainingMicros !== undefined && status.costRemainingMicros < minCostMicros) return "trial";
   if (status.state !== "global" && status.state !== "visitor") return null;
   return status.tomorrow === true ? "today" : "trial";
@@ -29,10 +38,50 @@ function stopAfter(error: unknown, status: UsageStatus, minCostMicros: number): 
 
 const QUOTA_REASONS: ReadonlySet<BudgetError["reason"]> = new Set(["global", "visitor", "background", "cost"]);
 
-export function createQuotaGate(options: { status: () => Promise<UsageStatus>; minCostMicros?: number }): QuotaGate {
+export interface QuotaGateOptions {
+  status: () => Promise<UsageStatus>;
+  minCostMicros?: number;
+  /** 这些要占多少钱；没有价格表是 null */
+  planMicros?: (plan: SpendPlan) => number | null;
+  /** 主模型停着 */
+  paused?: () => boolean;
+  waitMs?: number;
+  pollMs?: number;
+}
+
+export function createQuotaGate(options: QuotaGateOptions): QuotaGate {
   const min = options.minCostMicros ?? CHECK_MIN_COST_MICROS;
+  const poll = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, options.pollMs ?? POLL_MS));
+
+  /** 钱不够、但加上占着的就够：等它结算再看 */
+  async function settledStatus(): Promise<UsageStatus> {
+    const deadline = Date.now() + (options.waitMs ?? WAIT_MS);
+    for (;;) {
+      const status = await options.status();
+      const left = status.costRemainingMicros;
+      const held = status.costHeldMicros ?? 0;
+      if (left === undefined || left >= min || held === 0 || left + held < min || Date.now() >= deadline) return status;
+      await poll();
+    }
+  }
+
   return {
-    before: async () => quotaStop(await options.status(), min),
+    async before() {
+      const deadline = Date.now() + PAUSE_WAIT_MS;
+      while (options.paused?.() === true && Date.now() < deadline) await poll();
+      const status = await settledStatus();
+      const held = status.costHeldMicros ?? 0;
+      // 等了还没结算：不是用完了，照常开始，真不够时占钱那一步会拦
+      if (held > 0 && (status.costRemainingMicros ?? min) < min && (status.costRemainingMicros ?? 0) + held >= min) return null;
+      return quotaStop(status, min);
+    },
+    closed: (error) => error instanceof BudgetError && error.reason === "guarded",
+    async spare(plan) {
+      const micros = options.planMicros?.(plan) ?? null;
+      if (micros === null) return true;
+      const left = (await options.status()).costRemainingMicros;
+      return left === undefined || left >= micros;
+    },
     // 价格表没配好、用量记录对不上不是额度用完，照旧算没查成
     blocked: (error) => error instanceof BudgetError && QUOTA_REASONS.has(error.reason),
     why: async (error) => stopAfter(error, await options.status(), min),

@@ -204,11 +204,13 @@ export interface WorkerRules {
 
 type ChatRun =
   | { ok: true; output: ChatOutput; tokens: number }
-  | { ok: false; error: string; tokens: number; busy?: true; down?: true; blocked?: QuotaStop };
+  | { ok: false; error: string; tokens: number; busy?: true; down?: true; closed?: true; blocked?: QuotaStop };
 
 const CHAT_STUCK = "这句我没想明白，卡住了。";
 const CHAT_BUSY = "现在人有点多，我没排上。过一会儿再说一遍就好。";
 const CHAT_DOWN = "我这边暂时连不上，这句没接住。过一会儿再说一遍就好。";
+const CHAT_RESTARTED = "刚才服务重启了，这句没接住。再说一遍就好。";
+const CHAT_CLOSED = "Lumi 暂时停用了，我们在处理。看板上的待办和资料照常能看、能改。";
 const CHAT_QUOTA_TRIAL = "这次试用聊到这里了。看板上的待办和资料照常能看、能改。";
 const CHAT_QUOTA_TODAY = "今天先聊到这里，明天可以接着说。看板上的待办和资料照常能看、能改。";
 
@@ -216,6 +218,7 @@ const CHAT_QUOTA_TODAY = "今天先聊到这里，明天可以接着说。看板
 function chatFailText(result: Record<string, unknown>): string {
   if (result.blocked === "trial") return CHAT_QUOTA_TRIAL;
   if (result.blocked === "today") return CHAT_QUOTA_TODAY;
+  if (result.closed === true) return CHAT_CLOSED;
   if (result.busy === true) return CHAT_BUSY;
   return result.down === true ? CHAT_DOWN : CHAT_STUCK;
 }
@@ -294,6 +297,10 @@ export interface Worker {
   stop(): void;
   briefingJobState(): BriefingJobState;
   enqueueTimer(point: DuePoint): void;
+  /** 服务要停了：正在做的做完，不再开始新的检查和资料 */
+  leave(): void;
+  /** 停下以后还标着「正在做」的，都是没等到的 */
+  settleInterrupted(): void;
 }
 
 function isEnoent(error: unknown): boolean {
@@ -328,6 +335,7 @@ export function createWorker(ctx: WorkerContext): Worker {
   const rules = ctx.rules ?? DEFAULT_RULES;
   let jobState: BriefingJobState = { running: false, startedAt: null };
   let started = false;
+  let leaving = false;
   let pumping = false;
   let kickAgain = false;
   let timer: ReturnType<typeof setInterval> | null = null;
@@ -1120,7 +1128,7 @@ export function createWorker(ctx: WorkerContext): Worker {
   }
 
   function pumpQueue(): void {
-    if (runningBackground() !== null) return;
+    if (leaving || runningBackground() !== null) return;
     while (workQueue.length > 0) {
       const next = workQueue.shift();
       if (next === undefined) return;
@@ -1159,7 +1167,7 @@ export function createWorker(ctx: WorkerContext): Worker {
     const updated = { ...current, nextCheckAt: nextWatchCheck(now, book.watch.checkAt) };
     writeWatch(updated);
     const plan = planCheckAttempt(latestRun(current.id));
-    if (runningBackground() !== null) {
+    if (leaving || runningBackground() !== null) {
       enqueueWork({
         kind: "check",
         targetId: current.id,
@@ -1306,7 +1314,7 @@ export function createWorker(ctx: WorkerContext): Worker {
   function handleBriefDue(payload: { targetId: string | null; scheduledFor: string }): void {
     const todo = findOwnTodo(payload.targetId);
     if (todo === null || !isLiveBriefTodo(todo, readWatchesFile().items)) return;
-    if (runningBackground() !== null) {
+    if (leaving || runningBackground() !== null) {
       enqueueWork({
         kind: "material",
         targetId: todo.id,
@@ -1421,7 +1429,7 @@ export function createWorker(ctx: WorkerContext): Worker {
     const at = new Date(payload.scheduledFor).getTime();
     const when = Number.isFinite(at) ? at : ctx.clock.now().getTime();
     if (goal === null || !isScheduledListGoal(goal, readWatchesFile().items, readMaterials(), when)) return;
-    if (runningBackground() !== null) {
+    if (leaving || runningBackground() !== null) {
       enqueueWork({
         kind: "material",
         targetId: goal.id,
@@ -2021,7 +2029,7 @@ export function createWorker(ctx: WorkerContext): Worker {
     const error = result.ok ? null : clip(result.error, ERROR_CHARS);
     const payload = result.ok
       ? { job: "chat" as const, jobId, ok: true, result: { output: result.output, tokens: result.tokens }, error }
-      : { job: "chat" as const, jobId, ok: false, result: { tokens: result.tokens, ...(result.busy === true ? { busy: true } : {}), ...(result.down === true ? { down: true } : {}), ...(result.blocked === undefined ? {} : { blocked: result.blocked }) }, error };
+      : { job: "chat" as const, jobId, ok: false, result: { tokens: result.tokens, ...(result.busy === true ? { busy: true } : {}), ...(result.down === true ? { down: true } : {}), ...(result.closed === true ? { closed: true } : {}), ...(result.blocked === undefined ? {} : { blocked: result.blocked }) }, error };
     appendEvent({ userId: ctx.userId, type: "job_done", payload });
   }
 
@@ -2526,7 +2534,7 @@ export function createWorker(ctx: WorkerContext): Worker {
       if (job.kind !== "chat") continue;
       const id = allocate("c", taken);
       taken.add(id);
-      extra.push(lumiMessage(id, CHAT_STUCK, job.id, null, iso));
+      extra.push(lumiMessage(id, CHAT_RESTARTED, job.id, null, iso));
     }
     if (extra.length === 0) return;
     ctx.store.write("messages", messagesFileSchema, { version: 1, items: [...messages.items, ...extra] });
@@ -2705,6 +2713,10 @@ export function createWorker(ctx: WorkerContext): Worker {
   return {
     runOnce,
     kick,
+    leave() {
+      leaving = true;
+    },
+    settleInterrupted: settleStaleJobs,
     waitFor,
     queued: () => workQueue.map((item) => item.targetId),
     start,

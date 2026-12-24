@@ -120,7 +120,7 @@ describe("P-58 正在查", () => {
 
 describe("P-58 额度用完", () => {
   it.each([
-    ["总额度", { costRemainingMicros: 599_999 }, TRIAL],
+    ["总额度", { costRemainingMicros: 499_999 }, TRIAL],
     ["今天的", { state: "visitor" as const, tomorrow: true }, TODAY],
   ])("AC-3: 开始前%s不够：一次也不问，不留失败记录，当天不再试", async (_name, left, text) => {
     const { self, options } = world({ watches: [watch] });

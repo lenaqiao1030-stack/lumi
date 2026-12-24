@@ -172,7 +172,7 @@ describe("P-43 原子预算、早报与用量证据", () => {
       state: "global",
       globalRemaining: 0,
     });
-    await expect(db.reserveUsage({ ...input, idempotencyKey: "after-overrun" })).resolves.toEqual({ state: "guarded" });
+    await expect(db.reserveUsage({ ...input, idempotencyKey: "after-overrun" })).resolves.toMatchObject({ state: "guarded", guard: { type: "usage_overrun" } });
   });
 
   it("AC-2: 后台额度不能吃掉交互池，单访客不能吃掉全站", async () => {
@@ -281,7 +281,7 @@ describe("P-43 原子预算、早报与用量证据", () => {
       searchMaxMicros: 77,
     } });
     await priced.wrapModelAttempt(ID, "interactive", "original", { requestBytes: () => 80, complete: async () => { calls += 1; return fakeResponse; } }, { modelId: "test-model", cacheTtl: "5m" }).complete(request());
-    await priced.wrapSearch(ID, "interactive", { search: async () => [] }).search("q", { maxResults: 1, signal: request().signal });
+    await priced.wrapSearch(ID, "interactive", { search: async () => [{ title: "t", url: "https://example.com", snippet: "s" }] }).search("q", { maxResults: 1, signal: request().signal });
     expect(reserved.at(-2)).toMatchObject({ reservedCostMicros: expect.any(Number), pricingPolicy: "official-test-v1" });
     expect(reserved.at(-1)).toMatchObject({ reservedCostMicros: 77, pricingPolicy: "official-test-v1" });
     expect(audits.at(-2)?.actualCostMicros).toBe(100);

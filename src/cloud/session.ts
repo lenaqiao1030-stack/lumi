@@ -14,11 +14,11 @@ import { newBriefingId } from "../pa/ids.js";
 import { CATCH_UP_FILES, owedToday, readCatchUpData } from "../pa/catch-up.js";
 import { parseRules } from "../pa/rules.js";
 import { createUndoRegistry } from "../pa/undo.js";
-import { briefingsFileSchema } from "../schemas/index.js";
+import { briefingsFileSchema, jobsFileSchema } from "../schemas/index.js";
 import type { AppRequest, AppResponse } from "../server/handler.js";
 import { createFileStore, type FsLike } from "../store/index.js";
 import type { SearchProvider } from "../tools/index.js";
-import { CloudDbConflictError, type CloudDb, type SharedReport } from "./db.js";
+import { CloudDbConflictError, type CloudDb, type LoadedFiles, type SharedReport } from "./db.js";
 import { reportIdOf, type SharedReports } from "./reports.js";
 
 /** 一位访客的 Lumi：数据先放内存，改动随后存进数据库；下次打开从数据库读回来。 */
@@ -33,6 +33,12 @@ const NOT_SAVED = /^data\/traces\//;
 export const SESSION_RULES = JSON.stringify({ researcher: { maxTurns: 6, maxToolCalls: 10, maxDurationSec: 300 }, assistant: { timeoutSec: 90 } });
 /** 一次研究最多搜几次、每个网页最多放多少字进上下文 */
 export const SESSION_RESEARCH_LIMITS: ResearchLimits = { maxSearches: 4, pageChars: 8_000 };
+
+/** 一次最多输出多少 token，思考算在内。线上思考调低以后最多用到 470（P-61） */
+export const SESSION_OUTPUT_TOKENS = { chat: 2_000, research: 2_000, check: 2_000, material: 3_000 } as const;
+
+/** 对话最多答这么久；比它早的「正在答」一定是中断了 */
+const CHAT_ALIVE_MS = 100_000;
 
 /** 谁在替这位访客做今天的事。存在访客自己的数据里，靠版本号保证同一时间只有一个实例在做 */
 export const CLAIM_FILE = "data/round.json";
@@ -79,6 +85,12 @@ export interface CloudSession {
 
 export interface SessionOptions {
   visitorId: string;
+  /** 收起时还可以再等多久（毫秒），让正在答、正在查的做完；平时是 0，服务要停时才有 */
+  graceMs?: () => number;
+  /** 主模型停着：后台的检查先不开始 */
+  paused?: () => boolean;
+  /** 打开时如果别的实例正在答，最多等这么久、多久看一次；测试用 */
+  handover?: { waitMs: number; pollMs: number };
   /** 不是访客自己打开的：不更新「最近来过」 */
   quiet?: boolean;
   db: Pick<CloudDb, "touchVisitor" | "loadVersionedFiles" | "saveVersionedFiles"> & Partial<Pick<CloudDb, "releaseMessage">>;
@@ -112,9 +124,32 @@ function normalize(path: string): string {
   return path.replace(/\\/g, "/").replace(/^\.\//, "");
 }
 
+/** 有一句正在答，而且还没到时限 */
+function answering(files: ReadonlyMap<string, string>, now: Date): boolean {
+  const text = files.get("data/jobs.json");
+  if (text === undefined || !text.includes('"status": "running"')) return false;
+  const since = new Date(now.getTime() - CHAT_ALIVE_MS).toISOString();
+  try {
+    return jobsFileSchema.parse(JSON.parse(text)).items.some((job) => job.kind === "chat" && job.status === "running" && job.startedAt > since);
+  } catch {
+    return false;
+  }
+}
+
+/** 发布时新旧两个实例会同时在：旧的正在答这位访客的话，就等它答完再打开，免得把那句当成断了 */
+async function loadWhenAnswered(options: SessionOptions): Promise<LoadedFiles> {
+  const { waitMs, pollMs } = options.handover ?? { waitMs: 28_000, pollMs: 1_000 };
+  const deadline = Date.now() + waitMs;
+  for (;;) {
+    const loaded = await options.db.loadVersionedFiles(options.visitorId);
+    if (Date.now() >= deadline || !answering(loaded.files, options.now())) return loaded;
+    await new Promise((resolve) => setTimeout(resolve, pollMs));
+  }
+}
+
 export async function openCloudSession(options: SessionOptions): Promise<CloudSession> {
   if (options.quiet !== true) await options.db.touchVisitor(options.visitorId);
-  const loaded = await options.db.loadVersionedFiles(options.visitorId);
+  const loaded = await loadWhenAnswered(options);
   const files = loaded.files;
   const versions = loaded.versions;
   const dirty = new Set<string>();
@@ -126,6 +161,7 @@ export async function openCloudSession(options: SessionOptions): Promise<CloudSe
   const holder = randomBytes(8).toString("hex");
   let claimedUntil = 0;
   let owe: () => number = () => 0;
+  let leave: () => void = () => {};
   let markStarted: () => void = () => {};
   const started = new Promise<void>((resolve) => {
     markStarted = resolve;
@@ -279,8 +315,10 @@ export async function openCloudSession(options: SessionOptions): Promise<CloudSe
     hosted: {
       recheck: options.recheck,
       quota: options.quota,
-      onStart(run) {
+      outputTokens: SESSION_OUTPUT_TOKENS,
+      onStart(run, stopStarting) {
         owe = run;
+        leave = stopStarting;
         markStarted();
       },
       csrfToken: options.csrfToken ?? randomBytes(16).toString("hex"),
@@ -314,7 +352,8 @@ export async function openCloudSession(options: SessionOptions): Promise<CloudSe
   // 打开时补扫的事先做完，第一眼就能看到要你定的
   for (let count = 0; count < 100 && waiting(); count += 1) await new Promise((resolve) => setTimeout(resolve, 5));
 
-  const busy = (): boolean => !closing && (/"status": "running"/.test(files.get("data/jobs.json") ?? "") || waiting());
+  const working = (): boolean => /"status": "running"/.test(files.get("data/jobs.json") ?? "") || waiting();
+  const busy = (): boolean => !closing && working();
   const claimText = (untilMs: number): string => JSON.stringify({ holder, expiresAt: new Date(untilMs).toISOString() });
 
   /** 占住今天的活。先确认手上是最新的数据，再用版本号抢，两个实例只有一个能成 */
@@ -336,6 +375,7 @@ export async function openCloudSession(options: SessionOptions): Promise<CloudSe
 
   async function catchUpOnce(): Promise<boolean> {
     if (closing || busy() || owedToday(readCatchUpData(store, "me"), options.now(), rules).length === 0) return true;
+    if (options.paused?.() === true) return false; // 模型连不上时先不开始，下一分钟再看
     try {
       if (!(await claim())) return false;
     } catch {
@@ -400,6 +440,9 @@ export async function openCloudSession(options: SessionOptions): Promise<CloudSe
       closing = true;
       clearInterval(tick);
       if (catching !== null) await catching;
+      const deadline = Date.now() + (options.graceMs?.() ?? 0);
+      if (Date.now() < deadline) leave();
+      while (working() && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 50));
       controller.abort();
       await running;
       // 和最后的改动一起存：别的实例看到放手时，也看得到做完了什么

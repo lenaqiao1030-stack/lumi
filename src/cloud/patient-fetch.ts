@@ -37,13 +37,13 @@ function askedWaitMs(headers: Headers): number | null {
 }
 
 /** 等的时候被取消或到了时限：上一次已经被拒绝，这一次还没发，所以不花钱 */
-function wait(ms: number, signal: AbortSignal | null | undefined): Promise<void> {
+export function waitUnlessStopped(ms: number, signal: AbortSignal | null | undefined): Promise<void> {
   return new Promise((resolve, reject) => {
     // 每次新建一个错误：signal.reason 是大家共用的，标在它上面会让别的调用也不记账
     const stop = (): void => {
       clearTimeout(timer);
       const name = signal?.reason instanceof Error ? signal.reason.name : "AbortError";
-      reject(markCallRejected(new DOMException("等待重试时停止", name)));
+      reject(markCallRejected(new DOMException("等的时候停止", name)));
     };
     const timer = setTimeout(() => {
       signal?.removeEventListener("abort", stop);
@@ -67,7 +67,7 @@ export function createPatientFetch(options: PatientFetchOptions): typeof fetch {
         options.log(JSON.stringify({ event: "provider_rejected", status: response.status, type }));
         return new Response(raw, { status: response.status, headers: response.headers });
       }
-      await wait(Math.min(MAX_WAIT_MS, (askedWaitMs(response.headers) ?? planned) + random() * JITTER_MS), init?.signal);
+      await waitUnlessStopped(Math.min(MAX_WAIT_MS, (askedWaitMs(response.headers) ?? planned) + random() * JITTER_MS), init?.signal);
     }
   };
 }

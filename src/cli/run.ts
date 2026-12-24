@@ -243,12 +243,14 @@ export interface CliDeps {
     newsWriting?: () => boolean;
     /** 没配早报钟点：看板不放早报这张卡，只留往期入口 */
     newsOff?: boolean;
-    /** 每天 09:00 的追踪和事前备资料由真实版自己安排：交给它一个「把今天欠的补上」，返回补了几件 */
-    onStart?: (catchUp: () => number) => void;
+    /** 每天 09:00 的追踪和事前备资料由真实版自己安排：交给它一个「把今天欠的补上」，返回补了几件；再给一个「要停了，别再开始新的」 */
+    onStart?: (catchUp: () => number, leave: () => void) => void;
     /** 复查时先比对上次的网页，变了才问模型 */
     recheck?: RecheckOptions;
     /** 检查、备资料、目标研究开始前先看额度；不够就不开始 */
     quota?: QuotaGate;
+    /** 一次最多输出多少 token，按用途分 */
+    outputTokens?: { chat: number; research: number; check: number; material: number };
   };
   /** 真实版传入全站共用的早报;不传时自己检索和写作 */
   runBriefing?: () => Promise<{ reportId: string | null; error?: string }>;

@@ -17,6 +17,8 @@ export interface CallDeps {
   signal?: AbortSignal;
   now: () => Date;
   auditTaskId?: string;
+  /** 这次最多输出多少 token（思考算在内）；不传就用客户端自己的上限 */
+  maxOutputTokens?: number;
 }
 
 const OUTPUT_LIMIT = 4000;
@@ -148,7 +150,7 @@ async function runCall<T>(
   const timeoutController = new AbortController();
   const timer = setTimeout(() => {
     timedOut = true;
-    timeoutController.abort();
+    timeoutController.abort(new DOMException("已超时", "TimeoutError"));
   }, timeoutSec * 1000);
   const signals: AbortSignal[] = [timeoutController.signal];
   if (deps.signal !== undefined) signals.push(deps.signal);
@@ -204,6 +206,7 @@ async function runCall<T>(
             tools: [],
             signal,
             auditTaskId,
+            ...(deps.maxOutputTokens === undefined ? {} : { maxOutputTokens: deps.maxOutputTokens }),
           }),
           signal,
         );

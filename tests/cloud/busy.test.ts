@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { markIfRejected } from "../../src/billing/call-boundary.js";
+import { markCallRejected } from "../../src/billing/call-boundary.js";
 import { ModelHttpError, ModelResponseError } from "../../src/model/openai-compatible.js";
 import { NOW, memoryDb, withCloud } from "../helpers/cloud-harness.js";
 import type { CloudDb, UsageStatus } from "../../src/cloud/db.js";
@@ -11,7 +11,7 @@ const TRIAL = "这次试用聊到这里了。看板上的待办和资料照常�
 const TODAY = "今天先聊到这里，明天可以接着说。看板上的待办和资料照常能看、能改。";
 
 describe("P-59 模型那边太忙", () => {
-  it.each([[429, BUSY, 5], [503, BUSY, 5], [400, STUCK, 4]])("AC-10: %i 用完重试后说「%s」，之后还能说 %i 句", async (status, text, left) => {
+  it.each([[429, BUSY, 5], [503, BUSY, 5], [400, STUCK, 5]])("AC-10: %i 用完重试后说「%s」，之后还能说 %i 句", async (status, text, left) => {
     await withCloud(async ({ visitor }) => {
       const client = visitor();
       await client.join();
@@ -19,12 +19,12 @@ describe("P-59 模型那边太忙", () => {
       const page = await client.waitChat(new RegExp(text));
       expect(page).not.toContain(text === BUSY ? STUCK : BUSY);
       await client.waitChat(new RegExp(`还能说 ${String(left)} 句`));
-    }, { model: { complete: async () => { throw markIfRejected(new ModelHttpError("对方的原话", status)); } } });
+    }, { model: { complete: async () => { throw markCallRejected(new ModelHttpError("对方的原话", status)); } } });
   });
 });
 
 describe("P-60 模型那边用不了", () => {
-  const http = (status: number, type?: string) => (): Error => markIfRejected(new ModelHttpError("对方的原话", status, type));
+  const http = (status: number, type?: string) => (): Error => markCallRejected(new ModelHttpError("对方的原话", status, type));
   it.each<[string, () => Error, string, number]>([
     ["欠费", http(429, "exceeded_current_quota_error"), DOWN, 5], ["401", http(401), DOWN, 5], ["403", http(403), DOWN, 5], ["404", http(404), DOWN, 5],
     ["500", http(500), DOWN, 5], ["502", http(502), DOWN, 5], ["断网", http(0), DOWN, 5], ["超时", () => new DOMException("x", "TimeoutError"), DOWN, 5],

@@ -8,8 +8,8 @@ import type { QuotaGate, QuotaStop } from "./quota.js";
 
 export type ChatResult =
   | { ok: true; output: ChatOutput; tokens: number }
-  /** busy：模型那边太忙，没接这一句；down：模型那边用不了；blocked：被自己的额度拦下 */
-  | { ok: false; error: string; tokens: number; busy?: true; down?: true; blocked?: QuotaStop };
+  /** busy：太忙，没接这一句；down：暂时用不了；blocked：被自己的额度拦下；closed：全站停用 */
+  | { ok: false; error: string; tokens: number; busy?: true; down?: true; closed?: true; blocked?: QuotaStop };
 
 const ROLE_PROMPT = [
   "你是 Lumi，用户的私人助理。回复用中文，简短，不用感叹号和 emoji。",
@@ -84,7 +84,7 @@ function taskText(input: ChatJobInput): string {
   ].join("\n");
 }
 
-export async function runChat(input: ChatJobInput, deps: CallDeps & { quota?: Pick<QuotaGate, "blocked" | "why"> }): Promise<ChatResult> {
+export async function runChat(input: ChatJobInput, deps: CallDeps & { quota?: Pick<QuotaGate, "blocked" | "why" | "closed"> }): Promise<ChatResult> {
   // 失败会变成文字往外传，所以在模型这一层记住最后一次原来的错误
   let last: unknown = null;
   const model: ModelClient = {
@@ -123,6 +123,7 @@ export async function runChat(input: ChatJobInput, deps: CallDeps & { quota?: Pi
   const detail = result.detail.length === 0 ? "" : ` ${result.detail}`;
   const failed = { ok: false as const, error: `${result.reason}${detail}`, tokens };
   if (deps.quota?.blocked(last) === true) return { ...failed, blocked: await deps.quota.why(last) };
+  if (deps.quota?.closed?.(last) === true) return { ...failed, closed: true };
   if (isModelBusy(last)) return { ...failed, busy: true };
   return result.reason === "timeout" || isModelDown(last) ? { ...failed, down: true } : failed;
 }

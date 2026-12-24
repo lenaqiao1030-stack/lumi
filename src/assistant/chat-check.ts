@@ -1,8 +1,9 @@
 import type { ReplyProblem } from "../agent/index.js";
 import type { ChatJobInput } from "../pa/chat.js";
+import { goalWords, isGoalId } from "../pa/goal-end.js";
 import { claimsIn, type Claim } from "../pa/honest.js";
 import { namesAnother, saysNotDone } from "../pa/said.js";
-import type { ChatOutput, DraftTodo } from "../schemas/chat.js";
+import type { ChatOutput } from "../schemas/chat.js";
 
 /**
  * 格式对了，但代码一看就知道不对的回答：编号不存在，说做了却没有要求任何动作，动的不是用户说的那件，用户说没做却标完成。
@@ -39,16 +40,17 @@ function hasUnknownId(output: ChatOutput, input: ChatJobInput): boolean {
   const ids = listed(input);
   const lines = new Set(input.memory.map((row) => row.line));
   const card = output.card;
-  const drafts: DraftTodo[] = [...(card?.kind === "todo" ? [card] : []), ...(output.more ?? [])];
+  const all = [...(card === null ? [] : [card]), ...(output.more ?? [])];
+  const drafts = all.filter((item) => item.kind === "todo");
   const { autoWatch, memory, forget } = output;
   const checks: [keyof typeof ids, string | null | undefined][] = [
     ...drafts.map((draft): [keyof typeof ids, string | null] => ["goal", draft.goalId]),
-    ...(output.acts ?? []).flatMap((act) => act.ids.map((id): [keyof typeof ids, string] => [act.do === "stop" ? "watch" : "todo", id])),
+    ...(output.acts ?? []).flatMap((act) => act.ids.map((id): [keyof typeof ids, string] => [isGoalId(id) ? "goal" : act.do === "stop" ? "watch" : "todo", id])),
     ["todo", autoWatch?.todoId],
     ["goal", autoWatch?.goalId],
     ...(forget?.contextIds ?? []).map((id): [keyof typeof ids, string] => ["context", id]),
   ];
-  if (card?.kind === "edit") checks.push([card.target, card.id], ["goal", card.changes.goalId]);
+  for (const item of all) if (item.kind === "edit") checks.push([item.target, item.id], ["goal", item.changes.goalId]);
   if (card?.kind === "progress") checks.push(["goal", card.goalId]);
   if (card?.kind === "note") checks.push(["todo", card.todoId]);
   if (checks.some(([kind, id]) => id != null && !ids[kind].has(id))) return true;
@@ -71,11 +73,14 @@ function misread(output: ChatOutput, input: ChatJobInput): ReplyProblem | null {
   const watches = (input.watches ?? []).map((watch) => ({
     id: watch.id, title: watch.query, about: [watch.query, ...input.todos.filter((todo) => todo.id === watch.todoId).map((todo) => todo.title), ...goal(watch.goalId)],
   }));
+  const goals = input.goals.map((item) => ({ id: item.id, title: item.title, about: [item.title] }));
   for (const act of output.acts ?? []) {
-    const hits = (act.do === "stop" ? watches : todos).filter((item) => act.ids.includes(item.id));
+    const ofGoal = act.ids.some(isGoalId);
+    const said = ofGoal ? goalWords(input.text) : input.text;
+    const hits = (ofGoal ? goals : act.do === "stop" ? watches : todos).filter((item) => act.ids.includes(item.id));
     if (hits.length === 0) continue;
-    if (hits.every((item) => namesAnother(input.text, act.do, item.about))) return "name_mismatch";
-    if (act.do === "done" && hits.every((item) => saysNotDone(input.text, item.title))) return "not_done";
+    if (hits.every((item) => namesAnother(said, act.do, item.about))) return "name_mismatch";
+    if (act.do === "done" && hits.every((item) => saysNotDone(said, item.title))) return "not_done";
   }
   return null;
 }

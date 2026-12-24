@@ -111,7 +111,7 @@ export const forgetSchema = z.strictObject({
   contextIds: z.array(z.string()).max(20),
 });
 
-/** 用户说做完了、不用盯了、要删掉。ids 是对得上的编号，对上几条由代码决定做、问，还是说没找到 */
+/** 用户说做完了、不用盯了、要删掉。ids 是对得上的编号（说的是目标时是目标编号），对上几条由代码决定做、问，还是说没找到 */
 export const actSchema = z.strictObject({
   do: z.enum(["done", "stop", "delete"]),
   name: z.string().min(1).max(60),
@@ -132,9 +132,9 @@ export const chatOutputSchema = z
     reply: z.string().min(1).max(300),
     intent: z.enum(["goal", "todo", "watch", "edit", "progress", "note", "answer", "refuse", "remember", "forget", "done", "stop", "delete"]),
     card: draftCardSchema.nullable(),
-    /** 一句话里的第二件起；一次先列前 5 件，多出来的由代码说清楚 */
-    more: z.array(draftTodoSchema).max(14).nullable().optional(),
-    acts: z.array(actSchema).max(5).nullable().optional(),
+    /** 一句话里的第二件起：再记一件，或者再改一件；一次先列前 10 件，多出来的由代码说清楚 */
+    more: z.array(z.discriminatedUnion("kind", [draftTodoSchema, editConfirmSchema])).max(14).nullable().optional(),
+    acts: z.array(actSchema).max(10).nullable().optional(),
     autoWatch: autoWatchSchema.nullable().optional(),
     memory: memoryWriteSchema.nullable().optional(),
     forget: forgetSchema.nullable().optional(),

@@ -281,7 +281,7 @@ P-02 已有的 /briefings 改名为 /news,旧地址 301 跳转。所有 POST 校
 - **提醒时间**:at\_time = 待办时间;before\_10 / before\_30 / hour\_before = 前 10 / 30 / 60 分钟;same\_day\_0800 = 当天 08:00;prev\_day\_2000 = 前一天 20:00;只有日期没有时间的待办,按钟点算的几档都当作当天 08:00。
 - **选哪一档**(src/pa/remind.ts):模型只填用户说的(remind 或 remindBefore 分钟数,没提到是 null),档位、默认值、已经过了换哪一档都由代码定。
 - **退回旧版本**(src/store/extras.ts):旧版本不认识的提醒和星期几,在 todos.json、events.json 里写成它认识的、最接近的一个(准时和提前 10 / 30 分钟写成 hour\_before,指定星期几写成 weekdays / weekends / everyday),真正的值另存在 todo\_extras.json、event\_extras.json,读的时候合起来。盯数字的起点和每次的数也一样,整个放在 watch\_extras.json、run\_extras.json。旧版本照常能读;它改过的,以它改的为准。
-- **对话里说做完了、不用盯了、删掉**(src/pa/acts.ts、match.ts):模型给编号和叫法,对上几条由代码看。一条就办,几条就问,没对上再在全部里按标题找一遍。给模型的待办和追踪各最多 50 条:这句话里提到的先进,其余按离今天的远近补满,写明总数。
+- **对话里说做完了、不用盯了、删掉**(src/pa/acts.ts、match.ts):模型给编号和叫法,对上几条由代码看。一条就办,几条就问,没对上再在全部里按标题找一遍。给模型的待办和追踪各最多 50 条:这句话里提到的先进,其余按离今天的远近补满,写明总数。目标也走这一套:「做完了」是达成,「不做了」是结束,由代码看用户的原话定,一律先出确认卡;点了以后和目标页用同一个函数。
 - **动手之前再看一眼用户那句话**(src/pa/said.ts):说「还没、晚点再」的不标完成;说出了名字、和模型给的那件没有一个字对得上的不动,问一句是不是它,答「是」就办;一个名字对上几件的列出来问,用户只答「第二个」时由代码按列的先后对。只说「那条」「它」的不拦。
 - **日期**(src/assistant/date-table.ts):今天、明天、后天,这周剩下的和下周每一天是几号,由代码算好放在材料最前面(同一天不变,能命中缓存),模型照着抄;00:00 到 04:59 才写现在几点。
 - **说做了就必须真的做了**(src/pa/honest.ts):回复里说已完成、已停止、已删除、已记下、已改,数据里没有对应变化的,由代码换成老实话。
@@ -457,7 +457,7 @@ type ChatOutput = {
         | "remember" | "forget" | "answer" | "refuse"
         | "done" | "stop" | "delete";
   card?: DraftGoal | DraftTodo | DraftWatch | EditConfirm | ProgressConfirm;
-  more?: DraftTodo[];                  // 一句话里的第二件起
+  more?: (DraftTodo | EditConfirm)[];  // 一句话里的第二件起
   acts?: { do: "done" | "stop" | "delete"; name: string; ids: string[] }[];
   autoWatch?: { query: string; reason: string; todoId?: string; goalId?: string;
                 category: "work" | "study" | "health" | "money" | "relationship" | "other" };
@@ -482,12 +482,12 @@ type ProgressConfirm = { kind: "progress"; goalId: string;
 | 输出 | 工作循环怎么处理 |
 | --- | --- |
 | card | 存在消息上,等你 card\_confirm;修改卡里的 from 由代码从数据里重取,不用模型写的 |
-| more | 每件一张复述卡,最多 5 件,最后一条带「全部加入 / 都不要」 |
-| acts | 完成和停止对上一条就当场做,留撤销快照;删除先出确认卡 |
+| more | 每件一张复述卡或修改卡,最多 10 件;最后一条带「全部加入 / 都不要」,有要改的是「全部确认 / 都不要」(card.kind = edit\_all) |
+| acts | 完成和停止对上一条就当场做,留撤销快照;删除先出确认卡;编号是目标的,出 goal\_end 确认卡(src/pa/goal-end.ts),分不清达成还是结束就问 |
 | autoWatch | 和卡片里要盯的一样时只留一条(src/pa/chat-fix.ts);过 5.3 的三道闸后开始追踪,对话里出「自动添加追踪」告知,带「移除」 |
 | memory.add / update | 出 U / U2,你点了才写 |
 | memory.remember\_now | 你明说「记住」:直接写,留撤销快照 |
-| forget | 核对编号都存在后直接删,回复逐条列出(由代码按编号取原文,不用模型写的),留撤销快照;一条都没对上就回「没找到对应的记忆」 |
+| forget | 核对编号都存在后直接删,回复逐条列出(由代码按编号取原文,不用模型写的),留撤销快照;一条都没对上就回「没找到「…」这条记忆，所以没有删。」 |
 | intent = refuse | 直说做不到,带一个可做的替代,可以同时给一张待办卡;代码侧也没有任何发送类工具 |
 
 硬规则:DraftTodo 和 ProgressConfirm.youDo 里的每条待办,标题必须能在你这次的话里找到依据;评测集里「凭空出现的待办」必须为 0。
@@ -591,12 +591,12 @@ type ListOutput = {
 | 评什么 | 题在哪 | 怎么跑 |
 | --- | --- | --- |
 | 早报写作,固定材料 | evals/ 里的写作用例 | `pnpm lumi eval`;每天早上由 daily-eval 跑一遍 |
-| 对话和检索,端到端 | evals/agent/chat.json(132 条)、research.json(36 条) | `pnpm -s lumi eval-agent`;线上手动触发 agent-eval。`--model cascade` 照线上的「先便宜、不行就换」跑(P-76) |
+| 对话和检索,端到端 | evals/agent/chat.json(152 条)、research.json(36 条) | `pnpm -s lumi eval-agent`;线上手动触发 agent-eval。`--model cascade` 照线上的「先便宜、不行就换」跑(P-76) |
 
 端到端的意思:走真正的对话处理和代码规则,存储放在内存里,需要确认的替用户点一下,最后比的是数据变成了什么样,不是模型说了什么。检索的题走正式的检查入口,默认用线上的查法,`--method steps` 换回原来的,搜索结果和网页是录好的,除了模型不出网。
 
 - 三种结果:成功、错误执行、未执行。指标、公式和门槛见 `specs/P-74-agent-eval.md`。
-- 题分开发集(128 条)和留出集(40 条)。提示词和代码只对着开发集改;留出集的答案由主人定,不拿来调。
+- 题分开发集(148 条)和留出集(40 条)。提示词和代码只对着开发集改;留出集的答案由主人定,不拿来调。
 - 花费按 evals/agent/models.json 的价目表算,每次调用前先按最贵的情况留出钱,留不出就停。
 - 限流时等一等再问,不算产品的错;超时、断线记成请求失败,不混进成功率。
 - 换模型时用 `eval-compare` 比两份结果:大模型也过不了的是提示词或编排的问题,只有小模型过不了的是模型能力的问题。

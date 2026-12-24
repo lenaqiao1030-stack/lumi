@@ -1,4 +1,4 @@
-import { basename } from "node:path";
+import { basename, resolve } from "node:path";
 import { z } from "zod";
 import { CASE_FILES, parseCases } from "../eval/agent/cases.js";
 import { formatReport } from "../eval/agent/report.js";
@@ -44,7 +44,7 @@ export function runEvalRescore(argv: readonly string[], deps: CliDeps): number {
   const result = rescore(old, parseCases(old.kind, book));
   const report = formatReport(result);
   const target = `${out}/${basename(path, ".json").replace(/-rules\d+$/, "")}-rules${String(RULES_VERSION)}`;
-  if (`${target}.json` === path) return fail("新报告会盖掉这份结果，换一个 --out");
+  if (resolve(`${target}.json`) === resolve(path)) return fail("新报告会盖掉这份结果，换一个 --out");
   deps.writeFile?.(`${target}.json`, `${JSON.stringify(result, null, 1)}\n`);
   deps.writeFile?.(`${target}.md`, report);
   deps.stdout(`${report}\n结果文件：${target}.json\n`);

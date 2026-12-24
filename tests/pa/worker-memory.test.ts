@@ -52,7 +52,7 @@ describe("pa worker memory", () => {
     expect(after).not.toBe(before);
     expect(after).toContain("中文来源优先");
 
-    const saved = lumiMessages(boot).find((item) => item.text.startsWith("记下了:"));
+    const saved = lumiMessages(boot).find((item) => item.text.startsWith("记下了："));
     expect(saved).toBeDefined();
     expect(saved?.card?.kind).toBe("memory_saved");
     expect(saved?.card?.status).toBe("confirmed");
@@ -87,7 +87,7 @@ describe("pa worker memory", () => {
     await flushMicrotasks();
     await bootReplace.worker.runOnce();
     expect(readMemoryMd(bootReplace.store)).toContain("改成英文优先");
-    expect(lumiMessages(bootReplace).some((item) => item.text.startsWith("改了一条记忆:"))).toBe(true);
+    expect(lumiMessages(bootReplace).some((item) => item.text.startsWith("改了一条记忆："))).toBe(true);
 
     const bootAdd = bootChat({
       start: DEC_12,
@@ -99,7 +99,7 @@ describe("pa worker memory", () => {
     await flushMicrotasks();
     await bootAdd.worker.runOnce();
     expect(readMemoryMd(bootAdd.store)).toContain("新增一条");
-    expect(lumiMessages(bootAdd).some((item) => item.text.startsWith("记下了:"))).toBe(true);
+    expect(lumiMessages(bootAdd).some((item) => item.text.startsWith("记下了："))).toBe(true);
   });
 
   it("AC-9: 与已有行重复时不写文件、不追加记下消息", async () => {
@@ -114,7 +114,7 @@ describe("pa worker memory", () => {
     await flushMicrotasks();
     await boot.worker.runOnce();
     expect(readMemoryMd(boot.store)).toBe(seed);
-    expect(lumiMessages(boot).some((item) => item.text.startsWith("记下了:"))).toBe(false);
+    expect(lumiMessages(boot).some((item) => item.text.startsWith("记下了："))).toBe(false);
   });
 
   it("AC-10: 入口为 news 时丢弃 memory,文件不变", async () => {
@@ -179,11 +179,12 @@ describe("pa worker memory", () => {
     expect(goals?.context.some((row) => row.id === ctxDrop)).toBe(false);
     expect(goals?.context.some((row) => row.id === ctxKeep)).toBe(true);
 
-    const forgetMsg = lumiMessages(boot).find((item) => item.text.startsWith("已忘掉 3 条:"));
+    const forgetMsg = lumiMessages(boot).find((item) => item.text.startsWith("已忘掉 3 条："));
     expect(forgetMsg).toBeDefined();
     expect(forgetMsg?.text).toContain("周末消息");
     expect(forgetMsg?.text).toContain("中文资料");
     expect(forgetMsg?.text).toContain("广州");
+    expect(forgetMsg?.text).not.toMatch(/- |[:;(]|\d+月\d+日/);
     expect(lumiMessages(boot).some((item) => item.text === "模型回话不应展示")).toBe(false);
 
     const undoId = (forgetMsg?.card?.data as { undoId?: string })?.undoId;
@@ -211,8 +212,7 @@ describe("pa worker memory", () => {
     await flushMicrotasks();
     await boot.worker.runOnce();
     expect(readMemoryMd(boot.store)).toBe(seed);
-    const note = lumiMessages(boot).find((item) => item.text.startsWith("没找到对应的记忆"));
-    expect(note).toBeDefined();
-    expect(note?.text).toContain("关于 Lumi");
+    const note = lumiMessages(boot).find((item) => item.text.startsWith("没找到"));
+    expect(note?.text).toBe("没找到「不存在」这条记忆，所以没有删。");
   });
 });

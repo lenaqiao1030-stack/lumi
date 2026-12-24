@@ -28,6 +28,7 @@ import {
   type WatchesFile,
 } from "../schemas/index.js";
 import { localDate } from "./clock.js";
+import { readGoalEndCard } from "./goal-end.js";
 import { GoalTransitionError, createGoal, editGoal } from "./goals.js";
 import { newId } from "./ids.js";
 import { pickListed } from "./match.js";
@@ -126,13 +127,15 @@ export function readDeleteCard(data: unknown): DeleteData | null {
 
 /** 问了是哪一条：列出来的编号，按先后。页面上只显示那句话 */
 export const WHICH = "which";
-const whichSchema = z.object({ do: z.enum(["done", "stop", "delete"]), ids: z.array(z.string()).min(1) });
+const whichSchema = z.object({ do: z.enum(["done", "stop", "delete", "goal"]), ids: z.array(z.string()).min(1) });
 
 export function readWhichCard(data: unknown): z.infer<typeof whichSchema> | null {
   const parsed = whichSchema.safeParse(data);
   return parsed.success ? parsed.data : null;
 }
 
+/** 几件一起问时最下面那条：todo_all 都是新记的，edit_all 里有要改的。旧版本不认识后一种，只显示那句话，每张卡照样能点 */
+export const ALL_CARDS: ReadonlySet<string> = new Set(["todo_all", "edit_all"]);
 const allTodosSchema = z.object({ messageIds: z.array(z.string()).min(1) });
 
 export function readAllTodosCard(data: unknown): string[] {
@@ -148,6 +151,12 @@ function actedNote(card: NonNullable<Message["card"]>): string | null {
     const items = readActedCard(card.data)?.items ?? [];
     const names = items.map((item) => `${ACT_LABEL[item.do]}「${item.title}」${item.goalId === null ? "" : `目标 ${item.goalId}`}`);
     return `(${names.join("；")}${card.status === "declined" ? "，后来撤销了" : ""})`;
+  }
+  if (card.kind === "goal_end") {
+    const data = readGoalEndCard(card.data);
+    const names = (data?.items ?? []).map((item) => `「${item.title}」`).join("");
+    const state = card.status === "pending" ? "待确认" : card.status === "confirmed" ? "已确认" : "没有动";
+    return `(卡片:${data?.how === "achieved" ? "目标达成" : "结束目标"}${names}${state})`;
   }
   if (card.kind !== "delete") return null;
   const names = (readDeleteCard(card.data)?.items ?? []).map((item) => `「${item.title}」`).join("");

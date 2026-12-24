@@ -1,4 +1,5 @@
-import { defaultUntil, readActedCard, readAllTodosCard, readDeleteCard, remindLabel } from "../../pa/chat.js";
+import { readGoalEndCard } from "../../pa/goal-end.js";
+import { ALL_CARDS, defaultUntil, readActedCard, readAllTodosCard, readDeleteCard, remindLabel } from "../../pa/chat.js";
 import { nextRepeatRemind, repeatOf, repeatSummary } from "../../pa/repeat.js";
 import { draftTodoSchema } from "../../schemas/chat.js";
 import { firstCheckSteps, type CheckStepsView } from "../../pa/check-steps.js";
@@ -370,12 +371,34 @@ function deleteCard(message: Message, csrf: string, undoActive: (undoId: string)
   return parts.join("");
 }
 
-/** 几件一起记时最下面那条：还有没选的才有按钮 */
+/** 结束目标：写清会停掉哪些追踪、会留下哪些待办 */
+function goalEndCard(message: Message, csrf: string): string {
+  const card = message.card;
+  const data = readGoalEndCard(card?.data);
+  if (card === null || data === null) return "";
+  const achieved = data.how === "achieved";
+  const parts = data.items.flatMap((item) => [
+    line(COPY.chatGoal, item.title),
+    ...(item.watches.length === 0 ? [] : [line(COPY.goalEndWatches, COPY.goalEndNames(item.watches))]),
+    ...(item.todos.length === 0 ? [] : [line(COPY.goalEndTodos, COPY.goalEndNames(item.todos))]),
+  ]);
+  if (card.status === "pending") {
+    parts.push(`<p class="muted">${escapeHtml(COPY.goalEndMoves)}</p>`, cardActions(message.id, csrf, achieved ? COPY.goalAchieve : COPY.goalEnd, COPY.chatKeep, achieved ? "primary" : "danger"));
+  }
+  const id = card.resultIds.length === 1 ? card.resultIds[0] : undefined;
+  if (card.status === "confirmed") parts.push(`<p>${escapeHtml(achieved ? COPY.goalAchievedDone : COPY.goalEndDone)}${id === undefined ? "" : ` ${viewLink(`/goals/${id}`)}`}</p>`);
+  if (card.status === "declined") parts.push(`<p>${escapeHtml(data.gone === true ? COPY.goalEndGone : COPY.chatKeep)}</p>`);
+  return parts.join("");
+}
+
+/** 几件一起记、一起改时最下面那条：还有没选的才有按钮 */
 function allTodosCard(message: Message, messages: readonly Message[], csrf: string): string {
   const ids = new Set(readAllTodosCard(message.card?.data));
   const states = messages.flatMap((item) => (ids.has(item.id) && item.card !== null ? [item.card.status] : []));
-  if (states.includes("pending")) return cardActions(message.id, csrf, COPY.chatAddAll, COPY.chatAddNone);
+  const edits = message.card?.kind === "edit_all";
+  if (states.includes("pending")) return edits ? cardActions(message.id, csrf, COPY.chatEditAll, COPY.chatEditNone) : cardActions(message.id, csrf, COPY.chatAddAll, COPY.chatAddNone);
   const added = states.filter((status) => status === "confirmed").length;
+  if (edits) return `<p>${escapeHtml(added === 0 ? COPY.chatEditedNone : COPY.chatEditedSome(added, states.length - added))}</p>`;
   return `<p>${escapeHtml(added === 0 ? COPY.chatNotAdded : COPY.chatAddedSome(added, states.length - added))}</p>`;
 }
 
@@ -444,7 +467,8 @@ function renderCard(
   let body = "";
   if (card.kind === "acted") return actedCard(message, csrf, undoActive);
   if (card.kind === "delete") return deleteCard(message, csrf, undoActive);
-  if (card.kind === "todo_all") return allTodosCard(message, messages, csrf);
+  if (card.kind === "goal_end") return goalEndCard(message, csrf);
+  if (ALL_CARDS.has(card.kind)) return allTodosCard(message, messages, csrf);
   if (card.kind === "memory_saved" || card.kind === "forgotten") body = memoryCard(card.kind, card.data, csrf, undoActive);
   else if (!isRecord(card.data)) body = "";
   else if (card.kind === "goal") body = goalCard(message, card.data, now, csrf);
@@ -521,7 +545,9 @@ export function renderChatPage(input: ChatPageInput): string {
       newsTitle,
       input.messages,
     );
-    blocks.push(`<article class="${kind}"><p>${escapeHtml(message.text)}</p>${card}</article>`);
+    // 几张卡一起出时，上面那句只有标题，卡里第一行就是它，不写两遍。分隔线只画在开头那一段下面，放一个看不见的占位，就没有线
+    const bare = card !== "" && (message.card?.kind === "todo" || message.card?.kind === "edit") && /^「[^\n]*」$/.test(message.text);
+    blocks.push(bare ? `<article class="${kind}"><span hidden></span>${card}</article>` : `<article class="${kind}"><p>${escapeHtml(message.text)}</p>${card}</article>`);
   }
   const last = visible.at(-1);
   if (input.told !== undefined && input.running === null && last?.role === "lumi" && last.jobId !== null) {

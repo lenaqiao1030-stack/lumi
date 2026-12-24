@@ -91,6 +91,19 @@ describe("P-75 采纳率", () => {
   });
 });
 
+it("P-73: 结束目标的卡算要你点的卡；几张修改卡一次都确认，每张都算采纳", () => {
+  const t = talk();
+  const [end = ""] = t.say(at(8), "吉他那个不做了", "stop", [{ card: { kind: "goal_end", data: { how: "abandoned", items: [{ id: id("g", 1), title: "学会弹吉他", watches: [], todos: [] }] } } }]);
+  t.confirm(at(8, 1), end);
+  const change = (n: number): Reply => ({ card: { kind: "edit", data: { target: "todo", id: id("t", n), changes: { date: "2026-12-24" } } } });
+  const ids = t.say(at(9), "明天的都往后挪一天", "edit", [change(1), change(2)]);
+  const last = t.data.messages.at(-1);
+  if (last !== undefined) t.data.messages.push({ ...last, id: id("c", 901), card: { kind: "edit_all", status: "confirmed", data: { messageIds: ids }, resultIds: [] } });
+  for (const message of t.data.messages) if (message.card?.kind === "edit") message.card.status = "confirmed";
+  t.confirm(at(9, 1), id("c", 901));
+  expect(count(t.data)).toMatchObject({ cardsGiven: 3, cardsAccepted: 3 });
+});
+
 describe("P-75 重说率", () => {
   const turns = (second: string, gapSec = 40, before: { intent: string | null; replies?: Reply[] } = { intent: "refuse" }, first = "帮我盯着演唱会开票"): VisitorDay | undefined => {
     const t = talk();

@@ -88,7 +88,8 @@ function bullet(content: string, date: Date): string {
   return `- ${content}(${dateLabel(date)})`;
 }
 
-function bareContent(line: string): string {
+/** 去掉行首的「- 」和记下的日期 */
+export function bareContent(line: string): string {
   return line.slice(2).replace(/\(\d{1,2}月\d{1,2}日\)$/, "");
 }
 

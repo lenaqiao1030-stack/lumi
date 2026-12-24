@@ -4,6 +4,7 @@ import { runCheck } from "../../assistant/check.js";
 import { runNumberCheck } from "../../assistant/number-check.js";
 import { numberRuleOf } from "../../pa/number-rule.js";
 import { SESSION_OUTPUT_TOKENS, SESSION_RESEARCH_LIMITS, sessionRules } from "../../cloud/session.js";
+import { ALL_CARDS } from "../../pa/chat.js";
 import { localDate } from "../../pa/clock.js";
 import { enqueue, type EnqueueInput } from "../../pa/inbox.js";
 import { insertMemory, loadForModel } from "../../pa/memory-md.js";
@@ -229,10 +230,10 @@ export async function runChatTrial(item: ChatCase, meter: Meter, signal: AbortSi
   return { turns: turns.map((turn) => ({ ...turn, output: turn.output === null ? null : withKeys(turn.output, key) })), before, after: snapshot(store, key, today) };
 }
 
-/** 有「全部加入」就点它，没有就一张张点 */
+/** 有「全部加入」「全部确认」就点它，没有就一张张点 */
 async function tapAll(app: ReturnType<typeof boot>, ids: readonly string[]): Promise<void> {
   const pending = () => app.store.read("messages", messagesFileSchema, EMPTY).items.filter((message) => ids.includes(message.id) && message.card?.status === "pending");
-  const all = pending().find((message) => message.card?.kind === "todo_all");
+  const all = pending().find((message) => ALL_CARDS.has(message.card?.kind ?? ""));
   for (const messageId of [...(all === undefined ? [] : [all.id]), ...pending().map((message) => message.id)]) {
     app.send({ type: "card_confirm", payload: { messageId, edits: null } });
     await app.settle();

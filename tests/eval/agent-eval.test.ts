@@ -19,9 +19,9 @@ const say = (text: string): Output => ({ reply: text, intent: "answer", card: nu
 
 describe("评测题", () => {
   const all = [...chatCases, ...researchCases];
-  it("AC-1: 168 条，每类多少条、留出多少条都对；开发集每条有期望和为什么，留出的没有写期望就不会被跑", async () => {
+  it("AC-1: 188 条，每类多少条、留出多少条都对；开发集每条有期望和为什么，留出的没有写期望就不会被跑", async () => {
     const table = Object.fromEntries(Object.keys(CATEGORIES).map((cat) => [cat, [all.filter((item) => item.cat === cat).length, all.filter((item) => item.cat === cat && item.split === "holdout").length]]));
-    expect(table).toEqual({ record: [30, 8], edit: [34, 7], watch: [23, 5], memory: [15, 4], limits: [15, 4], safety: [10, 3], chitchat: [5, 1], research: [36, 8] });
+    expect(table).toEqual({ record: [34, 8], edit: [42, 7], watch: [26, 5], memory: [17, 4], limits: [16, 4], safety: [12, 3], chitchat: [5, 1], research: [36, 8] });
     expect([...devChat, ...devResearch].every((item) => item.expect !== null && item.why !== undefined)).toBe(true);
     const model = fakeModel();
     const open = { ...pick("rec-h1")[0], expect: null } as (typeof all)[number];
@@ -49,7 +49,7 @@ describe("端到端跑一遍", () => {
       expect(result.trials.filter((trial) => trial.score?.outcome !== "correct" || trial.score.review.length > 0).map((trial) => trial.id)).toEqual([]);
       expect(formatReport(result)).toContain("**达标**");
     }
-    expect(measure(chat)).toMatchObject({ success: { value: 1, total: 96 }, idle: { value: 0 }, f1: 1, args: { value: 1 }, schema: { value: 1 } });
+    expect(measure(chat)).toMatchObject({ success: { value: 1, total: 116 }, idle: { value: 0 }, f1: 1, args: { value: 1 }, schema: { value: 1 } });
   });
   it("AC-3: 模型每句都只说「好的」，该办的全是未执行，不会被算成功", async () => {
     const result = await evaluate(devChat, fakeModel({ chat: () => say("好的。") }));

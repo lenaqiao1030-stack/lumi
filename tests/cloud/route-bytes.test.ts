@@ -10,12 +10,12 @@ import type { ChatJobInput } from "../../src/pa/chat.js";
 import { parseRules } from "../../src/pa/rules.js";
 import { createFileStore } from "../../src/store/index.js";
 
-/** 指纹是在加分流之前的提交（part-32）上录的：三个开关都是 original、没配备用模型时，发出去的一个字节也不能变。对话那条在 P-77 改了提示词和材料，重新录过。
+/** 指纹是在加分流之前的提交（part-32）上录的：三个开关都是 original、没配备用模型时，发出去的一个字节也不能变。对话那条在 P-77、P-73 改了提示词和格式，重新录过。
  * P-70 的开关（LUMI_NUMBER_EVERY_DAYS）关着时：对话和 part-37 是同一个指纹；查资料、复查只多了例子里的来源编号，去掉它就是 part-37 的那两个 */
-const PART_37 = { chat: "2ca9813166ed29cb57a77f744e57eaea", check: "ef549aeddbda9c306b64853c0dda0720", recheck: "2ad6b7133528105a069e944ce6fa06f2" };
+const PART_37 = { chat: "82f913dfa42ace662034825baeae024e", check: "ef549aeddbda9c306b64853c0dda0720", recheck: "2ad6b7133528105a069e944ce6fa06f2" };
 const OFF = { chat: PART_37.chat, check: "cccebfe212d946b6ab9e56890c7ba8d3", recheck: "09252a952709095c4946a54d67422687" };
 /** 打开时：只有对话多一行；这条查的是定了的事，查资料和复查同关着时 */
-const ON = { chat: "6eb5e8a263edf58abf3c7f611c8289aa", check: OFF.check, recheck: OFF.recheck };
+const ON = { chat: "bd77dcd94b73f3ac005fa5ffadcf199d", check: OFF.check, recheck: OFF.recheck };
 const NOW = new Date("2026-12-24T02:00:00.000Z");
 const ENV = {
   SUPABASE_URL: "https://db.example.com", SUPABASE_SECRET_KEY: "test-database-secret-000000", LUMI_LLM_API_KEY: "test-model-secret", LUMI_LLM_MODEL: "main",

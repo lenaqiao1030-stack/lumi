@@ -200,8 +200,8 @@ export function expectedCalls(expect: ChatExpect): { must: CallName[]; may: Call
   if (expect.calls !== undefined) return { must: expect.calls.must, may };
   const changes = Object.values(expect.change).map((change): CallName => {
     if (change.contextHas !== undefined) return "progress";
-    if (change.status === "done" || change.ticked !== undefined) return "done";
-    if (change.status === "ended") return "stop";
+    if (change.status === "done" || change.status === "achieved" || change.ticked !== undefined) return "done";
+    if (change.status === "ended" || change.status === "abandoned") return "stop";
     return change.status === "deleted" ? "delete" : "edit";
   });
   return {

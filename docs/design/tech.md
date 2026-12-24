@@ -80,7 +80,7 @@ Lumi 一期是跑在你电脑上的单用户网页应用：`pnpm lumi serve` 只
 | N5 记忆存储 | src/pa/memory.ts | 关于你、记忆条目的读写删,上限 100 |
 | N6 通用界面 | src/server/pages/\*、src/server/theme.ts | 页面渲染;所有样式变量集中在 theme.ts |
 | 共用:定时 | src/pa/timers.ts | 找出到点的提醒、追踪、速览、清单、早报、建议清理 |
-| 共用:撤销 | src/pa/undo.ts | 删除 / 停止 / 移除 / 完成 / 忘掉 / 记住的 5 秒撤销 |
+| 共用:撤销 | src/pa/undo.ts | 删除 / 停止 / 移除 / 完成 / 忘掉 / 记住的撤销;提示条 8 秒,快照 30 秒 |
 | 共用:规则 | src/pa/rules.ts | 读 rules.json,写错时用默认值 |
 | A3 建议(规则部分) | src/pa/attention.ts | 注意力规则,纯函数:上不上看板、排队、只问一次 |
 | AI 底座 | src/assistant/harness/\* | 角色、上下文装配、输出校验、来源核对、进度、trace(第 6 节) |
@@ -115,7 +115,7 @@ A3 的一句话结论由 A2 的判断、A4 的写作顺带产出,不单独调模
 | 时钟 | — | clock.json | 演示快进(沿用 P-01) | 底座 |
 | trace | — | traces/\<jobId>.jsonl | 每个长任务(沿用 M0 事件流) | AI 底座 |
 
-「Lumi 了解的情况」存在目标里,不单独成文件。5 秒撤销的快照只放在工作循环的内存里,不落盘;服务重启后不能撤销。
+「Lumi 了解的情况」存在目标里,不单独成文件。撤销的快照只放在工作循环的内存里,不落盘;服务重启后不能撤销。
 
 ### 3.2 字段
 
@@ -137,7 +137,7 @@ A3 的一句话结论由 A2 的判断、A4 的写作顺带产出,不单独调模
 | --- | --- | --- |
 | title | 文本 1–60 字 |  |
 | kind | once / repeat |  |
-| date、time | 日期、HH:MM,都可空 | 时间标签(今天 / 明天 / 周三 / 12月28日)由代码算 |
+| date、time | 日期、HH:MM,都可空 | 时间标签(今天 / 明天 / 12月30日 周三)由代码算 |
 | remind | at\_time / before\_10 / before\_30 / hour\_before / same\_day\_0800 / prev\_day\_2000 / none | 只有一次性待办有;读到不认识的按 none 显示,原样留着 |
 | repeat | {everyMinutes: 30/60/120, from, to, days: weekdays/everyday/weekends 或 1–7 的数组},可空 | 只有重复待办有;每天次数由代码算 |
 | repeatLog | {date, count} | 今天完成了几次 |
@@ -216,7 +216,7 @@ A3 的一句话结论由 A2 的判断、A4 的写作顺带产出,不单独调模
 | suggestion\_act {suggestionId, action} | 建议卡按钮 | keep / done / delete / achieve / end / view / retain;改日期走 date\_change | UC-14 |
 | watch\_stop / watch\_remove {watchId} | 追踪页菜单 J;自动添加告知里的「移除」 | 追踪结束,原因 stopped / removed;留撤销快照 | UC-04 |
 | notice\_dismiss {noticeId} | 关掉顶部提醒 | 记关闭时间 | UC-03 |
-| undo {undoId} | 底部提示条 E 的「撤销」 | 5 秒内按快照恢复;过期则忽略 | 通用 |
+| undo {undoId} | 底部提示条 E 的「撤销」 | 快照还在(30 秒内)就恢复;过期则回到原页说「已经过了撤销的时间」 | 通用 |
 | memory\_edit {aboutYou} 或 {deleteFactId} | 关于 Lumi 页 | 保存「关于你」或删一条记忆 | UC-06 |
 | settings\_save {briefing} | 订阅设置 I | 存设置 | UC-05 |
 | generate\_briefing | 现在生成早报(演示工具) | 启动 briefing 长任务(沿用 P-02) | UC-24 |
@@ -236,7 +236,7 @@ A3 的一句话结论由 A2 的判断、A4 的写作顺带产出,不单独调模
 | GET / | 看板 | ?news=报告编号:卡片编号 打开新闻抽屉 H;?material=m\_x 打开资料抽屉 S |
 | GET /goals/:id | 目标详情 | 同样支持 ?material= |
 | GET /todos/:id | 待办详情 | 资料第一份默认展开 |
-| GET /chat | 对话页 | ?ctx=todo:t\_x / goal:g\_x / news:b\_x:c1 / material:m\_x / watch:w\_x 带上下文;有进行中的长任务时每 2 秒自动刷新 |
+| GET /chat | 对话页 | ?ctx=todo:t\_x / goal:g\_x / news:b\_x:c1 / material:m\_x / watch:w\_x 带上下文;有进行中的长任务时每 2 秒自动刷新;真实版由脚本当场换上,不整页重开,断线时留着旧内容、写「没连上,正在重试」 |
 | GET /watches | 追踪 | 你添加的 / 自动添加 / 已结束 |
 | GET /about | 关于 Lumi | 关于你、记忆、工作原则 |
 | GET /news | AI 早报 · 往期 | ?q= 搜索;?filter=todo / goal 筛选 |
@@ -273,7 +273,7 @@ P-02 已有的 /briefings 改名为 /news,旧地址 301 跳转。所有 POST 校
 | done | todo\_undo | open | 放回原来的 order |
 | open | todo\_delete | deleted | 追踪结束(todo\_deleted);资料删除;留撤销快照 |
 
-- **时间标签**:今天 HH:MM / 明天 / 7 天内写「周三 10:00」/ 更远写「12月28日」;今天和明天用橙字;过了时间还没完成写红字「已过期 N 天」;没有时间不显示。全部由代码算,不存。
+- **时间标签**:今天 HH:MM / 明天 / 其他一律「12月30日 周三 HH:MM」,不是今年的加年份;全站只由 `src/pa/when.ts` 一处生成;今天和明天用橙字;过了时间还没完成写红字「已过期 N 天」;没有时间不显示。全部由代码算,不存。
 - **一天一次**:不加字段。写成每 120 分钟、从 22:00 到 22:01,一天只有一个时点;不填时间的写成每 30 分钟、从 00:00 到 00:01,算一天一次、不提醒。显示和计次由 src/pa/repeat.ts 特殊处理,最晚 23:58。
 - **重复待办**:按 everyMinutes、from、to、days 算出今天的计划次数;repeatLog 记今天完成几次,第二天自动归零;做满就是「今天已达成」;不在 days 里就是「今天不提醒」。
 - **提醒时间**:at\_time = 待办时间;before\_10 / before\_30 / hour\_before = 前 10 / 30 / 60 分钟;same\_day\_0800 = 当天 08:00;prev\_day\_2000 = 前一天 20:00;只有日期没有时间的待办,按钟点算的几档都当作当天 08:00。
@@ -329,7 +329,7 @@ src/pa/attention.ts 是纯函数:判断一条消息要不要问你、问过没�
 
 ### 5.6 撤销
 
-删除、停止、移除、完成、忘掉、你说「记住」这六种操作,工作循环在内存里留一份改动前的快照,undo.seconds(默认 5)秒内收到 undo 就恢复,连带恢复它影响的追踪和资料;过期快照丢弃。快照不落盘,服务重启后不能撤销。
+删除、停止、移除、完成、忘掉、你说「记住」这六种操作,工作循环在内存里留一份改动前的快照,undo.keepSeconds(默认 30)秒内收到 undo 就恢复,连带恢复它影响的追踪和资料;过期快照丢弃。提示条从出现起显示 undo.seconds(默认 8)秒。网慢时页面到得晚、点击也到得晚,所以快照剩下不到 15 秒时,页面不再摆出「撤销」:看得见就一定撤得了。快照不落盘,服务重启后不能撤销。
 
 ### 5.7 订阅外壳(N4)
 
@@ -404,7 +404,7 @@ src/pa/attention.ts 是纯函数:判断一条消息要不要问你、问过没�
 - 开始写作时发 stage = write;开始核对来源时发 stage = verify;
 - 结束时由 job\_done 带出 done 或 failed。
 
-工作循环只把进度写进 Job;对话页在有进行中的 Job 时每 2 秒刷新,按 PRD 5.0.10 的模板显示。模板文案在 src/server/copy.ts,不让模型写。
+工作循环只把进度写进 Job;对话页在有进行中的 Job 时每 2 秒刷新(真实版不整页重开),按 PRD 5.0.10 的模板显示。模板文案在 src/server/copy.ts,不让模型写。
 
 ### 6.6 trace
 
@@ -584,7 +584,8 @@ type ListOutput = {
 | list.weekday / list.at | 1 / "09:00" | 每周清单在周一 09:00 | PRD 4 |
 | briefing.maxTodos | 20 | 日报最多列的待办 | PRD 5.5 |
 | memory.maxFacts | 100 | 记忆最多条数 | PRD 5.1 |
-| undo.seconds | 5 | 撤销按钮显示秒数 | PRD 4 |
+| undo.seconds | 8 | 撤销按钮显示秒数 | PRD 4 |
+| undo.keepSeconds | 30 | 撤销快照在内存里留多久 | PRD 4 |
 | material.retryMinutes | 60 | 资料生成失败后多久重试 | PRD 5.4 |
 | cost.dailyTokenCap | null(不限) | 每天 token 上限,到了只停 AI 功能 | **待定** |
 

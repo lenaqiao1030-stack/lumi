@@ -83,6 +83,10 @@ describe("P-45 面板里的对话原地换内容", () => {
     panel.breakWhen(() => "before");
     await panel.tick();
     expect(panel.find("article")).toBe(old);
+    // P-68：连不上时旧内容留着、说一句，越隔越久
+    expect(panel.delays()).toEqual([2000]);
+    expect(panel.find(".lumi-lost")?.textContent).toBe("没连上，正在重试");
+    await panel.tick();
     expect(panel.delays()).toEqual([4000]);
     panel.breakWhen(() => null);
     seedStore(made.store, { jobs: [], messages: [talk, makeMessage({ id: "c_panelreply01", role: "lumi", text: "想好了" })] });
@@ -90,44 +94,58 @@ describe("P-45 面板里的对话原地换内容", () => {
     expect(panel.find("article")).toBe(old);
     expect(panel.find(".msg-lumi > p")?.textContent).toBe("想好了");
     expect(panel.box().value).toBe("");
-    expect([panel.delays(), panel.went]).toEqual([[], []]);
+    expect([panel.delays(), panel.went, panel.find(".lumi-lost")]).toEqual([[], [], null]);
   });
 
-  it("AC-15: 没交成就按原来的方式整页提交,编号相同,服务端只记一次;字先存着", async () => {
+  it("AC-15: 断了就自己再交,编号相同,服务端只记一次;不整页提交(P-68)", async () => {
     for (const cut of ["before", "after"] as const) {
       const made = boot();
       const panel = await openPanel(made.handler, made.port);
       panel.box().value = "别丢了这句";
-      panel.breakWhen((req) => (req.method === "POST" ? cut : null));
+      let cuts = 2;
+      panel.breakWhen((req) => (req.method === "POST" && cuts-- > 0 ? cut : null));
       await panel.send();
       await panel.settle();
-      expect(panel.native).toEqual([{ method: "POST", path: "/chat", body: panel.sent[0]?.body }]);
-      const saved = new Map(panel.saved);
-      // 整页提交也没成,重新打开:没交出去的字回到输入框,交出去的不再放回
-      const again = await openPanel(made.handler, made.port, saved);
-      for (let n = 0; n < 5 && again.find("textarea") === null; n++) {
-        await made.worker.runOnce();
-        await again.tick();
-      }
-      expect(again.box().value).toBe(cut === "before" ? "别丢了这句" : "");
-      const fields = Object.fromEntries(new URLSearchParams(panel.native[0]?.body));
-      await made.handler({
-        method: "POST", path: "/chat", body: new URLSearchParams(fields).toString(),
-        headers: { host: `127.0.0.1:${String(made.port)}`, origin: `http://127.0.0.1:${String(made.port)}`, "content-type": "application/x-www-form-urlencoded" },
-      });
-      expect(said(made, "别丢了这句")).toBe(1);
+      expect(panel.find(".lumi-lost")?.textContent).toBe("没连上，正在重试");
+      expect(panel.box().value).toBe("别丢了这句");
+      await panel.tick();
+      await panel.tick();
+      expect(new Set(panel.sent.filter((req) => req.method === "POST").map((req) => req.body)).size).toBe(1);
+      expect([posts(panel), said(made, "别丢了这句"), panel.native, panel.went]).toEqual([3, 1, [], []]);
+      expect(panel.find(".lumi-lost")).toBeNull();
+      expect(panel.all("textarea").every((el) => el.value === "")).toBe(true);
     }
   });
 
-  it("AC-15: 交成了但新页面取不回来,只重新打开,不再交一次", async () => {
+  it("AC-15: 一直连不上:字留在输入框里;连上以后看看到没到,到了的不再说第二遍(P-68)", async () => {
+    for (const cut of ["before", "after"] as const) {
+      const made = boot();
+      const panel = await openPanel(made.handler, made.port);
+      panel.box().value = "别丢了这句";
+      panel.breakWhen(() => cut);
+      await panel.send();
+      for (let n = 0; n < 6; n++) await panel.tick();
+      expect([panel.box().value, panel.native, panel.went]).toEqual(["别丢了这句", [], []]);
+      expect(panel.find(".lumi-lost")).not.toBeNull();
+      panel.breakWhen(() => null);
+      await panel.send();
+      await panel.settle();
+      expect(said(made, "别丢了这句")).toBe(1);
+      expect(panel.all("textarea").every((el) => el.value === "")).toBe(true);
+    }
+  });
+
+  it("AC-15: 交成了但新页面取不回来,接着取,不再交一次,也不整页重开", async () => {
     const made = boot();
     const panel = await openPanel(made.handler, made.port);
     panel.box().value = "交成了";
     panel.breakWhen((req) => (req.method === "GET" ? "before" : null));
     await panel.send();
-    await panel.settle();
-    expect([panel.went, panel.native, posts(panel), said(made, "交成了")]).toEqual([["/chat"], [], 1, 1]);
-    expect((await openPanel(made.handler, made.port, panel.saved)).all("textarea").every((el) => el.value === "")).toBe(true);
+    for (let n = 0; n < 6; n++) await panel.tick();
+    panel.breakWhen(() => null);
+    await panel.tick();
+    expect([panel.went, panel.native, posts(panel), said(made, "交成了")]).toEqual([[], [], 1, 1]);
+    expect(panel.all("textarea").every((el) => el.value === "")).toBe(true);
   });
 
   it("AC-15: 没有脚本时,发送仍是普通的整页提交", async () => {

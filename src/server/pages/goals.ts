@@ -12,6 +12,7 @@ import {
   type Material,
 } from "../../schemas/index.js";
 import type { Store } from "../../store/index.js";
+import { whenText } from "../../pa/when.js";
 import { COPY, dateLabel } from "../copy.js";
 import { renderPage } from "./layout.js";
 import { dialog, hint, postForm } from "./parts.js";
@@ -78,7 +79,7 @@ export function loadGoals(store: Store, userId: string, now: Date): ShownGoal[] 
   const today = localDate(now);
   return goals.items.filter((goal) => goal.userId === userId).map((goal) => ({
     goal,
-    deadlineLabel: goal.deadline === null ? null : COPY.goalDeadline(monthDay(goal.deadline)),
+    deadlineLabel: goal.deadline === null ? null : COPY.goalDeadline(whenText(goal.deadline, null, today)),
     endedLabel:
       goal.endedAt === null
         ? null

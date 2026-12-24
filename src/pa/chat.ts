@@ -33,7 +33,7 @@ import { newId } from "./ids.js";
 import { pickListed } from "./match.js";
 import { knownRemind, pickRemind, remindMs, settleRemind, type RemindPick } from "./remind.js";
 import { draftOf, isAnytime, repeatOf, repeatSummary } from "./repeat.js";
-import { nearLabel } from "./decide.js";
+import { nearLabel } from "./when.js";
 import type { Rules } from "./rules.js";
 import { TodoTransitionError, createTodo, editTodo, type TodoEditFields } from "./todos.js";
 

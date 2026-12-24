@@ -363,7 +363,7 @@ describe("worker suggestions", () => {
     expect(todosOf(live)).toEqual(before);
   });
 
-  it("AC-19: 完成待办后卡过期,5 秒内撤销完成则卡恢复", async () => {
+  it("AC-19: 完成待办后卡过期,30 秒内撤销完成则卡恢复", async () => {
     const live = bootWatchCheck({ real: NOW });
     const todo = makeLinkedTodo();
     const suggestion = card("s_done00000001", { todoId: todo.id, kind: "time_change", headline: "要改时间" });
@@ -373,7 +373,7 @@ describe("worker suggestions", () => {
     await live.worker.runOnce();
     expect(suggestionsOf(live)[0]?.status).toBe("expired");
     expect(todosOf(live)[0]?.status).toBe("done");
-    live.offset.set(5000);
+    live.offset.set(30_000);
     live.push("undo", { undoId: "u_undo00000001" });
     await live.worker.runOnce();
     expect(todosOf(live)[0]?.status).toBe("open");

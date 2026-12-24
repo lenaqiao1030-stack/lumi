@@ -141,7 +141,7 @@ describe("todo pages", () => {
     const response = await handler(getRequest("/", {}, DEFAULT_PORT));
     const repeat = row(response.body, REPEAT);
     expect(repeat).toContain("0/9");
-    expect(repeat).toContain("今天不提醒 · 周一 09:00 开始");
+    expect(repeat).toContain("今天不提醒 · 12月14日 周一 09:00 开始");
     expect(repeat).not.toContain("标记完成");
   });
 
@@ -232,7 +232,7 @@ describe("todo pages", () => {
     const shown = await handler(getRequest(entered, {}, DEFAULT_PORT));
     expect(shown.body).toContain("已完成「修改简历第二版」");
     expect(shown.body).toContain("撤销");
-    setNow(new Date(started.getTime() + 6000));
+    setNow(new Date(started.getTime() + 16_000));
     const expired = await handler(getRequest(done.headers.location ?? "/", {}, DEFAULT_PORT));
     expect(expired.body).not.toContain("已完成「修改简历第二版」");
     expect(expired.body).not.toContain("撤销");

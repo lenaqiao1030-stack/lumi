@@ -1,5 +1,6 @@
 import { todoSchema, type Todo, type TodosFile } from "../schemas/index.js";
 import { newId } from "./ids.js";
+import { whenText } from "./when.js";
 
 export class TodoTransitionError extends Error {
   constructor(message: string) {
@@ -34,7 +35,6 @@ export interface TimeLabel {
   tone: "soon" | "overdue" | "plain";
 }
 
-const WEEK = ["日", "一", "二", "三", "四", "五", "六"] as const;
 const DATE = /^(\d{4})-(\d{2})-(\d{2})$/;
 
 function issueText(error: { issues: { message: string }[] }): string {
@@ -61,15 +61,6 @@ function utcMidnight(isoDate: string): number {
 
 function diffDays(from: string, to: string): number {
   return Math.round((utcMidnight(to) - utcMidnight(from)) / 86_400_000);
-}
-
-function weekIndex(isoDate: string): number {
-  return new Date(utcMidnight(isoDate)).getUTCDay();
-}
-
-function monthDay(isoDate: string): string {
-  const match = DATE.exec(isoDate);
-  return `${Number(match?.[2])}月${Number(match?.[3])}日`;
 }
 
 function compareTodo(left: Todo, right: Todo): number {
@@ -211,11 +202,5 @@ export function timeLabel(todo: Todo, today: string, nowTime: string): TimeLabel
   if (!DATE.test(today) || !DATE.test(todo.date)) return null;
   const delta = diffDays(todo.date, today);
   if (delta > 0) return { text: `已过期 ${delta} 天`, tone: "overdue" };
-  if (delta === 0) return { text: todo.time === null ? "今天" : `今天 ${todo.time}`, tone: "soon" };
-  if (delta === -1) return { text: todo.time === null ? "明天" : `明天 ${todo.time}`, tone: "soon" };
-  if (delta <= -2 && delta >= -6) {
-    const week = WEEK[weekIndex(todo.date)] ?? "日";
-    return { text: todo.time === null ? `周${week}` : `周${week} ${todo.time}`, tone: "plain" };
-  }
-  return { text: monthDay(todo.date), tone: "plain" };
+  return { text: whenText(todo.date, todo.time, today), tone: delta >= -1 ? "soon" : "plain" };
 }

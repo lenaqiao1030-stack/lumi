@@ -49,8 +49,8 @@ describe("todos", () => {
   it("AC-1: timeLabel 覆盖今天、明天、周内、更远、过期、无日期和重复", () => {
     expect(label("2026-12-14", "10:00")).toEqual({ text: "今天 10:00", tone: "soon" });
     expect(label("2026-12-15", null)).toEqual({ text: "明天", tone: "soon" });
-    expect(label("2026-12-16", "09:00")).toEqual({ text: "周三 09:00", tone: "plain" });
-    expect(label("2026-12-28", "08:00")).toEqual({ text: "12月28日", tone: "plain" });
+    expect(label("2026-12-16", "09:00")).toEqual({ text: "12月16日 周三 09:00", tone: "plain" });
+    expect(label("2026-12-28", "08:00")).toEqual({ text: "12月28日 周一 08:00", tone: "plain" });
     expect(label("2026-12-12", "10:00")).toEqual({ text: "已过期 2 天", tone: "overdue" });
     expect(label(null, null)).toBeNull();
     expect(label(null, null, "repeat")).toBeNull();

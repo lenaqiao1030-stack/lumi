@@ -53,7 +53,7 @@ export function themeCss(): string {
   --radius-pill: 999px;
   --hairline: 1px;
   --motion: 0.22s;
-  --undo-wait: 5s;
+  --undo-wait: 8s;
   --page-width: 46rem;
   --board-width: 78rem;
 }
@@ -391,6 +391,7 @@ details:not(.menu):not(.hint)[open] > summary::before { transform: rotate(90deg)
 }
 .toast p { margin: 0; }
 .toast button { white-space: nowrap; background: var(--color-brand); color: var(--color-brand-ink); border-color: var(--color-brand); }
+.undo-brief { margin-top: var(--space-sm); animation: toast-out var(--motion) var(--undo-wait) forwards; }
 @keyframes toast-out { to { opacity: 0; visibility: hidden; } }
 
 /* chat */
@@ -483,6 +484,8 @@ body[data-page="board"] main.has-cols { max-width: var(--board-width); }
 @keyframes caret { 50% { opacity: 0; } }
 .lumi-pill { position: fixed; z-index: 7; right: max(var(--space-md), calc((100% - var(--board-width)) / 2)); top: 0.9rem; border-radius: var(--radius-pill); padding: 0.45rem 1rem; min-height: 2.4rem; font: inherit; font-size: var(--font-size-small); color: var(--color-text); cursor: pointer; }
 
+.lumi-bl b em { font-style: normal; white-space: nowrap; }
+
 /* chat panel pulled out of Lumi */
 .lumi-chat { position: fixed; z-index: 8; width: min(25rem, calc(100vw - 2rem)); height: min(36rem, calc(100vh - 8rem)); border-radius: var(--radius); display: flex; flex-direction: column; overflow: clip; }
 /* loading: keeps its place, not shown yet */
@@ -503,7 +506,30 @@ body[data-page="board"] main.has-cols { max-width: var(--board-width); }
 html.embed body { background: transparent; }
 html.embed .sky, html.embed body > header, html.embed .bubble, html.embed main > p:first-child, html.embed main > h1 { display: none; }
 html.embed main { padding: var(--space-sm) var(--space-md) var(--space-md); max-width: none; }
-html.embed body[data-page="hidden"] main > form:last-of-type:has(textarea) { position: sticky; bottom: var(--space-sm); }
+html.embed body[data-page="hidden"] main > form:last-of-type:has(textarea) { position: sticky; z-index: 6; bottom: var(--space-sm); background: var(--color-surface-solid); }
+html.embed body[data-page="hidden"] main:has(> form textarea)::after, html:not(.embed) main:has(> .chat-top)::after { content: ""; position: fixed; z-index: 5; left: 0; right: 0; bottom: var(--keys, 0px); height: calc(5.5rem + env(safe-area-inset-bottom)); pointer-events: none; background: linear-gradient(transparent, var(--chat-foot, var(--color-bg)) 45%); }
+html.embed { --chat-foot: #faf6fc; }
+
+/* the full chat page: the way back stays on top, the box stays at the bottom */
+.chat-top { position: sticky; z-index: 6; top: var(--view-top, 0px); display: flex; margin: 0 calc(-1 * var(--space-md)); padding: calc(0.5rem + env(safe-area-inset-top)) var(--space-md) 0.5rem; }
+.chat-top::before { content: ""; position: absolute; z-index: -1; top: 0; bottom: -0.75rem; left: 50%; width: 100vw; transform: translateX(-50%); pointer-events: none; background: linear-gradient(var(--color-bg) 60%, transparent); }
+main > .chat-top a { display: inline-flex; align-items: center; min-height: 2.75rem; padding: 0 0.25rem; font-size: var(--font-size); color: var(--color-text); }
+html:not(.embed) body:has(.chat-top) > header { display: none; }
+html:not(.embed) body:has(.chat-top) { padding-bottom: 0; }
+html:not(.embed) main:has(> .chat-top) { padding-top: 0; padding-bottom: calc(7rem + env(safe-area-inset-bottom)); }
+html:not(.embed) main:has(> .chat-top) > form:last-of-type:has(textarea) { position: fixed; z-index: 6; left: max(var(--space-md), calc((100% - var(--page-width)) / 2 + var(--space-md))); right: max(var(--space-md), calc((100% - var(--page-width)) / 2 + var(--space-md))); bottom: calc(max(0.75rem, env(safe-area-inset-bottom)) + var(--keys, 0px)); margin: 0; background: var(--color-surface-solid); }
+html:not(.embed) body:has(.chat-top) > .lumi-cloud-bar { position: static; max-width: var(--page-width); margin: -6.5rem auto 0; padding: 0 var(--space-md) calc(7rem + env(safe-area-inset-bottom)); background: none; box-shadow: none; justify-content: center; }
+html:not(.embed) main:has(> .chat-top) ~ .toast { bottom: calc(6rem + env(safe-area-inset-bottom) + var(--keys, 0px)); }
+button:disabled { opacity: 0.45; cursor: default; }
+
+/* no connection: what is on the page stays, one line says so */
+.lumi-lost { position: fixed; z-index: 10; left: 50%; top: calc(0.6rem + env(safe-area-inset-top) + var(--view-top, 0px)); transform: translateX(-50%); width: max-content; max-width: calc(100% - 1.5rem); margin: 0; padding: 0.45rem 1.1rem; border-radius: var(--radius-pill); background: var(--color-brand); color: var(--color-brand-ink); font-size: var(--font-size-small); }
+.lumi-chat-wait { position: absolute; inset: 3.5rem 0 0; display: flex; flex-direction: column; gap: 0.8rem; justify-content: flex-end; padding: var(--space-md); pointer-events: none; }
+.lumi-chat-wait p { margin: 0; text-align: center; color: var(--color-muted); font-size: var(--font-size-small); }
+.lumi-chat-wait i { height: 3.2rem; border-radius: 0.4rem 1.3rem 1.3rem 1.3rem; width: 78%; background: var(--color-surface-2); }
+.lumi-chat-wait i:nth-of-type(2) { width: 52%; margin-left: auto; height: 2.4rem; border-radius: 1.3rem 1.3rem 0.4rem 1.3rem; }
+.lumi-chat-wait i:nth-of-type(3) { width: 100%; height: 3.6rem; border-radius: 1.6rem; }
+.lumi-chat iframe.in ~ .lumi-chat-wait { display: none; }
 
 /* sheet that opens when a bubble pops */
 .lumi-sheet { position: fixed; z-index: 8; top: 4.5rem; right: max(var(--space-sm), calc((100% - var(--board-width)) / 2)); width: min(27rem, calc(100% - 2 * var(--space-sm))); max-height: calc(100% - 6rem); overflow: auto; border-radius: var(--radius); padding: 1.1rem 1.3rem 1.2rem; opacity: 0; transform: translateX(1.5rem); transition: opacity 0.35s, transform 0.45s cubic-bezier(0.2, 0.9, 0.3, 1.1); background: rgba(255, 255, 255, 0.72); }
@@ -551,7 +577,7 @@ body.lumi-pre > header, body.lumi-pre > main { transition: none; visibility: hid
   .bubble { right: var(--space-sm); bottom: var(--space-sm); max-width: 14rem; }
   .drawer { width: calc(100% - 2 * var(--space-sm)); }
   .lumi-pill { top: 0.6rem; right: var(--space-sm); padding: 0.4rem 0.75rem; }
-  .lumi-chat, .lumi-chat.focus { left: 0.5rem !important; right: 0.5rem; top: auto !important; bottom: 0.5rem; transform: none; width: auto; height: min(74vh, 40rem); }
+  .lumi-chat, .lumi-chat.focus { left: 0.5rem !important; right: 0.5rem; top: auto !important; bottom: calc(max(0.5rem, env(safe-area-inset-bottom)) + var(--keys, 0px)); transform: none; width: auto; height: min(74vh, 40rem); max-height: calc(100vh - var(--keys, 0px) - 5rem); }
   .lumi-chat-h { cursor: default; }
   .lumi-sheet { top: auto; bottom: 0.5rem; right: 0.5rem; left: 0.5rem; width: auto; max-height: 80vh; transform: translateY(1.5rem); }
   .lumi-pick { left: 0.5rem; right: 0.5rem; bottom: 0.5rem; width: auto; max-height: 86vh; padding-bottom: 1.1rem; }
@@ -564,6 +590,7 @@ body.lumi-pre > header, body.lumi-pre > main { transition: none; visibility: hid
   :root { --motion: 0s; }
   * { animation-duration: 0s !important; animation-delay: 0s !important; transition-duration: 0s !important; }
   .toast { animation-delay: var(--undo-wait) !important; }
+  .undo-brief { animation-delay: var(--undo-wait) !important; }
 }
 `.trim();
 }

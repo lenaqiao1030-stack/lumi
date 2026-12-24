@@ -12,8 +12,10 @@ export type RestoreItem = {
 };
 
 export interface UndoRegistry {
-  record(entry: UndoEntry): void;
-  isActive(id: string, nowMs: number): { text: string } | null;
+  /** nowMs：顺手丢掉已经过期的，删了的内容不多留 */
+  record(entry: UndoEntry, nowMs?: number): void;
+  /** leftMs：这份快照还留多久 */
+  isActive(id: string, nowMs: number): { text: string; leftMs: number } | null;
   take(id: string, nowMs: number): UndoEntry | null;
   /** 现在还能撤销的有几件；页面靠它知道按钮该收了 */
   open?(nowMs: number): number;
@@ -21,21 +23,25 @@ export interface UndoRegistry {
 
 export function createUndoRegistry(): UndoRegistry {
   const entries = new Map<string, UndoEntry>();
+  const trim = (nowMs: number): void => {
+    for (const [id, entry] of entries) if (nowMs > entry.expiresAt) entries.delete(id);
+  };
   return {
-    record(entry) {
+    record(entry, nowMs) {
+      if (nowMs !== undefined) trim(nowMs);
       entries.set(entry.id, entry);
     },
     isActive(id, nowMs) {
+      trim(nowMs);
       const entry = entries.get(id);
-      if (entry === undefined || nowMs > entry.expiresAt) return null;
-      return { text: entry.text };
+      return entry === undefined ? null : { text: entry.text, leftMs: entry.expiresAt - nowMs };
     },
     open: (nowMs) => [...entries.values()].filter((entry) => nowMs <= entry.expiresAt).length,
     take(id, nowMs) {
+      trim(nowMs);
       const entry = entries.get(id);
       if (entry === undefined) return null;
       entries.delete(id);
-      if (nowMs > entry.expiresAt) return null;
       return entry;
     },
   };

@@ -531,7 +531,7 @@ function todoHarness(): {
 }
 
 describe("todo worker", () => {
-  it("AC-8: todo_done 结束追踪;5 秒内 undo 恢复,6 秒后 undo 不改数据", async () => {
+  it("AC-8: todo_done 结束追踪;30 秒内 undo 恢复,31 秒后 undo 不改数据", async () => {
     const live = todoHarness();
     live.store.write("todos", todosFileSchema, { version: 1, items: [openTodo()] });
     live.store.write("watches", watchesFileSchema, { version: 1, items: [activeWatch()] });
@@ -542,7 +542,7 @@ describe("todo worker", () => {
     expect(ended?.status).toBe("ended");
     expect(ended?.endReason).toBe("todo_done");
 
-    live.setNow(T0 + 5000);
+    live.setNow(T0 + 30_000);
     live.push("undo", { undoId: UNDO_ID });
     expect(await live.worker.runOnce()).toBe(true);
     const restored = live.store.read("todos", todosFileSchema, { version: 1, items: [] }).items[0];
@@ -558,7 +558,7 @@ describe("todo worker", () => {
     late.store.write("watches", watchesFileSchema, { version: 1, items: [activeWatch()] });
     late.push("todo_done", { todoId: TODO_ID, undoId: UNDO_ID });
     await late.worker.runOnce();
-    late.setNow(T0 + 6000);
+    late.setNow(T0 + 31_000);
     late.push("undo", { undoId: UNDO_ID });
     await late.worker.runOnce();
     expect(late.store.read("todos", todosFileSchema, { version: 1, items: [] }).items[0]?.status).toBe("done");
@@ -567,7 +567,7 @@ describe("todo worker", () => {
     expect(undoEvent?.status).toBe("done");
   });
 
-  it("AC-9: todo_delete 删除资料、结束追踪、让建议过期;5 秒内 undo 全部恢复", async () => {
+  it("AC-9: todo_delete 删除资料、结束追踪、让建议过期;30 秒内 undo 全部恢复", async () => {
     const live = todoHarness();
     live.store.write("todos", todosFileSchema, { version: 1, items: [openTodo()] });
     live.store.write("watches", watchesFileSchema, { version: 1, items: [activeWatch()] });
@@ -585,7 +585,7 @@ describe("todo worker", () => {
     expect(expired?.status).toBe("expired");
     expect(live.store.read("suggestions", suggestionsFileSchema, { version: 1, items: [] }).items.find((item) => item.id === KEPT_SUGGESTION)?.status).toBe("resolved");
 
-    live.setNow(T0 + 5000);
+    live.setNow(T0 + 30_000);
     live.push("undo", { undoId: UNDO_ID });
     await live.worker.runOnce();
     expect(live.store.read("todos", todosFileSchema, { version: 1, items: [] }).items[0]?.status).toBe("open");

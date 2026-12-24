@@ -144,7 +144,7 @@ describe("goal pages", () => {
     const row = goalRow(page.body, ACTIVE);
     expect(row).toContain("目标");
     expect(row).toContain("拿到 AI 产品经理 offer");
-    expect(row).toContain("12月31日前");
+    expect(row).toContain("12月31日 周四前");
     expect(row).toContain("›");
     expect(page.body).toContain("已结束的目标 · 1");
     expect(page.body).toContain("12月8日 达成");
@@ -174,7 +174,7 @@ describe("goal pages", () => {
     expect(page.status).toBe(200);
     expect(page.body).toContain("<title>拿到 AI 产品经理 offer · 目标</title>");
     expect(page.body).toContain("← 看板");
-    expect(page.body).toContain("12月31日前");
+    expect(page.body).toContain("12月31日 周四前");
     expect(page.body).toContain("关于这个目标，");
     expect(page.body).toContain(`href="/chat?ctx=goal%3A${ACTIVE}"`);
     expect(page.body).toContain("Lumi 了解的情况");

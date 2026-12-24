@@ -9,7 +9,7 @@ describe("undo registry", () => {
     const now = 1_000_000;
     registry.record({ id: ID, text: "旧", expiresAt: now + 5000, restore: [] });
     registry.record({ id: ID, text: "已完成「甲」", expiresAt: now + 5000, restore: [] });
-    expect(registry.isActive(ID, now + 5000)).toEqual({ text: "已完成「甲」" });
+    expect(registry.isActive(ID, now + 5000)).toEqual({ text: "已完成「甲」", leftMs: 0 });
     expect(registry.take(ID, now + 5000)?.text).toBe("已完成「甲」");
     expect(registry.isActive(ID, now + 1000)).toBeNull();
     expect(registry.take(ID, now + 1000)).toBeNull();

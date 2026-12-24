@@ -95,8 +95,6 @@ export interface CloudSession {
   mark?(): string;
   /** 改动过了一会儿还没存进去 */
   saveLate?(): boolean;
-  /** 这一步还能撤销；快照只在内存里，会话收起或重启后就没有了 */
-  undoActive?(undoId: string): boolean;
   /** 这一句已经交给模型，还没问完 */
   chatTaken?(requestKey: string): boolean;
   /** 补上今天 09:00 欠的追踪和备资料；排上就返回，不等查完。false 是别的实例正在做，或手上不是最新的数据 */
@@ -579,7 +577,6 @@ export async function openCloudSession(options: SessionOptions): Promise<CloudSe
         : await options.db.fileVersions(options.visitorId);
       return [...stored].every(([path, version]) => version <= (versions.get(path) ?? 0));
     },
-    undoActive: (undoId) => undo.isActive(undoId, options.now().getTime()) !== null,
     chatTaken: (key) => asking.has(key),
     flush,
     storageStatus() {

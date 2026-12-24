@@ -1,7 +1,8 @@
 import { defaultSettings, type Goal, type Notice, type Suggestion, type Todo } from "../schemas/index.js";
 import { trimCandidates } from "./attention.js";
 import { localDate } from "./clock.js";
-import { nearLabel, overdueDrafts } from "./decide.js";
+import { overdueDrafts } from "./decide.js";
+import { nearLabel } from "./when.js";
 import { goalsDue } from "./goal-due.js";
 import { repeatToday } from "./repeat.js";
 import { DEFAULT_RULES, type Rules } from "./rules.js";

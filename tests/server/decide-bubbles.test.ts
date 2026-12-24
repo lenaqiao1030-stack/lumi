@@ -91,10 +91,10 @@ describe("P-45 泡泡一点即改", () => {
     const { store, handler } = boot();
     const page = (await handler(getRequest("/", {}))).body;
     expect(page).toContain('data-kind="clash"');
-    expect(page).toContain('data-moved="周四 14:00" data-note="和记忆方案评审撞了"');
+    expect(page).toContain('data-moved="12月24日 周四 14:00" data-note="和记忆方案评审撞了"');
     const clash = /<article[^>]*data-kind="clash"[^>]*>((?:<p>[^<]*<\/p>)+)/.exec(page)?.[1] ?? "";
-    expect([...clash.matchAll(/<p>([^<]*)<\/p>/g)].map((match) => match[1])).toEqual(["待确认 · 看线上分享", "周四 14:00，和「记忆方案评审」撞了", "会后有回放", "来源：活动页"]);
-    expect(page).toContain("昨天到期，周四就是「记忆方案评审」。今天补上？");
+    expect([...clash.matchAll(/<p>([^<]*)<\/p>/g)].map((match) => match[1])).toEqual(["待确认 · 看线上分享", "12月24日 周四 14:00，和「记忆方案评审」撞了", "会后有回放", "来源：活动页"]);
+    expect(page).toContain("12月20日 周日到期，12月24日 周四就是「记忆方案评审」。今天补上？");
     const late = await handler(form(`/todos/${LATE}/date`, { date: "2026-12-21", time: "" }));
     expect(late.status).toBe(303);
     expect(todoOf(store, LATE)?.date).toBe("2026-12-21");
@@ -118,7 +118,7 @@ describe("P-45 泡泡一点即改", () => {
     expect((await plain.handler(getRequest("/", {}))).body).not.toContain("改看回放");
   });
 
-  it("AC-8: 撤销在另一个服务实例上也有效;超过 5 秒无效,快照会被清掉", async () => {
+  it("AC-8: 撤销在另一个服务实例上也有效;超过 30 秒无效,快照会被清掉", async () => {
     const { store, time, handler } = boot();
     const other = instance(store, time);
     const first = await handler(form(`/todos/${TALK}/date`, { date: "2026-12-24", time: "14:00" }));
@@ -128,7 +128,7 @@ describe("P-45 泡泡一点即改", () => {
     expect(todoOf(store, TALK)).toMatchObject({ date: "2026-12-23", time: null });
     expect(cardOf(store, CARD)?.status).toBe("shown");
     const second = await handler(form(`/todos/${TALK}/date`, { date: "2026-12-24", time: "14:00" }));
-    time.now = new Date(time.now.getTime() + 6000);
+    time.now = new Date(time.now.getTime() + 31_000);
     await other(form(`/undo/${undoIn(second.headers.location)}`));
     expect(todoOf(store, TALK)?.date).toBe("2026-12-24");
     expect(store.read("undo", undoFileSchema, NONE).items).toEqual([]);
@@ -198,7 +198,7 @@ describe("P-45 泡泡一点即改", () => {
     expect(await entries(`/todos/${TALK}`)).toHaveLength(0);
   });
 
-  it("AC-17: 日期选择能选别的日期、改时间、清空时间,5 秒内撤销后待办和卡片都回来", async () => {
+  it("AC-17: 日期选择能选别的日期、改时间、清空时间,撤销后待办和卡片都回来", async () => {
     const { store, handler } = boot();
     let undo = "";
     const submit = async (action: string, fields: Record<string, string>): Promise<void> => {
@@ -227,7 +227,7 @@ describe("P-45 泡泡一点即改", () => {
     await page.ok();
     expect(todoOf(store, TALK)).toMatchObject({ date: "2027-01-05", time: "09:30" });
     expect(cardOf(store, CARD)?.status).toBe("resolved");
-    expect((await handler(getRequest(`/?undo=${undo}`, {}))).body).toContain("「看线上分享」改到1月5日 09:30");
+    expect((await handler(getRequest(`/?undo=${undo}`, {}))).body).toContain("「看线上分享」改到2027年1月5日 周二 09:30");
     await handler(form(`/undo/${undo}`));
     expect(todoOf(store, TALK)).toMatchObject({ date: "2026-12-23", time: null });
     expect(cardOf(store, CARD)?.status).toBe("shown");
@@ -298,7 +298,7 @@ describe("P-45 泡泡一点即改", () => {
     await handler(form(`/todos/${REVIEW}/date`, { date: "2026-12-30", time: "" }));
     const change = (await handler(getRequest("/", {}))).body;
     expect(change).toContain('data-kind="change"');
-    expect(change).toContain('data-moved="改到周四 14:00"');
+    expect(change).toContain('data-moved="改到12月24日 周四 14:00"');
     expect(buttons(change, "change")).toEqual([["改日期", "primary"], ["保持不变", "secondary"]]);
   });
 });

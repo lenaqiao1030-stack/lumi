@@ -76,6 +76,11 @@ export function toast(input: { text: string; undoId: string; seconds: number; fo
   return `<div class="toast" data-undo="${escapeHtml(input.undoId)}" style="animation-delay: ${seconds}s"><p>${escapeHtml(input.text)}</p>${input.form}</div>`;
 }
 
+/** 只说一句，没有按钮 */
+export function noteToast(text: string, seconds: number): string {
+  return `<div class="toast" role="status" style="animation-delay: ${seconds}s"><p>${escapeHtml(text)}</p></div>`;
+}
+
 export function postForm(input: {
   action: string;
   csrf: string;

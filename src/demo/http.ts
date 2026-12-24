@@ -15,6 +15,8 @@ import { decodeState, encodeState, STATE_CHUNK, STATE_CHUNKS, type DemoData, typ
  */
 
 const COOKIE = "lumi_demo";
+/** 真实版域名上，没登录的人看到的入口：开屏时在最下面，进了看板就在页面末尾。静态演示不经过这里 */
+const RESUME = '<style>.lumi-resume{position:fixed;z-index:13;left:50%;bottom:calc(14px + env(safe-area-inset-bottom));transform:translateX(-50%);padding:10px 6px;font-size:13px;color:var(--color-muted);white-space:nowrap}html.embed .lumi-resume{display:none}body:not(.lumi-pre) .lumi-resume{position:static;transform:none;display:block;width:max-content;margin:-104px auto 60px}</style><a class="lumi-resume" href="/recover">已经在用？用恢复码继续</a>';
 const BODY_LIMIT = 16 * 1024;
 const MAX_SESSIONS = 40;
 const IDLE_MS = 30 * 60 * 1000;
@@ -114,7 +116,7 @@ function injectBar(html: string, bar: string): string {
   return html.slice(0, close + 1).replace("</head>", `${DEMO_ICON}</head>`) + bar + html.slice(close + 1);
 }
 
-export type DemoHttpHandler = ((req: IncomingMessage, res: ServerResponse) => Promise<void>) & {
+export type DemoHttpHandler = ((req: IncomingMessage, res: ServerResponse, how?: { resume: boolean }) => Promise<void>) & {
   /** 关掉所有访客的演示服务(测试和本机预览退出时用) */
   close(): void;
 };
@@ -206,7 +208,7 @@ export function createDemoHttpHandler(options: DemoHttpOptions = {}): DemoHttpHa
     return out;
   }
 
-  const handle = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
+  const handle = async (req: IncomingMessage, res: ServerResponse, how: { resume: boolean } = { resume: false }): Promise<void> => {
     const method = (req.method ?? "GET").toUpperCase();
     const host = first(req.headers.host) ?? "";
     const proto = first(req.headers["x-forwarded-proto"])?.split(",")[0]?.trim() === "https" ? "https" : "http";
@@ -345,7 +347,7 @@ export function createDemoHttpHandler(options: DemoHttpOptions = {}): DemoHttpHa
         send(res, response.status, out, response.bytes);
         return;
       }
-      const page = isHtml ? injectBar(response.body, renderDemoBar({ start: session.start, restarted })) : response.body;
+      const page = isHtml ? injectBar(how.resume ? response.body.replace("</body>", `${RESUME}</body>`) : response.body, renderDemoBar({ start: session.start, restarted })) : response.body;
       send(res, response.status, out, page.replaceAll(session.csrf, publicCsrf(sid)));
     } catch {
       drop(sid);

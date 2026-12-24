@@ -9,11 +9,15 @@ export function createStoreUndoRegistry(store: Store, nowMs: () => number): Undo
   const live = (items: readonly UndoEntry[], now: number): UndoEntry[] => items.filter((item) => item.expiresAt >= now);
   return {
     record(entry) {
-      write([...live(read().items, nowMs()).filter((item) => item.id !== entry.id), entry]);
+      // 进度存在访客的 cookie 里，放不下太多：只留最近两步
+      write([...live(read().items, nowMs()).filter((item) => item.id !== entry.id).slice(-1), entry]);
     },
     isActive(id, now) {
-      const entry = live(read().items, now).find((item) => item.id === id);
-      return entry === undefined ? null : { text: entry.text };
+      const items = read().items;
+      const kept = live(items, now);
+      if (kept.length < items.length) write(kept);
+      const entry = kept.find((item) => item.id === id);
+      return entry === undefined ? null : { text: entry.text, leftMs: entry.expiresAt - now };
     },
     take(id, now) {
       const items = read().items;

@@ -141,7 +141,7 @@ describe("P-71 错过的提醒", () => {
       const client = await own.enter(fixture);
       expect(rows((await client.get("/")).body)).toEqual(["20:00 提醒过：明天 10:00 赶火车"]);
       own.now = at(23, 7);
-      expect(rows((await client.get("/")).body)).toEqual(["昨天 20:00 提醒过：10:00 赶火车"]);
+      expect(rows((await client.get("/")).body)).toEqual(["12月22日 周二 20:00 提醒过：10:00 赶火车"]);
       own.now = at(23, 10);
       expect(rows((await client.get("/")).body)).toEqual([]);
       own.now = at(23, 7);

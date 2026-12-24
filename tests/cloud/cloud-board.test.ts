@@ -259,12 +259,12 @@ describe("P-49 真实版接上新版看板", () => {
       clock = new Date(clock.getTime() + 30 * 60_000);
       await fixture.handler.sweep();
       const late = await client.post(`/undo/${id}`, { csrf, nonce: NONCE, ret: "/" });
-      expect(late.status).toBe(409);
-      expect(late.body).toContain("现在撤销不了");
+      expect([late.status, late.headers.get("location")]).toEqual([303, "/?undone=late"]);
+      expect((await client.get("/?undone=late")).body).toContain("已经过了撤销的时间");
     }, { db: own.db, now: () => clock });
     await withCloud(async ({ port }) => {
       const next = client?.at(port);
-      expect((await next?.post(`/undo/${id}`, { csrf, nonce: NONCE, ret: "/" }))?.body).toContain("现在撤销不了");
+      expect((await next?.post(`/undo/${id}`, { csrf, nonce: NONCE, ret: "/" }))?.headers.get("location")).toBe("/?undone=late");
       // 重启前打开的页面，按钮照样能点
       expect((await next?.post(`/todos/${REVIEW}/done`, { csrf, nonce: "ccccccccccc1", ret: "/" }))?.status).toBe(303);
     }, { db: own.db, now: () => clock });

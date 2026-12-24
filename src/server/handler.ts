@@ -31,7 +31,7 @@ import { renderAskArticle } from "./pages/decide.js";
 import { renderDemoPage } from "./pages/demo.js";
 import { renderNewsDetailPage, renderNewsListPage } from "./pages/news.js";
 import { renderNewsDrawer, renderNewsList } from "./pages/news-drawer.js";
-import { dialog, postForm, renderAskBar, toast } from "./pages/parts.js";
+import { dialog, noteToast, postForm, renderAskBar, toast } from "./pages/parts.js";
 import { renderStatusPage } from "./pages/status.js";
 import {
   loadGoals,
@@ -75,7 +75,8 @@ export interface AppResponse {
 }
 
 export interface UndoState {
-  isActive(undoId: string, now: Date): { text: string } | null;
+  /** leftMs：快照还留多久；不写就当一直在 */
+  isActive(undoId: string, now: Date): { text: string; leftMs?: number } | null;
 }
 
 export interface HandlerContext {
@@ -107,6 +108,8 @@ export interface HandlerContext {
 }
 
 const FORM_WAIT_MS = 1000;
+/** 网慢时页面到得晚、点了也到得晚：快照剩下的时间要比提示条多出这么多，才把「撤销」摆出来 */
+const UNDO_SLACK_MS = 7000;
 const ASSET_NAME = /^(lumi\.js|sfx\/[a-z]{2,12}\.mp3)$/;
 const BRIEFING_ID = /^b_\d{4}-\d{2}-\d{2}_[a-z0-9]{4}$/;
 const REPORT_ID = /^\d{4}-\d{2}-\d{2}-ai$/;
@@ -263,7 +266,7 @@ export function createHandler(ctx: HandlerContext): (req: AppRequest) => Promise
     }
     const undoId = query.get("undo");
     if (undoId !== null && ctx.undoState !== undefined) {
-      const active = ctx.undoState.isActive(undoId, ctx.clock.now());
+      const active = undoShown(undoId);
       if (active !== null) {
         frame.toast = toast({
           text: active.text,
@@ -278,12 +281,19 @@ export function createHandler(ctx: HandlerContext): (req: AppRequest) => Promise
         });
       }
     }
+    if (query.get("undone") === "late") frame.toast = noteToast(COPY.undoLate, ctx.rules.undo.seconds);
     const goalId = askGoalId(query.get("ask"));
     if (goalId !== null && pathname !== "/") {
       const bar = renderAskBar({ goalId, csrf: ctx.csrfToken, skipHref: without(pathname, query, "ask") });
       frame.top = bar;
     }
     return frame;
+  }
+
+  /** 「撤销」还能不能摆出来：摆出来以后，直到它自己收起，点了都有用 */
+  function undoShown(undoId: string): { text: string } | null {
+    const active = ctx.undoState?.isActive(undoId, ctx.clock.now()) ?? null;
+    return active === null || (active.leftMs ?? Infinity) < ctx.rules.undo.seconds * 1000 + UNDO_SLACK_MS ? null : active;
   }
 
   function readOwnTodo(id: string) {
@@ -402,10 +412,9 @@ export function createHandler(ctx: HandlerContext): (req: AppRequest) => Promise
     return { body: newsParagraph(COPY.newsWriting), drawer: "", bubble: true };
   }
 
-  function boardNews(query: URLSearchParams): { body: string | null; drawer: string; bubble: true | { label: string; ctx: string }; past?: boolean } {
-    if (ctx.newsOff === true) {
-      return { body: null, drawer: "", bubble: true, past: readBriefings().some((item) => loadReport(item.reportId) !== null) };
-    }
+  function boardNews(query: URLSearchParams): { body: string | null; drawer: string; bubble: true | { label: string; ctx: string } } {
+    // 早报关着、今天也没有：看板上不放这张卡，往期从 /news 看
+    if (ctx.newsOff === true && readBriefings()[0]?.date !== localDate(ctx.clock.now())) return { body: null, drawer: "", bubble: true };
     if (ctx.newsWriting?.() === true) return writingNews(query);
     const latest = readBriefings()[0];
     if (latest === undefined) return { body: newsParagraph(COPY.newsEmpty), drawer: "", bubble: true };
@@ -575,7 +584,6 @@ export function createHandler(ctx: HandlerContext): (req: AppRequest) => Promise
     const cards = renderAttachedCards(suggestions);
     return html(status, renderBoardPage({
       newsBody: news.body,
-      newsPast: news.past,
       drawer: news.drawer,
       bubble: news.bubble,
       todos: renderTodoBlock(data, ctx.csrfToken, now, cards),
@@ -799,7 +807,7 @@ export function createHandler(ctx: HandlerContext): (req: AppRequest) => Promise
       now,
       slowHintSec: ctx.rules.assistant.slowHintSec,
       csrf: ctx.csrfToken,
-      undoActive: (undoId) => ctx.undoState?.isActive(undoId, now) != null,
+      undoActive: (undoId) => undoShown(undoId) !== null,
       panel,
       hosted: ctx.hosted,
     });
@@ -898,8 +906,10 @@ export function createHandler(ctx: HandlerContext): (req: AppRequest) => Promise
           return html(500, renderStatusPage(COPY.notFound, "other"));
         }
         const ret = safeRet(fields.get("ret"));
-        const active = ctx.undoState?.isActive(undoId, ctx.clock.now()) ?? null;
-        return redirect(303, active === null ? ret : withUndo(ret, undoId));
+        // 同一次点击重交时，用第一遍留下的那份快照
+        const kept = event.payload.undoId;
+        const active = kept === null ? null : ctx.undoState?.isActive(kept, ctx.clock.now()) ?? null;
+        return redirect(303, active === null ? ret : withUndo(ret, kept));
       }
       if (cardPost !== null) {
         const id = cardPost[1];
@@ -923,7 +933,12 @@ export function createHandler(ctx: HandlerContext): (req: AppRequest) => Promise
       if (undoPost !== null) {
         const id = undoPost[1];
         if (id === undefined) return notFound();
-        return submit({ type: "undo", payload: { undoId: id }, dedupeKey: "form:" + fields.get("nonce") }, safeRet(fields.get("ret")), false);
+        const key = "form:" + fields.get("nonce");
+        const ret = safeRet(fields.get("ret"));
+        // 同一次点击又交了一遍（回答在路上断了）：第一遍已经撤销好，不能说晚了
+        const again = ctx.store.read("events", eventsFileSchema, { version: 1, items: [] }).items.some((item) => item.dedupeKey === key && item.userId === ctx.userId);
+        if (!again && ctx.undoState?.isActive(id, ctx.clock.now()) === null) return redirect(303, appendQuery(ret, "undone", "late"));
+        return submit({ type: "undo", payload: { undoId: id }, dedupeKey: key }, ret, false);
       }
       if (noticePost !== null) {
         const id = noticePost[1];
@@ -972,8 +987,8 @@ export function createHandler(ctx: HandlerContext): (req: AppRequest) => Promise
             false,
           );
         }
-        const undoId = newId("u");
-        await runEvent({ type: "suggestion_act", payload: { suggestionId: id, action, undoId }, dedupeKey: "form:" + fields.get("nonce") });
+        const event = await runEvent({ type: "suggestion_act", payload: { suggestionId: id, action, undoId: newId("u") }, dedupeKey: "form:" + fields.get("nonce") });
+        const undoId = event?.type === "suggestion_act" ? event.payload.undoId ?? "" : "";
         const active = ctx.undoState?.isActive(undoId, ctx.clock.now()) ?? null;
         return redirect(303, withUndo(safeRet(fields.get("ret")), active === null ? null : undoId));
       }

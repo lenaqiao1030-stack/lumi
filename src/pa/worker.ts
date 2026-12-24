@@ -151,7 +151,7 @@ import {
   timeLabel,
   undoDone,
 } from "./todos.js";
-import { nearLabel } from "./decide.js";
+import { nearLabel } from "./when.js";
 import { actOnDecision, askOverdue } from "./decide-act.js";
 import { askGoalDue } from "./goal-due.js";
 import { createUndoRegistry, type RestoreItem, type UndoRegistry } from "./undo.js";
@@ -207,7 +207,7 @@ export interface BriefingJobState {
 }
 
 export interface WorkerRules {
-  undo: { seconds: number };
+  undo: { keepSeconds: number };
   assistant?: Rules["assistant"];
   watch?: Rules["watch"];
   memory?: Rules["memory"];
@@ -278,7 +278,7 @@ export interface WorkerContext {
   redactSecrets?: readonly string[];
   stderr?: (text: string) => void;
   undo?: UndoRegistry;
-  /** P-04 传入规则。撤销有效期用 undo.seconds。 */
+  /** P-04 传入规则。撤销快照留多久用 undo.keepSeconds。 */
   rules?: WorkerRules;
   clockDrive?: ClockDrive;
   runBriefingJob?: () => Promise<BriefingJobResult>;
@@ -631,9 +631,9 @@ export function createWorker(ctx: WorkerContext): Worker {
     undo.record({
       id: undoId ?? newId("u", ctx.random),
       text,
-      expiresAt: now.getTime() + rules.undo.seconds * 1000,
+      expiresAt: now.getTime() + rules.undo.keepSeconds * 1000,
       restore,
-    });
+    }, now.getTime());
   }
 
   function applyRestore(item: RestoreItem): void {

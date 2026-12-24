@@ -71,7 +71,7 @@ function saved(store: Store): Watch[] {
 }
 
 describe("watch stop worker", () => {
-  it("AC-10: watch_stop 把进行中的追踪标为 stopped，5 秒内撤销恢复，超过 5 秒不恢复", async () => {
+  it("AC-10: watch_stop 把进行中的追踪标为 stopped，30 秒内撤销恢复，超过 30 秒不恢复", async () => {
     const live = harness();
     live.store.write("watches", watchesFileSchema, { version: 1, items: [watch()] });
     live.push("watch_stop", { watchId: "w_stopstop0001", undoId: UNDO });
@@ -82,7 +82,7 @@ describe("watch stop worker", () => {
     expect(ended?.endedAt).toBe(new Date(T0).toISOString());
     expect(live.undo.isActive(UNDO, T0)?.text).toBe("已停止「OpenAI 发布会日期」");
 
-    live.setNow(T0 + 5000);
+    live.setNow(T0 + 30_000);
     live.push("undo", { undoId: UNDO });
     expect(await live.worker.runOnce()).toBe(true);
     const restored = saved(live.store)[0];
@@ -94,7 +94,7 @@ describe("watch stop worker", () => {
     late.store.write("watches", watchesFileSchema, { version: 1, items: [watch()] });
     late.push("watch_stop", { watchId: "w_stopstop0001", undoId: UNDO });
     await late.worker.runOnce();
-    late.setNow(T0 + 6000);
+    late.setNow(T0 + 31_000);
     late.push("undo", { undoId: UNDO });
     await late.worker.runOnce();
     expect(saved(late.store)[0]?.status).toBe("ended");
@@ -124,7 +124,7 @@ describe("watch stop worker", () => {
     expect(events.every((item) => item.status === "done")).toBe(true);
   });
 
-  it("AC-12: 移除仍把追踪标为 removed，5 秒内可恢复；已结束或不存在时不改数据", async () => {
+  it("AC-12: 移除仍把追踪标为 removed，30 秒内可恢复；已结束或不存在时不改数据", async () => {
     const live = harness();
     live.store.write("watches", watchesFileSchema, {
       version: 1,
@@ -134,7 +134,7 @@ describe("watch stop worker", () => {
     await live.worker.runOnce();
     expect(saved(live.store)[0]).toMatchObject({ status: "ended", endReason: "removed" });
     expect(live.undo.isActive(UNDO, T0)?.text).toBe("已移除「移除测试」");
-    live.setNow(T0 + 5000);
+    live.setNow(T0 + 30_000);
     live.push("undo", { undoId: UNDO });
     await live.worker.runOnce();
     expect(saved(live.store)[0]).toMatchObject({ status: "active", endReason: null, endedAt: null });

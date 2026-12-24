@@ -164,7 +164,7 @@ describe("P-59 文案和显示", () => {
       makeMessage({ id: "c_editcard0001", role: "lumi", text: "请确认", card: { kind: "edit", status: "pending", data: { kind: "edit", target: "goal", id: makeGoal().id, changes: { deadline: "2027-02-01" }, from: { deadline: "2026-12-31" } }, resultIds: [] } }),
     ] });
     const text = (await made.handler(getRequest("/chat", {}, made.port))).body;
-    expect(text.match(/期限<\/span> [^<]+/g)).toEqual(["期限</span> 12月31日", "期限</span> 2027年1月31日", "期限</span> 不设期限"]);
+    expect(text.match(/期限<\/span> [^<]+/g)).toEqual(["期限</span> 12月31日 周四", "期限</span> 2027年1月31日 周日", "期限</span> 不设期限"]);
     expect(text).toContain("2027年2月1日");
     expect(text).not.toMatch(/2026-12-31|2027-0/);
   });

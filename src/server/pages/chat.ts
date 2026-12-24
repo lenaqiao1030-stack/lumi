@@ -1,14 +1,13 @@
-import { localDate } from "../../pa/clock.js";
 import { defaultUntil, readActedCard, readAllTodosCard, readDeleteCard, remindLabel } from "../../pa/chat.js";
-import { nearLabel } from "../../pa/decide.js";
 import { nextRepeatRemind, repeatOf, repeatSummary } from "../../pa/repeat.js";
 import { draftTodoSchema } from "../../schemas/chat.js";
 import { firstCheckSteps, type CheckStepsView } from "../../pa/check-steps.js";
+import { localDate } from "../../pa/clock.js";
 import type { ShownStop } from "../../pa/watch-view.js";
-import { timeLabel } from "../../pa/todos.js";
+import { nearLabel } from "../../pa/when.js";
 import { escapeHtml } from "../../page/render.js";
 import type { Goal, Job, Message, Run, Todo, Watch } from "../../schemas/index.js";
-import { clock, COPY, dayLabel } from "../copy.js";
+import { clock, COPY } from "../copy.js";
 import { postForm } from "./parts.js";
 import { renderPage, type PageInput } from "./layout.js";
 import { deleteNote } from "./todos.js";
@@ -70,29 +69,7 @@ function contextRows(data: Record<string, unknown>): { label: string; text: stri
 }
 
 function whenLabel(date: string | null, time: string | null, now: Date): string | null {
-  if (date === null) return null;
-  const iso = now.toISOString();
-  const stub: Todo = {
-    id: "t_aaaaaaaaaaaa",
-    userId: "me",
-    title: "事项",
-    kind: "once",
-    date,
-    time,
-    remind: "none",
-    repeat: null,
-    repeatLog: null,
-    goalId: null,
-    order: 0,
-    status: "open",
-    doneAt: null,
-    deletedAt: null,
-    lastTouchedAt: iso,
-    trimAsked: false,
-    sourceMessageId: null,
-    createdAt: iso,
-  };
-  return timeLabel(stub, localDate(now), clock(now))?.text ?? null;
+  return date === null ? null : nearLabel(date, time, now);
 }
 
 function line(label: string, value: string): string {
@@ -143,7 +120,7 @@ function goalCard(message: Message, data: Record<string, unknown>, now: Date, cs
   const watch = nullableText(data, "withGoalWatch");
   const parts = [
     line(COPY.chatGoal, title),
-    line(COPY.chatDeadline, deadline === null ? COPY.chatNoDeadline : dayLabel(deadline, now)),
+    line(COPY.chatDeadline, deadline === null ? COPY.chatNoDeadline : nearLabel(deadline, null, now)),
   ];
   if (rows.length > 0) {
     parts.push(`<p>${escapeHtml(COPY.chatContext)}</p>`);
@@ -230,17 +207,22 @@ function editRows(data: Record<string, unknown>, goals: readonly Goal[], now: Da
   const before = moment(data.before);
   const after = moment(data.after);
   const repeats = isRecord(data.repeats) ? data.repeats : null;
-  if (repeats !== null) rows.push(`<p>${escapeHtml(COPY.chatChanged(COPY.chatRepeat, textOf(repeats, "before") ?? "", textOf(repeats, "after") ?? ""))}</p>`);
+  // 只列变了的
+  const changed = (label: string, was: string, will: string): void => {
+    if (was !== will) rows.push(`<p>${escapeHtml(COPY.chatChanged(label, was, will))}</p>`);
+  };
+  if (repeats !== null) changed(COPY.chatRepeat, textOf(repeats, "before") ?? "", textOf(repeats, "after") ?? "");
   for (const key of Object.keys(changes)) {
     // 提醒写算出来的时刻，在最后；重复的钟点已经在上面那一行里
     if (key === "remind" || key === "repeat" || (key === "time" && repeats !== null)) continue;
-    const show = (value: string | null): string => ((key === "until" || key === "deadline" || key === "date") && value !== null ? dayLabel(value, now) : shown(value, goals));
+    const show = (value: string | null): string => ((key === "until" || key === "deadline" || key === "date") && value !== null ? nearLabel(value, null, now) : shown(value, goals));
     const was = show(nullableText(from, key));
     const afterValue = changes[key];
     const will = show(afterValue === null || typeof afterValue === "string" ? afterValue : null);
-    rows.push(`<p>${escapeHtml(COPY.chatChanged(fieldLabel(key), was, will))}</p>`);
+    changed(fieldLabel(key), was, will);
   }
-  if (after !== null) rows.push(before === after || before === null ? line(COPY.todoFieldRemind, after) : `<p>${escapeHtml(COPY.chatChanged(COPY.todoFieldRemind, before, after))}</p>`);
+  if (before !== null && after !== null) changed(COPY.todoFieldRemind, before, after);
+  else if (after !== null) rows.push(line(COPY.todoFieldRemind, after));
   return rows;
 }
 
@@ -249,7 +231,7 @@ function watchCard(message: Message, data: Record<string, unknown>, now: Date, d
   if (card === null || card.kind !== "watch") return "";
   const query = textOf(data, "query") ?? "";
   const until = nullableText(data, "until") ?? defaultUntil(now, defaultDays);
-  const parts = [line(COPY.chatTrack, query), line(COPY.chatUntil, dayLabel(until, now))];
+  const parts = [line(COPY.chatTrack, query), line(COPY.chatUntil, nearLabel(until, null, now))];
   if (card.status === "pending") parts.push(cardActions(message.id, csrf, COPY.chatStartWatch, COPY.chatSkip));
   if (card.status === "confirmed") parts.push(`<p>${escapeHtml(COPY.chatWatchStarted)} ${viewLink("/watches")}</p>`);
   if (card.status === "declined") parts.push(`<p>${escapeHtml(COPY.chatWatchSkipped)}</p>`);
@@ -351,7 +333,8 @@ function autoWatchCard(message: Message, data: Record<string, unknown>, watches:
 
 function undoButton(undoId: string | undefined, csrf: string, undoActive: (undoId: string) => boolean): string {
   if (undoId === undefined || !undoActive(undoId)) return "";
-  return postForm({ action: `/undo/${undoId}`, csrf, fields: { ret: "/chat" }, buttons: [{ label: COPY.undo, role: "secondary" }] });
+  // 和底部提示条一样，到时间自己收起来：看得见就一定撤得了
+  return `<div class="undo-brief">${postForm({ action: `/undo/${undoId}`, csrf, fields: { ret: "/chat" }, buttons: [{ label: COPY.undo, role: "secondary" }] })}</div>`;
 }
 
 /** 已经做了的：做了什么在上面那句里，这里只放「撤销」 */
@@ -387,14 +370,7 @@ function memoryCard(kind: string, data: unknown, csrf: string, undoActive: (undo
   const parts: string[] = [];
   if (kind === "forgotten") parts.push(`<p class="muted">${escapeHtml(COPY.memoryUntouched)}</p>`);
   const undoId = isRecord(data) && typeof data.undoId === "string" ? data.undoId : null;
-  if (undoId !== null && undoActive(undoId)) {
-    parts.push(postForm({
-      action: `/undo/${undoId}`,
-      csrf,
-      fields: { ret: "/chat" },
-      buttons: [{ label: COPY.undo, role: "secondary" }],
-    }));
-  }
+  if (undoId !== null) parts.push(undoButton(undoId, csrf, undoActive));
   return parts.join("");
 }
 
@@ -476,14 +452,16 @@ function thinking(running: { startedAt: string; ahead?: number | null }, now: Da
   return `<p class="msg-lumi">${escapeHtml(text)}</p>`;
 }
 
-function sendForm(csrf: string, ctx: string | null): string {
-  return postForm({
+/** waiting：Lumi 还在答，先能打字，不能发 */
+function sendForm(csrf: string, ctx: string | null, waiting = false): string {
+  const form = postForm({
     action: "/chat",
     csrf,
     fields: ctx === null ? {} : { ctx },
     buttons: [{ label: COPY.chatSend, role: "primary" }],
     body: '<textarea name="text" rows="3" maxlength="500" required></textarea>',
   });
+  return waiting ? form.replace("<button ", "<button disabled ") : form;
 }
 
 export function renderChatPage(input: ChatPageInput): string {
@@ -504,7 +482,8 @@ export function renderChatPage(input: ChatPageInput): string {
     },
   };
   const blocks = [
-    `<p><a href="/">${escapeHtml(COPY.backBoard)}</a></p>`,
+    // 真实版：返回一直固定在顶上，输入框一直在底部（theme.ts 的 .chat-top）
+    input.hosted === true ? `<p class="chat-top"><a href="/">${escapeHtml(COPY.chatBack)}</a></p>` : `<p><a href="/">${escapeHtml(COPY.backBoard)}</a></p>`,
     `<h1>${escapeHtml(COPY.chatTitle)}</h1>`,
   ];
   if (input.context !== null) {
@@ -530,7 +509,7 @@ export function renderChatPage(input: ChatPageInput): string {
     blocks.push(`<article class="${kind}"><p>${escapeHtml(message.text)}</p>${card}</article>`);
   }
   if (input.running !== null) blocks.push(thinking(input.running, input.now, input.slowHintSec));
-  else blocks.push(sendForm(input.csrf, input.context?.value ?? null));
+  if (input.running === null || input.hosted === true) blocks.push(sendForm(input.csrf, input.context?.value ?? null, input.running !== null));
   return renderPage({
     title: COPY.chatTitle,
     nav: "hidden",

@@ -221,7 +221,7 @@ describe("watches page", () => {
     expect(tagEventAttributes(html)).toEqual([]);
   });
 
-  it("AC-10: POST stop 结束追踪并 303 回带撤销提示，5 秒内撤销后恢复", async () => {
+  it("AC-10: POST stop 结束追踪并 303 回带撤销提示，撤销后恢复", async () => {
     const live = started();
     const item = makeWatch({ id: "w_stopstop0001", query: "OpenAI 发布会日期" });
     seedStore(live.store, { watches: [item] });

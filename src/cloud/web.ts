@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
+import { iconFile } from "../page/icon.js";
 
 /** 真实版收发网页的几样小工具：开着和关着时共用 */
 
@@ -50,15 +51,23 @@ export function send(res: ServerResponse, status: number, headers: Record<string
   res.end(body);
 }
 
+interface Asset {
+  bytes: Uint8Array;
+  etag: string;
+  /** 写在脚本地址里的那一版 */
+  version: string;
+}
+
 /** 脚本和音效：内容一样就不重发。标签按内容算，部署了新的自然就变 */
-export function createAssets(read: (name: string) => Uint8Array | null): (name: string) => { bytes: Uint8Array; etag: string } | null {
-  const kept = new Map<string, { bytes: Uint8Array; etag: string }>();
+export function createAssets(read: (name: string) => Uint8Array | null): (name: string) => Asset | null {
+  const kept = new Map<string, Asset>();
   return (name) => {
     const found = kept.get(name);
     if (found !== undefined) return found;
     const bytes = read(name);
     if (bytes === null) return null;
-    const made = { bytes, etag: `"${createHash("sha256").update(bytes).digest("base64url").slice(0, 22)}"` };
+    const version = createHash("sha256").update(bytes).digest("hex").slice(0, 16);
+    const made = { bytes, etag: `"${version}"`, version };
     kept.set(name, made);
     return made;
   };
@@ -67,6 +76,14 @@ export function createAssets(read: (name: string) => Uint8Array | null): (name: 
 /** 中间的代理压缩以后会加上 W/ */
 export function sameTag(asked: string | undefined, etag: string): boolean {
   return asked !== undefined && asked.split(",").some((one) => one.trim().replace(/^W\//, "") === etag);
+}
+
+/** 图标谁来要都给；不是图标就返回 false */
+export function sendIcon(pathname: string, res: ServerResponse): boolean {
+  const icon = iconFile(pathname);
+  if (icon === null) return false;
+  send(res, 200, { "content-type": icon.type, "cache-control": "public, max-age=86400", "x-content-type-options": "nosniff" }, icon.bytes);
+  return true;
 }
 
 export function hashToken(token: string): string {

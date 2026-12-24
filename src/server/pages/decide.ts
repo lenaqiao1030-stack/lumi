@@ -1,7 +1,8 @@
 import { clashOf, hasReplay, nearLabel, overduePlan } from "../../pa/decide.js";
 import { localDate } from "../../pa/clock.js";
+import { nextMonthDay } from "../../pa/goal-due.js";
 import { escapeHtml } from "../../page/render.js";
-import type { Run, Suggestion, Todo } from "../../schemas/index.js";
+import type { Goal, Run, Suggestion, Todo } from "../../schemas/index.js";
 import { COPY } from "../copy.js";
 import { renderDateLink } from "./date-link.js";
 import { postForm, type FormButton } from "./parts.js";
@@ -32,7 +33,7 @@ function changeDate(card: Suggestion, todo: Todo, date: string, time: string | n
   return renderDateLink({ todo, date, time, now: input.now, csrf: input.csrf, ret: "/", className: `btn-${role}`, cardId: card.id });
 }
 
-function article(input: { id: string; kind: string; todo: Todo; moved: string; note?: string; lines: readonly string[]; actions: string }): string {
+function article(input: { id: string; kind: string; todo: Pick<Todo, "id" | "title">; moved: string; note?: string; lines: readonly string[]; actions: string }): string {
   const lines = input.lines.map((line) => `<p>${escapeHtml(line)}</p>`).join("");
   return `<article class="suggestion" data-id="${escapeHtml(input.id)}" data-kind="${input.kind}" data-todo="${escapeHtml(input.todo.id)}" data-title="${escapeHtml(input.todo.title)}" data-moved="${escapeHtml(input.moved)}" data-note="${escapeHtml(input.note ?? "")}">${lines}${input.actions}</article>`;
 }
@@ -89,6 +90,30 @@ export function renderDecideArticle(card: Suggestion, todo: Todo, input: DecideI
   if (card.kind === "time_change") return changeArticle(card, todo, input);
   if (card.kind === "overdue" && todo.date !== null && todo.date < localDate(input.now)) return overdueArticle(card, todo, input);
   return "";
+}
+
+/** 目标到期:改日期打开时选好下个月同一天;结束目标还要再确认 */
+export function renderGoalDueArticle(card: Suggestion, goal: Goal, input: Pick<DecideInput, "now" | "csrf">): string {
+  if (goal.deadline === null) return "";
+  const due = COPY.suggestDue(nearLabel(goal.deadline, null, input.now));
+  const date = nextMonthDay(goal.deadline, localDate(input.now));
+  const achieve = postForm({
+    action: `/goals/${goal.id}/achieve`,
+    csrf: input.csrf,
+    fields: { ret: "/" },
+    buttons: [{ label: COPY.goalAchieve, role: "secondary" }],
+  });
+  return article({
+    id: card.id,
+    kind: "goal",
+    todo: goal,
+    moved: due,
+    lines: [COPY.suggestPending(goal.title), COPY.suggestGoalDue(due)],
+    actions:
+      `<a class="btn-primary" href="/?dialog=date:${goal.id}&amp;d=${date}">${escapeHtml(COPY.suggestChangeDate)}</a>` +
+      achieve +
+      `<a class="btn-secondary" href="/?dialog=end:${goal.id}">${escapeHtml(COPY.goalEnd)}</a>`,
+  });
 }
 
 /** 做完了:看板上的「怎么样了?」。说一句,进对话;不想说就跳过。 */

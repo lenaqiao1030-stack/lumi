@@ -146,6 +146,7 @@ import {
 } from "./todos.js";
 import { nearLabel } from "./decide.js";
 import { actOnDecision, askOverdue } from "./decide-act.js";
+import { askGoalDue } from "./goal-due.js";
 import { createUndoRegistry, type RestoreItem, type UndoRegistry } from "./undo.js";
 import { normalizeNextChecks } from "./watch-schedule.js";
 import { stoppedNotice } from "./watch-view.js";
@@ -1822,6 +1823,7 @@ export function createWorker(ctx: WorkerContext): Worker {
       if (event.payload.kind === "watch") handleWatchDue(event.payload);
       if (event.payload.kind === "trim") handleTrimDue();
       if (event.payload.kind === "overdue") askOverdue({ ...ctx, now: ctx.clock.now() }, chatRules());
+      if (event.payload.kind === "goal_due") askGoalDue({ ...ctx, now: ctx.clock.now() });
       if (event.payload.kind === "brief") handleBriefDue(event.payload);
       if (event.payload.kind === "list") handleListDue(event.payload);
       succeed(event.id);

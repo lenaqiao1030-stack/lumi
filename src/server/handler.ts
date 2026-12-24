@@ -25,7 +25,7 @@ import {
 import type { Store } from "../store/index.js";
 import { COPY, dateLabel } from "./copy.js";
 import { renderAboutPage } from "./pages/about.js";
-import { boardReminders, renderAttachedCards, renderBoardPage, renderReminders, renderSuggestionSection, type SuggestionInput } from "./pages/board.js";
+import { boardReminders, keptReminders, renderAttachedCards, renderBoardPage, renderReminders, renderSuggestionSection, type SuggestionInput } from "./pages/board.js";
 import { renderChatPage } from "./pages/chat.js";
 import { renderAskArticle } from "./pages/decide.js";
 import { renderDemoPage } from "./pages/demo.js";
@@ -464,7 +464,11 @@ export function createHandler(ctx: HandlerContext): (req: AppRequest) => Promise
 
   function remindersHtml(): string {
     const file = ctx.store.read("notices", noticesFileSchema, { version: 1, items: [] });
-    return renderReminders(boardReminders(file.items, ctx.userId, ctx.clock.now()), ctx.csrfToken);
+    const now = ctx.clock.now();
+    const rows = ctx.hosted === true
+      ? keptReminders(file.items, ctx.store.read("todos", todosFileSchema, { version: 1, items: [] }).items, ctx.userId, now)
+      : boardReminders(file.items, ctx.userId, now);
+    return renderReminders(rows, ctx.csrfToken);
   }
 
   function suggestionInput(now: Date): SuggestionInput {
@@ -487,6 +491,7 @@ export function createHandler(ctx: HandlerContext): (req: AppRequest) => Promise
       ret: page,
       closeHref: without(page, override === null ? query : new URLSearchParams(), "dialog"),
       raw: override === null ? query.get("dialog") : null,
+      date: query.get("d"),
       override,
     });
   }

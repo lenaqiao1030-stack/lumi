@@ -218,9 +218,12 @@ export function visibleSuggestions(
   const activeGoals = new Set(
     (goals ?? []).filter((goal) => goal.userId === userId && goal.status === "active").map((goal) => goal.id),
   );
+  const dueGoals = new Map(
+    (goals ?? []).filter((goal) => activeGoals.has(goal.id) && goal.deadline !== null && goal.deadline <= today).map((goal) => [goal.id, { date: goal.deadline, time: null }]),
+  );
   const nowMs = now?.getTime() ?? startOfLocalDay(today) ?? 0;
   const own = new Map(todos.filter((todo) => todo.userId === userId).map((todo) => [todo.id, todo]));
-  const far = (item: Suggestion): number => (DECISION_KINDS.has(item.kind) ? distance(item, own.get(item.todoId ?? ""), nowMs) : 0);
+  const far = (item: Suggestion): number => (DECISION_KINDS.has(item.kind) ? distance(item, dueGoals.get(item.goalId ?? "") ?? own.get(item.todoId ?? ""), nowMs) : 0);
   return suggestions
     .filter((item) => {
       if (item.userId !== userId) return false;
@@ -228,6 +231,7 @@ export function visibleSuggestions(
         if (!activeGoals.has(item.goalId)) return false;
         return readyVisible(item, today, now);
       }
+      if (item.kind === "goal_due") return item.goalId !== null && dueGoals.has(item.goalId) && onBoard(item);
       if (item.todoId === null || !open.has(item.todoId)) return false;
       if (item.kind === "ready") return readyVisible(item, today, now);
       if (item.kind === "time_change" && item.proposedDate !== null && (now === undefined ? item.proposedDate < today : isPastProposal({ date: item.proposedDate, time: item.proposedTime }, now))) return false;

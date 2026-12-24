@@ -359,7 +359,7 @@ function stat(value: string, label: string): string {
   return `<p><span>${escapeHtml(value)}</span><span class="muted">${escapeHtml(label)}</span></p>`;
 }
 
-function stateFromRaw(raw: string | null, views: readonly ShownGoal[]): GoalDialogState | null {
+function stateFromRaw(raw: string | null, views: readonly ShownGoal[], date: string | null): GoalDialogState | null {
   if (raw === null) return null;
   const match = /^(edit|end|date|achieved):(g_[a-z0-9]{12})$/.exec(raw);
   const kind = match?.[1];
@@ -370,7 +370,7 @@ function stateFromRaw(raw: string | null, views: readonly ShownGoal[]): GoalDial
   if (kind === "end" || kind === "achieved") return { kind, id };
   const values = valuesOf(shown);
   if (kind === "edit") return { kind, id, values, errors: {} };
-  if (kind === "date") return { kind, id, values, errors: {} };
+  if (kind === "date") return { kind, id, values: date !== null && realDate(date) ? { ...values, date } : values, errors: {} };
   return null;
 }
 
@@ -380,9 +380,11 @@ export function renderGoalDialog(input: {
   ret: string;
   closeHref: string;
   raw: string | null;
+  /** 改日期打开时已经选好的日期 */
+  date?: string | null;
   override: GoalDialogState | null;
 }): string | undefined {
-  const state = input.override ?? stateFromRaw(input.raw, input.views);
+  const state = input.override ?? stateFromRaw(input.raw, input.views, input.date ?? null);
   if (state === null) return undefined;
   const shown = input.views.find((item) => item.goal.id === state.id);
   if (shown === undefined) return undefined;

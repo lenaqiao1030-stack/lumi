@@ -1,7 +1,8 @@
 import type { Event, Message, Suggestion, Todo } from "../schemas/index.js";
 import { shiftDate } from "./attention.js";
-import { WHICH, readAllTodosCard, readDeleteCard } from "./chat.js";
+import { ALL_CARDS, WHICH, readAllTodosCard, readDeleteCard } from "./chat.js";
 import { localDate } from "./clock.js";
+import { readGoalEndCard } from "./goal-end.js";
 import { sharedWords } from "./match.js";
 
 /**
@@ -33,7 +34,7 @@ export interface SignalData {
 }
 
 /** 要你点一下才算数的卡片。「全部加入」只是几张卡的总按钮，已经做完的那几种没有可确认的 */
-const ASKING_CARDS = new Set(["goal", "todo", "watch", "edit", "progress", "note", "delete"]);
+const ASKING_CARDS = new Set(["goal", "todo", "watch", "edit", "progress", "note", "delete", "goal_end"]);
 /** 一上来就说不对。「不是很急」「不是所有」说的是别的事 */
 const DENY = /^[\s，,。]*(?:不对|我说的是|我是说|不是(?!很|太|特别|那么|所有|每|不))/;
 /** 接着改口：给了卡片以后才看它 */
@@ -88,7 +89,7 @@ function turnsOf(data: SignalData): Turn[] {
 
 /** 每张卡是什么时候点的确认。「全部加入」点一次，里面每张都算 */
 function confirmTimes(data: SignalData): { confirmed: Map<string, number>; changed: Set<string> } {
-  const parts = new Map(data.messages.flatMap((message) => (message.card?.kind === "todo_all" ? [[message.id, readAllTodosCard(message.card.data)] as const] : [])));
+  const parts = new Map(data.messages.flatMap((message) => (ALL_CARDS.has(message.card?.kind ?? "") ? [[message.id, readAllTodosCard(message.card?.data)] as const] : [])));
   const confirmed = new Map<string, number>();
   // 点「跌 1% 才说」开始的：条件是点的时候改的，不是没改就确认，也不是听错了。开始以后再点是另一件事
   const changed = new Set<string>();
@@ -151,6 +152,7 @@ function titleOf(message: Message): string {
   const data = message.card?.data;
   if (typeof data !== "object" || data === null) return "";
   if (message.card?.kind === "delete") return (readDeleteCard(data)?.items ?? []).map((item) => item.title).join(" ");
+  if (message.card?.kind === "goal_end") return (readGoalEndCard(data)?.items ?? []).map((item) => item.title).join(" ");
   const name = "title" in data ? data.title : "query" in data ? data.query : "";
   return typeof name === "string" ? name : "";
 }

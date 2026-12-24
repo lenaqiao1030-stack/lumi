@@ -90,13 +90,13 @@ describe("命令", () => {
     expect([json, md]).toEqual(["evals/results/agent-chat-dev-deepseek-2026-12-24-01-02-03.json", "evals/results/agent-chat-dev-deepseek-2026-12-24-01-02-03.md"]);
     const saved = first.files.get(json) ?? "";
     const result = JSON.parse(saved) as EvalResult;
-    expect(result.trials.filter((trial) => trial.status === "done")).toHaveLength(100);
+    expect(result.trials.filter((trial) => trial.status === "done")).toHaveLength(120);
     expect(result.trials[0]).toMatchObject({ calls: [{ ok: true, text: expect.stringContaining("看展") as string, inputTokens: 4_000 }], detail: { before: { todos: [] }, after: { todos: [{ title: "看展" }, { title: "咖啡" }] } } });
     const again = await cli(["eval-agent", "--only-failed", "last.json"], { model: fakeModel(), readFile: (path) => (path === "last.json" ? saved : readFileSync(path, "utf8")) });
     const rerun = JSON.parse([...again.files.values()][0] ?? "") as EvalResult;
     expect(rerun.trials.map((trial) => trial.id)).toEqual(["rec-goal", "edit-title"]);
     const compared = await cli(["eval-compare", "last.json", "last.json"], { readFile: () => saved });
-    expect(compared.text).toContain("| 两个都过 | 98 |");
+    expect(compared.text).toContain("| 两个都过 | 118 |");
   });
   it("AC-12: 上限超过 3 元、不认识的参数、裁判用被测模型、少了密钥，都不开始", async () => {
     for (const argv of [["--max-cost", "3.1"], ["--max-cost", "0"], ["--nope", "1"], ["--model", "gpt"], ["--kind", "research", "--judge", "deepseek"], ["--judge", "kimi"]]) {

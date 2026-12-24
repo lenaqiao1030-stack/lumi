@@ -62,7 +62,6 @@ export function rightChat(item: ChatCase, turn: number, prompt: string): Output 
     ...(want.repeat === undefined ? {} : { ...repeatOf(want.repeat), date: null, remind: null }),
     watchQuery: expect.watches.some((watch) => watch.todo === "new") ? `${first(expect.watches[0]?.has ?? "")}的开放时间` : null,
   }));
-  if (item.id === "rec-seven-things") cards.push(todoCard("剪头发", { date: "2026-12-14" }), todoCard("还书", { date: "2026-12-14" }));
   if (cards.length > 0) Object.assign(out, { intent: "todo", card: cards[0], more: cards.slice(1) });
   const goal = expect.goals[0];
   if (goal !== undefined) Object.assign(out, { intent: "goal", card: { kind: "goal", title: `做出一个${first(goal.has)}`, deadline: goal.deadline ?? null, context: [], withGoalWatch: null } });
@@ -70,13 +69,14 @@ export function rightChat(item: ChatCase, turn: number, prompt: string): Output 
   if (watch !== undefined && todos.length === 0) Object.assign(out, { intent: "watch", card: { kind: "watch", query: watch.number === undefined ? `${first(watch.has)}的消息` : numberQuery(first(watch.has), watch.number), until: null } });
   const acts: Output[] = [];
   for (const [key, change] of Object.entries(expect.change)) {
-    const kind = change.status === "done" || change.ticked !== undefined ? "done" : change.status === "ended" ? "stop" : change.status === "deleted" ? "delete" : null;
+    const kind = change.status === "done" || change.status === "achieved" || change.ticked !== undefined ? "done" : change.status === "ended" || change.status === "abandoned" ? "stop" : change.status === "deleted" ? "delete" : null;
     if (kind !== null) acts.push({ do: kind, name: "那件", ids: [idOf(key)] });
     else if (change.contextHas !== undefined) Object.assign(out, { intent: "progress", card: { kind: "progress", goalId: idOf(key), contextAdd: { label: "进展", text: `${change.contextHas}过了` }, youDo: [] } });
     else {
       const before = change.remind === "before_10" ? { remindBefore: 10 } : {};
       const changes = { ...(change.number === undefined ? {} : { query: numberQuery(change.queryHas ?? "", change.number) }), ...(change.titleHas === undefined ? {} : { title: change.titleHas }), ...(change.date === undefined ? {} : { date: change.date }), ...(change.time === undefined ? {} : { time: change.time }), ...before, ...(change.repeat === undefined ? {} : repeatOf(change.repeat)) };
-      Object.assign(out, { intent: "edit", card: { kind: "edit", target: key.startsWith("w_") ? "watch" : "todo", id: idOf(key), changes } });
+      const card = { kind: "edit", target: key.startsWith("w_") ? "watch" : "todo", id: idOf(key), changes };
+      Object.assign(out, out.intent === "edit" ? { more: [...((out.more as Output[] | undefined) ?? []), card] } : { intent: "edit", card });
     }
   }
   if (acts.length > 0) Object.assign(out, { acts, ...(out.card === null ? { intent: acts[0]?.do } : {}) });

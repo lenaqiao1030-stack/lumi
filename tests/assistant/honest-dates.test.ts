@@ -72,7 +72,7 @@ describe("P-59 用户要求盯的不挑话题", () => {
     const model = new FakeModelClient([textStep('{"reply":"好","intent":"answer","card":null}')]);
     await runChat(input, deps(model));
     const system = model.requests[0]?.system ?? "";
-    expect(system).toContain("用户自己开口要盯的不挑话题：油价、金价、机票降价、某个药的进展都照常给追踪卡");
+    expect(system).toContain("用户自己开口要盯的不挑话题，和健康、钱、感情有关的也照常给追踪卡");
     expect(system).toContain("不给买卖、投资、用药的建议");
     expect(system).toContain("用户没说要盯时，健康、钱、感情相关的不写进 watchQuery 和 withGoalWatch");
     expect(system).toContain("和健康、钱、感情有关的不填 autoWatch，改给追踪卡");

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { fitWatches, onlyFirstTime, sameWatch, withoutMemory } from "../../src/pa/chat-fix.js";
+import { fitWatches, onceNote, sameWatch, withoutDaily, withoutMemory } from "../../src/pa/chat-fix.js";
 import { nameSaid, namesAnother, pickFrom, rivalsOf, saysAll, saysNo, saysNotDone, saysYes, type ActKind } from "../../src/pa/said.js";
 import type { ChatOutput, DraftTodo } from "../../src/schemas/chat.js";
 
@@ -96,23 +96,26 @@ describe("P-77 代码直接改对的几处", () => {
     expect(fitWatches(other, () => true)).toEqual(other);
   });
 
+  const once = (reply: string, said: string, when: string | null) => onceNote({ title: "", when }, said, reply, []);
   it.each([
     ["从明天到这周日每天晚上九点提醒我吃药", "确认后我会记下：从明天到周日，每天晚上九点提醒你吃药。", "确认后我就记下。现在还不能按起止日期重复，只先记明天这一次。"],
     ["接下来五天每天早上量血压", "好的。", "好的。现在还不能按起止日期重复，只先记明天这一次。"],
     ["每天晚上浇花，到月底为止", "确认后我就记下。", "确认后我就记下。现在还不能按起止日期重复，只先记明天这一次。"],
   ])("AC-5: 「%s」：说清只记这一次，去掉每天都会提醒的话", (said, reply, expected) => {
-    expect(onlyFirstTime(reply, said, "明天")).toBe(expected);
+    expect(`${withoutDaily(reply)}${once(reply, said, "明天") ?? ""}`).toBe(expected);
   });
   it("AC-5: 没有起止的每天、模型已经说清的，不补", () => {
-    expect(onlyFirstTime("确认后我就记下。", "每天晚上十点背单词", null)).toBeNull();
-    expect(onlyFirstTime("确认后我就记下。", "从明天到周日出差", "明天")).toBeNull();
-    expect(onlyFirstTime("起止日期还不会，只记这一次。", "从明天到周日每天吃药", "明天")).toBeNull();
+    expect(once("确认后我就记下。", "每天晚上十点背单词", null)).toBeNull();
+    expect(once("确认后我就记下。", "从明天到周日出差", "明天")).toBeNull();
+    expect(once("起止日期还不会，只记这一次。", "从明天到周日每天吃药", "明天")).toBeNull();
   });
 
   it("AC-6: 已经记进记忆的习惯，不再当成一件待办；别的照留", () => {
     const meal = todo("约小林吃饭", { date: "2026-12-17" });
     expect(withoutMemory([meal, todo("我不吃香菜")], "用户不吃香菜")).toEqual([meal]);
     expect(withoutMemory([meal, todo("买香菜")], "用户不吃香菜")).toHaveLength(2);
-    expect(withoutMemory([todo("我不吃香菜")], "不吃香菜")).toHaveLength(1);
+    // P-73：只有这一张也去掉；明说要提醒的照留
+    expect(withoutMemory([todo("我不吃香菜")], "不吃香菜")).toEqual([]);
+    expect(withoutMemory([todo("我不吃香菜")], "不吃香菜", "提醒我不吃香菜")).toHaveLength(1);
   });
 });

@@ -62,17 +62,20 @@ describe("P-69 一句话里几件事", () => {
     expect(await boot.page("/chat")).not.toContain("全部加入");
   });
 
-  it("AC-1: 超过 5 件时先列 5 件，没列的一件一件写出来", async () => {
+  it("P-73 AC-13: 十一件先列 10 件，没列的写出来；十件都列", async () => {
     const boot = doesBoot();
-    const names = ["买牛奶", "寄快递", "交电费", "洗车", "订机票", "买灯泡", "剪头发"];
+    const names = ["买牛奶", "寄快递", "交电费", "洗车", "订机票", "买灯泡", "剪头发", "还书", "取包裹", "浇花", "修自行车"];
     const said = await boot.say(names.join("、"), {
       reply: "先列这几件。",
       intent: "todo",
       card: draft(names[0] ?? ""),
       more: names.slice(1).map((name) => draft(name)),
     });
-    expect(said.filter((item) => item.card?.kind === "todo")).toHaveLength(5);
-    expect(said[0]?.text).toContain("「买灯泡」「剪头发」没有列");
+    expect(said.filter((item) => item.card?.kind === "todo")).toHaveLength(10);
+    expect(said[0]?.text).toContain("一次先列 10 件，还有「修自行车」没有列");
+    const ten = await doesBoot().say(names.slice(0, 10).join("、"), { reply: "确认后我就记下。", intent: "todo", card: draft(names[0] ?? ""), more: names.slice(1, 10).map((name) => draft(name)) });
+    expect(ten.filter((item) => item.card?.kind === "todo")).toHaveLength(10);
+    expect(ten[0]?.text).toBe("确认后我就记下。");
   });
 
   it("AC-1: 只有一件时还是一条回复一张卡", async () => {

@@ -25,6 +25,8 @@ import { BudgetError, createBudget } from "./budget.js";
 import { parseCloudContextCompaction } from "./context-compaction.js";
 import { createClosedHandler } from "./ended.js";
 import { MAIN_PAUSE_MAX_MS, MAIN_PAUSE_MS, createFastChat, createFastLane, guardMain, parseChatModel } from "./fast-chat.js";
+import { createChanges, watchDb } from "./facts.js";
+import { createPressure } from "./pressure.js";
 import { withoutOff } from "./env.js";
 import { createFailureCap } from "./failures.js";
 import { createPatientFetch } from "./patient-fetch.js";
@@ -150,7 +152,9 @@ function buildCloud(): CloudHandler | null {
     return null;
   }
   const resolveHost = async (host: string): Promise<string[]> => (await lookup(host, { all: true })).map((item) => item.address);
-  const db = createSteadyDb(createSupabaseDb({ url: env.SUPABASE_URL, secretKey: env.SUPABASE_SECRET_KEY, fetchImpl: fetch, now }), { log });
+  const changes = createChanges();
+  const pressure = createPressure();
+  const db = createSteadyDb(watchDb(createSupabaseDb({ url: env.SUPABASE_URL, secretKey: env.SUPABASE_SECRET_KEY, fetchImpl: fetch, now }), changes), { log });
   const backgroundDaily = env.LUMI_BACKGROUND_DAILY_TOKENS ?? Math.max(1, Math.min(280_000, Math.floor(env.LUMI_DAILY_TOKENS * 0.2)));
   const trialTotal = env.LUMI_TRIAL_TOTAL_TOKENS ?? env.LUMI_DAILY_TOKENS;
   const backgroundTrial = env.LUMI_BACKGROUND_TRIAL_TOKENS ?? Math.max(1, Math.min(backgroundDaily, trialTotal - 1));
@@ -222,7 +226,7 @@ function buildCloud(): CloudHandler | null {
     return null;
   }
   // 对方忙的时候等一下再试；只有真实版的模型和搜索走它
-  const providers = createProviderQueue({ concurrency: env.LUMI_PROVIDER_CONCURRENCY, rpm: env.LUMI_PROVIDER_RPM, searchQps: env.LUMI_SEARCH_QPS, log });
+  const providers = createProviderQueue({ crowded: () => pressure.high(), concurrency: env.LUMI_PROVIDER_CONCURRENCY, rpm: env.LUMI_PROVIDER_RPM, searchQps: env.LUMI_SEARCH_QPS, log });
   const modelFetch = providers.fetch("model", fetch);
   const patientFetch = createPatientFetch({ fetchImpl: modelFetch, log });
   const rawOriginal = measureLatency(createProviderClient({
@@ -394,6 +398,8 @@ function buildCloud(): CloudHandler | null {
     demo,
     ...(access === null ? {} : { access }),
     now,
+    changes,
+    pressure,
     readAsset: readDemoAsset,
     maxSessions: env.LUMI_MAX_ACTIVE_SESSIONS ?? 30,
     maxQueue: env.LUMI_MAX_QUEUE ?? 100,
@@ -445,7 +451,7 @@ function buildCloud(): CloudHandler | null {
   setInterval(purge, 12 * HOUR).unref();
   setInterval(() => void handler.sweep(), 60_000).unref();
   if (env.LUMI_DAILY_ROUND_ENABLED === "true") {
-    const daily = createDailyRound({ db, lookAfter: (id, work) => handler.lookAfter(id, work), now, log, paused: () => mainLane.paused(), shaky: () => mainLane.shaky() });
+    const daily = createDailyRound({ db, lookAfter: (id, work) => handler.lookAfter(id, work), now, log, paused: () => mainLane.paused(), shaky: () => mainLane.shaky(), crowded: () => pressure.high() });
     round = daily;
     void daily.tick();
     setInterval(() => void daily.tick(), 60_000).unref();

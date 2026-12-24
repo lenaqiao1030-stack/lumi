@@ -13,6 +13,7 @@ import type { ModelTask } from "../model/index.js";
 import { runServe } from "../cli/serve.js";
 import { newBriefingId } from "../pa/ids.js";
 import { CATCH_UP_FILES, owedToday, readCatchUpData } from "../pa/catch-up.js";
+import { localDate } from "../pa/clock.js";
 import { parseRules } from "../pa/rules.js";
 import { createUndoRegistry } from "../pa/undo.js";
 import { briefingsFileSchema, jobsFileSchema, messagesFileSchema, stopsFileSchema } from "../schemas/index.js";
@@ -33,6 +34,12 @@ const LAST_SAVE_RETRY_MS = 300;
 const LAST_SAVE_MS = 1_500;
 /** 补对话时又被别处抢先，最多再来几次 */
 const RESCUE_TRIES = 5;
+/** 改完这么久还没存进去，页面才写「正在保存」 */
+const SAVE_LATE_MS = 2_000;
+/** 页面上还有些跟着钟点变的字：没别的变化，也每分钟重画一次 */
+const REDRAW_MS = 60_000;
+/** 额度用完停下了、页面开着：隔这么久问一次够了没有 */
+const LIFT_ASK_MS = 10_000;
 /** 模型调用记录只留在内存里，不存进数据库 */
 const NOT_SAVED = /^data\/traces\//;
 
@@ -79,6 +86,14 @@ export interface CloudSession {
   storageStatus(): "saved" | "saving" | "conflict";
   /** 数据库里还是我手上这一版；别的进程改过就返回 false */
   fresh?(): Promise<boolean>;
+  /** 数据库里没有比手上更新的：只比版本，不取内容。正在做事、正在存的时候不比 */
+  current?(): Promise<boolean>;
+  /** 先把早报放好，再看下面那一串 */
+  prepare?(glance?: boolean): Promise<void>;
+  /** 页面上看得见的东西变了，这一串就变；里面没有正文 */
+  mark?(): string;
+  /** 改动过了一会儿还没存进去 */
+  saveLate?(): boolean;
   /** 这一步还能撤销；快照只在内存里，会话收起或重启后就没有了 */
   undoActive?(undoId: string): boolean;
   /** 这一句已经交给模型，还没问完 */
@@ -102,7 +117,7 @@ export interface SessionOptions {
   handover?: { waitMs: number; pollMs: number };
   /** 不是访客自己打开的：不更新「最近来过」 */
   quiet?: boolean;
-  db: Pick<CloudDb, "touchVisitor" | "loadVersionedFiles" | "saveVersionedFiles"> & Partial<Pick<CloudDb, "releaseMessage">>;
+  db: Pick<CloudDb, "touchVisitor" | "loadVersionedFiles" | "saveVersionedFiles"> & Partial<Pick<CloudDb, "releaseMessage" | "fileVersions">>;
   /** 表单口令；同一位访客每次打开都一样，旧页面上的按钮才不会失效 */
   csrfToken?: string;
   env: Record<string, string | undefined>;
@@ -169,6 +184,10 @@ export async function openCloudSession(options: SessionOptions): Promise<CloudSe
   let storage: "saved" | "saving" | "conflict" = "saved";
   let closed = false;
   let closing = false;
+  /** 内容每变一次加一 */
+  let revision = 0;
+  let dirtySince: number | null = null;
+  const redrawAt = Math.floor(Math.random() * REDRAW_MS);
   const holder = randomBytes(8).toString("hex");
   let claimedUntil = 0;
   /** 上一次存好时的对话 */
@@ -204,6 +223,7 @@ export async function openCloudSession(options: SessionOptions): Promise<CloudSe
         for (const [path, version] of saved) versions.set(path, version);
         savedTalk = changed.get(TALK_FILE)?.content ?? savedTalk;
         storage = dirty.size === 0 ? "saved" : "saving";
+        dirtySince = dirty.size === 0 ? null : performance.now();
       } catch (error) {
         for (const path of paths) dirty.add(path);
         if (error instanceof CloudDbConflictError) {
@@ -257,9 +277,12 @@ export async function openCloudSession(options: SessionOptions): Promise<CloudSe
 
   function put(path: string, text: string): void {
     const name = normalize(path);
+    const same = files.get(name) === text;
     files.set(name, text);
     if (name.endsWith(".tmp") || NOT_SAVED.test(name)) return;
+    if (!same && name !== CLAIM_FILE) revision += 1;
     dirty.add(name);
+    dirtySince ??= performance.now();
     if (storage !== "conflict") storage = "saving";
     schedule(SAVE_DELAY_MS);
   }
@@ -477,20 +500,60 @@ export async function openCloudSession(options: SessionOptions): Promise<CloudSe
   }, TICK_MS);
   tick.unref();
 
+  let liftAskedAt = Number.NEGATIVE_INFINITY;
+  /** 打开页面只读取已有早报，不触发模型或搜索费用。glance：只问变没变，停下的不必每次都问额度 */
+  async function prepare(glance = false): Promise<void> {
+    const report = await options.reports.latest();
+    if (report !== null) show(report);
+    const state = await options.reports.todayState();
+    if (state?.status === "failed") showFailed(state.day);
+    newsWriting = state?.status === "generating";
+    if (ended || (stopped().length > 0 && !(glance && performance.now() - liftAskedAt < LIFT_ASK_MS))) {
+      liftAskedAt = performance.now();
+      // 能走到这里，邀请就是开着的。额度够了先去掉「停在这里」，这一眼看到的就是对的
+      ended = false;
+      await catchUp();
+    }
+  }
+
+  /** 正在答的那句已经想了很久，页面要换一句话 */
+  function slow(nowMs: number): boolean {
+    if (!(files.get("data/jobs.json") ?? "").includes('"status": "running"')) return false;
+    return store.read("jobs", jobsFileSchema, { version: 1, items: [] }).items
+      .some((job) => job.kind === "chat" && job.status === "running" && nowMs - new Date(job.startedAt).getTime() >= rules.assistant.slowHintSec * 1000);
+  }
+
   return {
     async handle(req) {
-      // 打开页面只读取已有早报，不触发模型或搜索费用。
-      const report = await options.reports.latest();
-      if (report !== null) show(report);
-      const state = await options.reports.todayState();
-      if (state?.status === "failed") showFailed(state.day);
-      newsWriting = state?.status === "generating";
-      if (ended || stopped().length > 0) {
-        // 能走到这里，邀请就是开着的。额度够了先去掉「停在这里」，这一眼看到的就是对的
-        ended = false;
-        await catchUp();
-      }
+      await prepare();
       return handler(req);
+    },
+    prepare,
+    mark() {
+      const now = options.now();
+      const nowMs = now.getTime();
+      return JSON.stringify([
+        revision,
+        options.turns?.chatAhead() ?? null,
+        [...(options.turns?.lining() ?? [])].sort(),
+        slow(nowMs),
+        newsWriting,
+        undo.open?.(nowMs) ?? 0,
+        localDate(now),
+        Math.floor((nowMs + redrawAt) / REDRAW_MS),
+      ]);
+    },
+    saveLate: () => dirtySince !== null && performance.now() - dirtySince >= SAVE_LATE_MS,
+    async current() {
+      const settled = (): boolean => storage === "saved" && !busy();
+      if (!settled()) return true;
+      const before = revision;
+      const stored = options.db.fileVersions === undefined
+        ? (await options.db.loadVersionedFiles(options.visitorId)).versions
+        : await options.db.fileVersions(options.visitorId);
+      // 问的这一会儿里自己动过，就等下一次再比
+      if (!settled() || before !== revision) return true;
+      return [...stored].every(([path, version]) => path === CLAIM_FILE || version <= (versions.get(path) ?? 0));
     },
     busy,
     catchUp,
@@ -505,7 +568,9 @@ export async function openCloudSession(options: SessionOptions): Promise<CloudSe
       };
     },
     async fresh() {
-      const stored = (await options.db.loadVersionedFiles(options.visitorId)).versions;
+      const stored = options.db.fileVersions === undefined
+        ? (await options.db.loadVersionedFiles(options.visitorId)).versions
+        : await options.db.fileVersions(options.visitorId);
       return [...stored].every(([path, version]) => version <= (versions.get(path) ?? 0));
     },
     undoActive: (undoId) => undo.isActive(undoId, options.now().getTime()) !== null,

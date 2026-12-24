@@ -13,6 +13,8 @@ const TRIED = JSON.stringify({ tried: true });
 const LEASE_MS = 10 * 60 * 1000;
 const SAVE_TRIES = 3;
 const SAVE_WAIT_MS = 2_000;
+/** 今天的还没有时，隔这么久才再问一次数据库；这边自己在写的马上知道 */
+const ASK_AGAIN_MS = 15_000;
 
 export interface SharedReports {
   latest(): Promise<SharedReport | null>;
@@ -44,17 +46,46 @@ export function createSharedReports(options: {
   /** 单次输出上限，含思考 */
   maxOutputTokens?: number;
   price?: BriefingPrice;
+  /** 测试用 */
+  askAgainMs?: number;
   log?: (text: string) => void;
 }): SharedReports {
   const log = options.log ?? ((): void => {});
   let cached: SharedReport | null = null;
   let running: Promise<SharedReport | null> | null = null;
+  const askAgainMs = options.askAgainMs ?? ASK_AGAIN_MS;
+  /** 每次打开页面都要看早报：同一天、15 秒内问过的就不再问数据库 */
+  function remember<T>(ask: (day: string) => Promise<T>): { get(day: string): Promise<T>; forget(): void } {
+    let kept: { day: string; at: number; value: Promise<T> } | null = null;
+    return {
+      get(day) {
+        if (kept !== null && kept.day === day && performance.now() - kept.at < askAgainMs) return kept.value;
+        const mine = { day, at: performance.now(), value: ask(day) };
+        kept = mine;
+        // 没问到的不留着
+        mine.value.catch(() => {
+          if (kept === mine) kept = null;
+        });
+        return mine.value;
+      },
+      forget() {
+        kept = null;
+      },
+    };
+  }
+  const recent = remember(async () => (await options.db.recentReports()).find((report) => usable(report.content)));
+  const state = remember(async (day): Promise<SharedReportState | null> => {
+    if (options.db.reportState !== undefined) return options.db.reportState(day);
+    const found = (await options.db.recentReports()).find((report) => report.day === day);
+    if (found === undefined) return null;
+    return { day, status: usable(found.content) ? "ready" : "failed", content: found.content, errorCode: usable(found.content) ? null : "unknown", attempt: 1 };
+  });
 
   async function latest(): Promise<SharedReport | null> {
     const today = localDate(options.deps.now());
     if (cached !== null && cached.day === today) return cached;
     try {
-      const found = (await options.db.recentReports()).find((report) => usable(report.content));
+      const found = await recent.get(today);
       if (found !== undefined) cached = found;
     } catch {
       /* 读不到就用手上这份 */
@@ -80,9 +111,13 @@ export function createSharedReports(options: {
   /** 花过钱的结果，存一次不成就再试两次 */
   async function finish(day: string, status: "ready" | "failed", content: string, errorCode: string | null): Promise<void> {
     for (let count = 1; count <= SAVE_TRIES; count += 1) {
+      state.forget();
+      recent.forget();
       try {
         if (options.db.finishReport !== undefined) await options.db.finishReport(day, status, content, errorCode);
         else if (status === "ready") await options.db.saveReport({ day, content });
+        state.forget();
+        recent.forget();
         return;
       } catch {
         if (count < SAVE_TRIES) await new Promise((resolve) => setTimeout(resolve, SAVE_WAIT_MS));
@@ -96,7 +131,9 @@ export function createSharedReports(options: {
   }
 
   async function generate(day: string): Promise<SharedReport | null> {
-    if (!(await claim(day))) return null;
+    const claimed = await claim(day);
+    state.forget();
+    if (!claimed) return null;
     const started = performance.now();
     let outcome: BriefingOutcome;
     try {
@@ -134,10 +171,7 @@ export function createSharedReports(options: {
     async todayState() {
       const day = localDate(options.deps.now());
       if (cached?.day === day) return { day, status: "ready", content: cached.content, errorCode: null, attempt: 1 };
-      if (options.db.reportState !== undefined) return options.db.reportState(day);
-      const found = (await options.db.recentReports()).find((report) => report.day === day);
-      if (found === undefined) return null;
-      return { day, status: usable(found.content) ? "ready" : "failed", content: found.content, errorCode: usable(found.content) ? null : "unknown", attempt: 1 };
+      return state.get(day);
     },
     async today() {
       const day = localDate(options.deps.now());

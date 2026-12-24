@@ -188,12 +188,13 @@ export async function openPanel(handler: Handler, port: number, saved = new Map<
   const told: string[] = [];
   let hit: ((event: { target: El; submitter: El | null; preventDefault(): void }) => void) | null = null;
 
-  const ask = (req: Sent, dest: string): Promise<AppResponse> => handler({
+  const ask = (req: Sent, dest: string, extra: Record<string, string> = {}): Promise<AppResponse> => handler({
     method: req.method,
     path: req.path,
     headers: {
       host: hostHeader(port),
       "sec-fetch-dest": dest,
+      ...extra,
       ...(req.method === "POST" ? { origin: originHeader(port), "content-type": "application/x-www-form-urlencoded" } : {}),
     },
     body: req.body,
@@ -218,12 +219,12 @@ export async function openPanel(handler: Handler, port: number, saved = new Map<
     hit?.({ target: form, submitter: form.querySelector("button"), preventDefault: () => { stopped = true; } });
     if (!stopped) native.push({ method: "POST", path: form.getAttribute("action") ?? "", body: fields(form).toString() });
   }
-  const fetchPage = async (path: string, init?: { method?: string; body?: URLSearchParams; redirect?: string }) => {
+  const fetchPage = async (path: string, init?: { method?: string; body?: URLSearchParams; redirect?: string; headers?: Record<string, string> }) => {
     const req = { method: init?.method ?? "GET", path, body: init?.body?.toString() ?? "" };
     sent.push(req);
     const cut = broken(req);
     if (cut === "before") throw new TypeError("Failed to fetch");
-    let res = await ask(req, "empty");
+    let res = await ask(req, "empty", init?.headers);
     if (cut === "after") throw new TypeError("Failed to fetch");
     let url = path;
     if (res.status === 303) {
@@ -231,11 +232,12 @@ export async function openPanel(handler: Handler, port: number, saved = new Map<
       url = res.headers.location ?? "";
       res = await ask({ method: "GET", path: url, body: "" }, "empty");
     }
-    return { type: "basic", ok: res.status === 200, status: res.status, url: originHeader(port) + url, text: async () => res.body };
+    return { type: "basic", ok: res.status === 200 || res.status === 204, status: res.status, headers: { get: (name: string) => res.headers[name] ?? null }, url: originHeader(port) + url, text: async () => res.body };
   };
   const document = {
     documentElement: { classList: { add: () => {} } },
     readyState: "complete",
+    hidden: false,
     body: Object.assign(body, { scrollHeight: 1000 }),
     get activeElement() { return active.isConnected ? active : body; },
     hasFocus: () => true,
@@ -298,6 +300,12 @@ export async function openPanel(handler: Handler, port: number, saved = new Map<
       const due = [...timers.values()];
       timers.clear();
       for (const timer of due) timer.run();
+      await settle();
+    },
+    /** 页面藏到后台，或回到前台 */
+    hide: async (hidden: boolean) => {
+      document.hidden = hidden;
+      for (const run of heard.get("visibilitychange") ?? []) run({});
       await settle();
     },
     breakWhen: (rule: typeof broken) => { broken = rule; },

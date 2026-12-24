@@ -541,6 +541,7 @@ export function renderChatPage(input: ChatPageInput): string {
     top: input.top,
     refresh: input.running !== null && input.hosted === true ? 1 : input.running !== null || stepsLive ? 2 : undefined,
     panel: input.panel,
+    hosted: input.hosted,
   });
 }
 

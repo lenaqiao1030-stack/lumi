@@ -7,6 +7,8 @@ import type { EvidenceStore } from "../../src/assistant/harness/evidence.js";
 import type { ToolContextCompactionPolicy } from "../../src/assistant/harness/tool-context.js";
 import type { CloudAccess } from "../../src/cloud/access.js";
 import { createMemoryDb, type CloudDb, type UsageStatus } from "../../src/cloud/db.js";
+import { createChanges, watchDb } from "../../src/cloud/facts.js";
+import type { Pressure } from "../../src/cloud/pressure.js";
 import { createQuotaGate } from "../../src/cloud/quota.js";
 import { createDailyRound, type DailyRound } from "../../src/cloud/round.js";
 import { createCloudHandler, type CloudHandler } from "../../src/cloud/http.js";
@@ -59,8 +61,8 @@ export class CloudClient {
     return next;
   }
 
-  async get(path: string): Promise<{ status: number; headers: Headers; body: string }> {
-    return this.send("GET", path);
+  async get(path: string, extra: Record<string, string> = {}): Promise<{ status: number; headers: Headers; body: string }> {
+    return this.send("GET", path, undefined, undefined, extra);
   }
 
   async post(path: string, fields: Record<string, string> = {}, origin = this.origin): Promise<{ status: number; headers: Headers; body: string }> {
@@ -87,8 +89,8 @@ export class CloudClient {
     throw new Error(`对话页一直没有出现 ${String(done)}`);
   }
 
-  private async send(method: string, path: string, body?: string, origin?: string): Promise<{ status: number; headers: Headers; body: string }> {
-    const headers: Record<string, string> = {};
+  private async send(method: string, path: string, body?: string, origin?: string, extra: Record<string, string> = {}): Promise<{ status: number; headers: Headers; body: string }> {
+    const headers: Record<string, string> = { ...extra };
     if (this.cookies.size > 0) headers.cookie = [...this.cookies].map(([name, value]) => `${name}=${value}`).join("; ");
     if (origin !== undefined) headers.origin = origin;
     if (body !== undefined) headers["content-type"] = "application/x-www-form-urlencoded";
@@ -147,9 +149,22 @@ export async function withCloud(
     handover?: { waitMs: number; pollMs: number };
     /** 人多时排队 */
     turns?: Turns;
+    /** 隔多久和数据库对一次；默认和线上一样 */
+    recheckMs?: number;
+    pressure?: Pressure;
+    readAsset?: (name: string) => Uint8Array | null;
+    crowded?: () => boolean;
   } = {},
 ): Promise<void> {
-  const db = options.db ?? memoryDb();
+  const changes = createChanges();
+  const given = options.db ?? memoryDb();
+  // 测试中途换掉某个方法也要管用，所以每次调用时才去取
+  const db = watchDb(new Proxy(given, {
+    get: (_target, name) => {
+      const found: unknown = Reflect.get(given, name);
+      return typeof found === "function" ? (...args: unknown[]): unknown => Reflect.apply(Reflect.get(given, name) as (...all: unknown[]) => unknown, given, args) : found;
+    },
+  }), changes);
   const now = options.now ?? ((): Date => NOW);
   const today = (): string => localDate(now());
   const budget = createBudget({ db, dailyTokens: options.dailyTokens ?? 1_000_000, now, onSpend: (spend) => round.spent(spend) });
@@ -160,7 +175,10 @@ export async function withCloud(
     access: options.access,
     maxSessions: options.maxSessions,
     log: options.log,
-    readAsset: () => new Uint8Array([1]),
+    changes,
+    recheckMs: options.recheckMs,
+    pressure: options.pressure,
+    readAsset: options.readAsset ?? (() => new Uint8Array([1])),
     demo: async (_req: IncomingMessage, res: ServerResponse) => {
       res.end("DEMO");
     },
@@ -204,7 +222,7 @@ export async function withCloud(
       });
     },
   });
-  const round = createDailyRound({ db, lookAfter: (id, work) => handler.lookAfter(id, work), now, log: options.log ?? (() => {}), pollMs: 5, paused: options.paused });
+  const round = createDailyRound({ db, lookAfter: (id, work) => handler.lookAfter(id, work), now, log: options.log ?? (() => {}), pollMs: 5, paused: options.paused, crowded: options.crowded });
   const server = createServer((req, res) => void handler(req, res));
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const port = (server.address() as AddressInfo).port;

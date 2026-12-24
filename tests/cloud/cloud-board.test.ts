@@ -330,7 +330,7 @@ describe("P-49 真实版接上新版看板", () => {
       const blocked = await client.say("你好");
       expect(blocked.status).toBe(429);
       for (const text of [bar(page), blocked.body]) expect(text).not.toMatch(/模型|额度|全站|后台/);
-    }, { db: own.db });
+    }, { db: own.db, recheckMs: 0 }); // 别处把全站的量用完了：线上最多晚 15 秒看到
   });
 
   it("AC-12: 邀请页先说能做什么，再说会存什么；恢复码能一键复制，并写明丢了会怎样", async () => {

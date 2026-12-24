@@ -32,10 +32,16 @@ const FORMAT_PREFIX =
 const WRITE_SHORTER = "刚才写得太长，写到上限被截断了。这次写短一点：只留最要紧的几点，每段都压短，整份重写，只输出 JSON。";
 const SCHEMA_REMINDER = "字段名和类型以系统提示里的 JSON Schema 为准。";
 
+/** 同一种输出每次都一样，只生成一次 */
+const knownInstructions = new WeakMap<ZodType, string>();
+
 export function formatInstruction(schema: ZodType): string | null {
+  const known = knownInstructions.get(schema);
+  if (known !== undefined) return known;
   try {
-    const jsonSchema = z.toJSONSchema(schema, { io: "output" });
-    return `${FORMAT_PREFIX}${JSON.stringify(jsonSchema)}`;
+    const text = `${FORMAT_PREFIX}${JSON.stringify(z.toJSONSchema(schema, { io: "output" }))}`;
+    knownInstructions.set(schema, text);
+    return text;
   } catch {
     return null;
   }

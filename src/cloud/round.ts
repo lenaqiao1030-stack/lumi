@@ -24,6 +24,8 @@ const SOON_MINUTES = 11;
 const MAX_HELD_STEP = 3;
 /** 一直出错时一天最多跑几趟；因为模型停着没做成的不算 */
 const MAX_PASSES = 8;
+/** 处理器忙的时候，下一位最多再等这么久 */
+const YIELD_MS = MINUTE;
 
 export interface RoundOptions {
   db: Pick<CloudDb, "recentVisitors" | "loadVersionedFiles">;
@@ -34,6 +36,8 @@ export interface RoundOptions {
   paused?: () => boolean;
   /** 主模型停过、还没试成：一次只照看一位，免得几位一起白试 */
   shaky?: () => boolean;
+  /** 处理器忙不过来：先让说话的人 */
+  crowded?: () => boolean;
   concurrency?: number;
   visitorMs?: number;
   pollMs?: number;
@@ -156,6 +160,7 @@ export function createDailyRound(options: RoundOptions): DailyRound {
     let active = 0;
     const worker = async (): Promise<void> => {
       for (let id = queue.shift(); id !== undefined && !stopped; id = queue.shift()) {
+        for (const until = Date.now() + YIELD_MS; options.crowded?.() === true && !stopped && Date.now() < until; ) await pause(options.pollMs ?? POLL_MS);
         while (active > 0 && options.shaky?.() === true && !stopped) await pause(options.pollMs ?? POLL_MS);
         active += 1;
         try {

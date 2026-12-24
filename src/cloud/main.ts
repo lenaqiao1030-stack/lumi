@@ -31,6 +31,7 @@ import { createSharedReports } from "./reports.js";
 import { researchLog } from "./research-log.js";
 import { createDailyRound, type DailyRound } from "./round.js";
 import { SESSION_OUTPUT_TOKENS, openCloudSession } from "./session.js";
+import { createSignals } from "./signals.js";
 
 /** 线上服务：没有邀请的人看演示，有邀请的人用真实版。密钥没配齐时只开演示。 */
 
@@ -365,8 +366,10 @@ function buildCloud(): CloudHandler | null {
   };
   // 备用模型启用了就写上：三个开关都没开时，主模型没回应也会换它答
   const modelNames = [...new Set([env.LUMI_LLM_PROVIDER, ...(rawCandidate === null ? [] : [candidateProvider])])].map((name) => PROVIDER_NAMES[name]);
+  const signals = createSignals({ db, now, log });
   const handler = createCloudHandler({
     db,
+    signals,
     budget,
     demo,
     ...(access === null ? {} : { access }),
@@ -428,7 +431,7 @@ function buildCloud(): CloudHandler | null {
   setInterval(purge, 12 * HOUR).unref();
   setInterval(() => void handler.sweep(), 60_000).unref();
   if (env.LUMI_DAILY_ROUND_ENABLED === "true") {
-    const daily = createDailyRound({ db, lookAfter: (id, work) => handler.lookAfter(id, work), now, log, paused: stuck, shaky, crowded: () => pressure.high() });
+    const daily = createDailyRound({ db, lookAfter: (id, work) => handler.lookAfter(id, work), count: (id) => signals.tally(id), now, log, paused: stuck, shaky, crowded: () => pressure.high() });
     round = daily;
     void daily.tick();
     setInterval(() => void daily.tick(), 60_000).unref();

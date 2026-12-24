@@ -412,6 +412,16 @@ main > .msg-user, main > .msg-lumi { box-shadow: none; }
 }
 .msg-lumi > p:first-child + p { border-top: var(--hairline) solid var(--color-line); padding-top: 0.75rem; margin-top: 0.75rem; }
 .msg-lumi > p { margin-bottom: 0.3rem; }
+.wrong { margin: 0.1rem 0 var(--space-sm) 2.4rem; max-width: 88%; color: var(--color-muted); font-size: var(--font-size-small); }
+.wrong > details > summary { display: inline-flex; align-items: center; gap: 0.3rem; min-height: 2.75rem; padding: 0 0.6rem !important; margin-left: -0.6rem; cursor: pointer; list-style: none; border-radius: var(--radius-pill); }
+.wrong > details > summary::before { content: none !important; }
+.wrong > details > summary::-webkit-details-marker { display: none; }
+.wrong > details > summary:hover, .wrong > details[open] > summary { color: var(--color-text); }
+.wrong-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-sm); padding-top: 0.35rem; }
+.wrong form { margin: 0; }
+.wrong button { min-height: 2.75rem; padding: 0 0.75rem; font-size: var(--font-size-small); }
+.wrong-row p { margin: 0; }
+.wrong.told { display: flex; align-items: center; gap: 0.75rem; }
 .msg-lumi > form { display: inline-block; margin: var(--space-sm) var(--space-sm) 0 0; }
 body[data-page="hidden"] main > form:last-of-type:has(textarea) {
   display: flex; gap: var(--space-sm); align-items: flex-end;

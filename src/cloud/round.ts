@@ -2,10 +2,11 @@ import { CATCH_UP_FILES, owedToday, readCatchUpData } from "../pa/catch-up.js";
 import { localDate } from "../pa/clock.js";
 import { parseRules } from "../pa/rules.js";
 import { slotToday } from "../pa/timers.js";
-import { createFileStore, type FsLike } from "../store/index.js";
+import { createFileStore } from "../store/index.js";
 import type { CloudDb } from "./db.js";
 import type { CloudHandler } from "./http.js";
 import { CLAIM_FILE, SESSION_RULES, claimedByOther, type CloudSession } from "./session.js";
+import { readOnly } from "./signals.js";
 
 /**
  * 每天 09:00 以后，替没打开页面的访客把欠的追踪和备资料做完。
@@ -38,6 +39,8 @@ export interface RoundOptions {
   shaky?: () => boolean;
   /** 处理器忙不过来：先让说话的人 */
   crowded?: () => boolean;
+  /** 顺便重算这位访客每天那几个数，一天一次；不会抛错 */
+  count?: (visitorId: string) => Promise<void>;
   concurrency?: number;
   visitorMs?: number;
   pollMs?: number;
@@ -50,19 +53,6 @@ export interface DailyRound {
   spent(spend: { visitorId: string | null; kind: "model" | "search"; costMicros: number }): void;
   /** 不再照看下一位；正在做的由会话收起时停下 */
   stop(): void;
-}
-
-function readOnly(files: ReadonlyMap<string, string>): FsLike {
-  return {
-    readFileSync(path) {
-      const text = files.get(path);
-      if (text === undefined) throw Object.assign(new Error("ENOENT"), { code: "ENOENT" });
-      return text;
-    },
-    writeFileSync() {},
-    renameSync() {},
-    mkdirSync() {},
-  };
 }
 
 export function createDailyRound(options: RoundOptions): DailyRound {
@@ -78,6 +68,7 @@ export function createDailyRound(options: RoundOptions): DailyRound {
   let heldPasses = 0;
   /** 今天已经试过、没成的：排到后面，先看还没试过的 */
   const tried = new Set<string>();
+  const counted = new Set<string>();
   /** 今天最后一行日志写的是不是「做完了」；null 是今天还没写过 */
   let loggedFinished: boolean | null = null;
   let running = false;
@@ -172,6 +163,9 @@ export function createDailyRound(options: RoundOptions): DailyRound {
         } finally {
           active -= 1;
         }
+        if (options.count === undefined || counted.has(id)) continue;
+        counted.add(id);
+        await options.count(id);
       }
     };
     await Promise.all(Array.from({ length: options.concurrency ?? DEFAULT_CONCURRENCY }, worker));
@@ -191,6 +185,7 @@ export function createDailyRound(options: RoundOptions): DailyRound {
         passes = 0;
         heldPasses = 0;
         tried.clear();
+        counted.clear();
         loggedFinished = null;
         nextPassMs = 0;
       }

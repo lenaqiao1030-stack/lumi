@@ -333,6 +333,7 @@ export const COPY = {
   bubbleOther: "另一件事",
   suggestDue: (day: string) => day + "到期",
   suggestOverdue: (due: string, when: string) => due + "，还没做完。改到" + when + "？",
+  suggestGoalDue: (due: string) => due + "。达成了吗？还要继续就改个日期。",
   suggestOverdueNext: (due: string, when: string, title: string) => due + "，" + when + "就是「" + title + "」。今天补上？",
   suggestBriefReady: "已备好 · 速览",
   suggestListReady: "已备好 · 清单",

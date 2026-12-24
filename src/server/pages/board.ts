@@ -1,10 +1,11 @@
 import { idleDayCount, visibleSuggestions } from "../../pa/attention.js";
+import { reminderText } from "../../pa/away.js";
 import { localDate } from "../../pa/clock.js";
 import { escapeHtml } from "../../page/render.js";
 import type { Goal, Notice, Run, Suggestion, Todo } from "../../schemas/index.js";
 import { COPY } from "../copy.js";
 import { renderDateLink } from "./date-link.js";
-import { renderDecideArticle } from "./decide.js";
+import { renderDecideArticle, renderGoalDueArticle } from "./decide.js";
 import { renderPage, type Bubble, type PageInput } from "./layout.js";
 import { postForm } from "./parts.js";
 
@@ -27,6 +28,18 @@ export interface ReminderView {
   kind: Notice["kind"];
   title: string;
   todoId: string;
+}
+
+/** 真实版:没关的一直在,直到关掉、做完,或者事情本身过去了 */
+export function keptReminders(notices: readonly Notice[], todos: readonly Todo[], userId: string, now: Date): ReminderView[] {
+  const own = new Map(todos.filter((todo) => todo.userId === userId).map((todo) => [todo.id, todo]));
+  return notices
+    .filter((item) => item.userId === userId && item.dismissedAt === null)
+    .sort((left, right) => (left.scheduledFor === right.scheduledFor ? (left.id < right.id ? 1 : -1) : left.scheduledFor < right.scheduledFor ? 1 : -1))
+    .flatMap((item) => {
+      const title = reminderText(item, own.get(item.todoId), now);
+      return title === null ? [] : [{ id: item.id, kind: item.kind, title, todoId: item.todoId }];
+    });
 }
 
 export function boardReminders(notices: readonly Notice[], userId: string, now: Date): ReminderView[] {
@@ -120,6 +133,11 @@ function visibleCards(input: SuggestionInput): Suggestion[] {
 export function renderSuggestionSection(input: SuggestionInput, ask = ""): string {
   const articles: string[] = [];
   for (const card of visibleCards(input)) {
+    if (card.kind === "goal_due") {
+      const goal = input.goals?.find((item) => item.id === card.goalId && item.userId === input.userId);
+      if (goal !== undefined) articles.push(renderGoalDueArticle(card, goal, input));
+      continue;
+    }
     const todo = input.todos.find((item) => item.id === card.todoId && item.userId === input.userId);
     if (todo === undefined) continue;
     const html = renderDecideArticle(card, todo, input);

@@ -19,6 +19,7 @@ import { createKimiSearchProvider } from "../tools/index.js";
 import { ModelConfigError } from "../model/index.js";
 import type { ModelClient } from "../agent/index.js";
 import type { SearchProvider } from "../tools/index.js";
+import { owedNow } from "../pa/away.js";
 import { owedToday, readCatchUpData } from "../pa/catch-up.js";
 import { createAdjustableClock, createClockOffset, localDate } from "../pa/clock.js";
 import {
@@ -43,6 +44,7 @@ import {
   reportSchema,
   runsFileSchema,
   settingsFileSchema,
+  suggestionsFileSchema,
   type Report,
   todosFileSchema,
   watchesFileSchema,
@@ -498,10 +500,21 @@ export async function runServe(deps: CliDeps): Promise<number> {
       },
     },
   });
+  const askedKeys = new Set<string>();
+  /** 真实版:人不在时到点的提醒、该问的事,打开时补上,之后每次扫描再看一遍。同一件只排一次 */
+  const askOwed = (): void => {
+    if (deps.hosted === undefined) return;
+    const suggestions = store.read("suggestions", suggestionsFileSchema, { version: 1, items: [] }).items;
+    for (const { key, point } of owedNow({ ...readTimerData(), suggestions }, user.userId, clock.now(), parsedRules.rules)) {
+      if (askedKeys.has(key)) continue;
+      askedKeys.add(key);
+      worker.enqueueTimer(point);
+    }
+  };
   const scanner = createScanner({
-    // 真实版的早报由服务统一生成；追踪和备资料走 catchUp，两个实例不会重复做
+    // 真实版的早报由服务统一生成；过期、好久没动走 askOwed，不等 09:00；追踪和备资料走 catchUp，两个实例不会重复做
     sources: [...TIMER_SOURCES, briefingSource].filter((source) =>
-      deps.hosted === undefined || (source !== briefingSource && (deps.hosted.onStart === undefined || (source !== watchSource && source !== briefSource)))),
+      deps.hosted === undefined || (source !== briefingSource && source !== overdueSource && source !== trimSource && (deps.hosted.onStart === undefined || (source !== watchSource && source !== briefSource)))),
     readData: readTimerData,
     rules: parsedRules.rules,
     nowMs: () => clock.now().getTime(),
@@ -509,6 +522,7 @@ export async function runServe(deps: CliDeps): Promise<number> {
       worker.enqueueTimer(point);
     },
     kick: () => {
+      askOwed();
       worker.kick();
       dropEndedNotes();
     },
@@ -549,12 +563,8 @@ export async function runServe(deps: CliDeps): Promise<number> {
   deps.stdout(`Lumi 已启动:http://127.0.0.1:${port}(按 Ctrl+C 停止)\n`);
   dropEndedNotes();
   worker.start();
-  if (deps.hosted !== undefined) {
-    // 收起或重启期间错过的「到期没做」补扫最近一次;同一次到点、同一条到期都只问一回
-    const at = clock.now().getTime();
-    for (const point of overdueSource.due(readTimerData(), at - 86_400_000, at, parsedRules.rules)) worker.enqueueTimer(point);
-    worker.kick();
-  }
+  askOwed();
+  worker.kick();
   deps.hosted?.onStart?.((lifted = []) => {
     const points = owedToday(readCatchUpData(store, user.userId), clock.now(), parsedRules.rules);
     // 追踪欠不欠，上面已经算过；资料和清单当天停过就不再算欠，在这里接着做

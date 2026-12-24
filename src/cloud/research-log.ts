@@ -4,13 +4,15 @@ import { actualModelMicros, type MoneyCostPolicy } from "../billing/cost.js";
 /** 每次查完记一行，用来比改前改后花了多少、用了多久。没有查询、网页内容和网址 */
 export function researchLog(
   stats: ResearchStats,
-  config: { policy: MoneyCostPolicy | undefined; modelId: string; cacheTtl: "5m" | null },
+  policy: MoneyCostPolicy | undefined,
 ): string {
   const sum = (pick: (usage: ResearchStats["usages"][number]) => number | undefined): number =>
     stats.usages.reduce((total, usage) => total + (pick(usage) ?? 0), 0);
-  let micros: number | null = config.policy === undefined ? null : (stats.searches - stats.searchesFailed) * config.policy.searchMaxMicros;
+  let micros: number | null = policy === undefined ? null : (stats.searches - stats.searchesFailed) * policy.searchMaxMicros;
   for (const usage of stats.usages) {
-    const one = actualModelMicros(config.policy, "original", config.modelId, config.cacheTtl ?? undefined, { text: "", toolCalls: [], usage });
+    const provider = usage.provider ?? "original";
+    const rate = policy?.models[provider];
+    const one = actualModelMicros(policy, provider, rate?.modelId, rate?.cacheTtl ?? undefined, { text: "", toolCalls: [], usage });
     micros = one === null || micros === null ? null : micros + one;
   }
   return JSON.stringify({

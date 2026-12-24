@@ -1,5 +1,7 @@
 import type { ModelClient } from "../../agent/types.js";
+import type { Lane } from "../../model/index.js";
 import type { AgentCase, Category, Kind, Split } from "./cases.js";
+import { createCascadeMeter, createCheapLane, type Cascade, type RouteRecord } from "./cascade.js";
 import { judgeResearch, type JudgeRecord } from "./judge.js";
 import { createLedger, createMeter, type CallRecord, type Ledger, type Meter, type Price } from "./meter.js";
 import { describeExpect, scoreChat, scoreResearch, type Score } from "./score.js";
@@ -23,6 +25,7 @@ export interface TrialResult {
   cost: number;
   searches: number;
   judge?: JudgeRecord;
+  route?: RouteRecord;
 }
 
 export interface EvalResult {
@@ -42,6 +45,8 @@ export interface EvalResult {
   stopped: boolean;
   /** 还没定答案、没有跑的题 */
   unanswered: string[];
+  /** 先问便宜的、不行换大模型的跑法；pauses 是便宜的连着连不上、停过几次 */
+  cascade?: { cheap: string; main: string; pauses: number };
   trials: TrialResult[];
 }
 
@@ -49,7 +54,9 @@ export interface Side { client: ModelClient; price: Price }
 
 export interface EvalInput {
   cases: readonly AgentCase[];
+  /** 先问便宜的那种跑法里，这是便宜的那个 */
   model: Side;
+  cascade?: Cascade & { names: { cheap: string; main: string } };
   judge: Side | null;
   head: Pick<EvalResult, "startedAt" | "model" | "judge" | "kind" | "method" | "split" | "searchPrice">;
   repeat: number;
@@ -62,9 +69,11 @@ export interface EvalInput {
   onDone?: (trial: TrialResult) => void;
 }
 
-async function runOne(item: AgentCase, round: number, input: EvalInput, ledger: Ledger): Promise<TrialResult> {
-  const meterFor = (side: Side): Meter => createMeter({ model: side.client, price: side.price, ledger, timeoutMs: input.timeoutMs, sleep: input.sleep, clean: input.clean });
-  const meter = meterFor(input.model);
+async function runOne(item: AgentCase, round: number, input: EvalInput, ledger: Ledger, lane: Lane): Promise<TrialResult> {
+  const optionsFor = (side: Side) => ({ model: side.client, price: side.price, ledger, timeoutMs: input.timeoutMs, sleep: input.sleep, clean: input.clean });
+  const meterFor = (side: Side): Meter => createMeter(optionsFor(side));
+  const cascade = input.cascade === undefined ? null : createCascadeMeter(optionsFor(input.model), input.cascade, lane);
+  const meter = cascade ?? meterFor(input.model);
   const head = { id: item.id, cat: item.cat, round, want: describeExpect(item), say: item.cat === "research" ? `盯：${item.watch}` : item.turns.join(" → ") };
   let answered: boolean;
   let score: Score;
@@ -88,7 +97,7 @@ async function runOne(item: AgentCase, round: number, input: EvalInput, ledger: 
   const { calls } = meter;
   const status = answered ? "done" : meter.capped() || input.signal.aborted ? "unrun" : calls.at(-1)?.ok === false ? "request_failed" : "done";
   if (status === "request_failed") score = { ...score, layer: "request" };
-  return { ...head, status, score: status === "unrun" ? null : score, detail, calls, ms, searches, cost: calls.reduce((sum, call) => sum + call.cost, 0), ...(judge === null ? {} : { judge }) };
+  return { ...head, status, score: status === "unrun" ? null : score, detail, calls, ms, searches, cost: calls.reduce((sum, call) => sum + call.cost, 0), ...(judge === null ? {} : { judge }), ...(cascade === null ? {} : { route: cascade.route() }) };
 }
 
 export async function runAgentEval(input: EvalInput): Promise<EvalResult> {
@@ -98,6 +107,10 @@ export async function runAgentEval(input: EvalInput): Promise<EvalResult> {
   const queue = ready.flatMap((item) => Array.from({ length: input.repeat }, (_, index) => ({ item, round: index + 1 })));
   const trials: TrialResult[] = [];
   let stopped = false;
+  let pauses = 0;
+  const cheapLane = createCheapLane(() => {
+    pauses += 1;
+  });
   let next = 0;
   const lane = async (): Promise<void> => {
     while (!stopped && !input.signal.aborted) {
@@ -108,7 +121,7 @@ export async function runAgentEval(input: EvalInput): Promise<EvalResult> {
         return;
       }
       next += 1;
-      const trial = await runOne(job.item, job.round, input, ledger);
+      const trial = await runOne(job.item, job.round, input, ledger, cheapLane);
       if (trial.status === "unrun") stopped = true;
       trials.push(trial);
       input.onDone?.(trial);
@@ -123,5 +136,6 @@ export async function runAgentEval(input: EvalInput): Promise<EvalResult> {
   return {
     version: 1, ...input.head, repeat: input.repeat, maxCost: input.maxCost, spent: ledger.spent(),
     stopped: trials.some((trial) => trial.status === "unrun"), unanswered: input.cases.filter((item) => item.expect === null).map((item) => item.id), trials,
+    ...(input.cascade === undefined ? {} : { cascade: { ...input.cascade.names, pauses } }),
   };
 }

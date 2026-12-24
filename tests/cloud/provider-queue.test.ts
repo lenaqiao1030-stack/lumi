@@ -2,10 +2,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { runAgent, type ModelClient } from "../../src/agent/index.js";
 import { createTimeLimit, timedBy } from "../../src/agent/time-limit.js";
 import { isCallNotSent, isCallRejected } from "../../src/billing/call-boundary.js";
-import { createFastChat, createFastLane } from "../../src/cloud/fast-chat.js";
 import { createProviderQueue, type ProviderQueue, type ProviderQueueOptions } from "../../src/cloud/provider-queue.js";
 import { isModelBusy } from "../../src/model/busy.js";
-import { createProviderClient, latencyOf, measureLatency } from "../../src/model/index.js";
+import { createLane, createModelRouter, createProviderClient, latencyOf, measureLatency } from "../../src/model/index.js";
 import { createKimiSearchProvider } from "../../src/tools/index.js";
 import { createDemoModel } from "../../src/demo/model.js";
 import { localDate } from "../../src/pa/clock.js";
@@ -228,36 +227,32 @@ describe("P-62 人多时自己排队", () => {
     expect(sent).toHaveLength(5);
   });
 
-  it("AC-4: 快的被嫌太快不算坏了，还用快的答；说自己太忙就换主模型，停 1 分钟", async () => {
+  it("AC-4: 主模型被嫌太快就按它说的等，等的时间不算进时限，不换备用模型；说自己太忙就换", async () => {
     const { queue, replies } = setup({}, 100);
     const asked: string[] = [];
     const lines: string[] = [];
     const fetchImpl: typeof fetch = async (_url, init) => {
       const { model } = JSON.parse(String(init?.body)) as { model: string };
       asked.push(model);
-      const reply = model === "quick" ? replies.shift() : undefined;
+      const reply = model === "main" ? replies.shift() : undefined;
       if (reply !== undefined) return Response.json({ error: { type: reply.type } }, { status: reply.status, headers: reply.headers });
       return Response.json({ choices: [{ finish_reason: "stop", message: { content: model } }], usage: { prompt_tokens: 1, completion_tokens: 1 } });
     };
-    const client = (model: string) => createProviderClient({ provider: "kimi", baseUrl: "https://model.example.com/v1", apiKey: "k", model, fetchImpl: queue.fetch("model", fetchImpl) });
-    const chat = createFastChat({ fast: client("quick"), main: client("main"), lane: createFastLane({ now: () => new Date(), log: (text) => lines.push(text) }), onAttempt: () => {} });
+    const client = (model: string, impl: typeof fetch) => createProviderClient({ provider: "kimi", baseUrl: "https://model.example.com/v1", apiKey: "k", model, fetchImpl: impl });
+    const lane = createLane({ now: () => new Date(), log: (text) => lines.push(text), event: "candidate_model_paused" });
+    const chat = createModelRouter({ original: client("main", queue.fetch("model", fetchImpl)), candidate: { client: client("backup", fetchImpl), lane } }).forTask("complex_reasoning");
     const say = async (): Promise<string> => {
       const done = queue.visitor().chat(() => chat.complete({ system: "", messages: [], tools: [], signal: new AbortController().signal }));
       await vi.runAllTimersAsync();
       return (await done).text;
     };
-    // 等 40 秒再排，比快的 30 秒时限还长
+    // 等 40 秒再排，比主模型的 25 秒时限还长
     replies.push({ status: 429, type: "rate_limit_reached_error", headers: { "retry-after": "40" } }, { status: 429, type: "rate_limit_reached_error", headers: { "retry-after": "1" } });
-    expect(await say()).toBe("quick");
-    expect(asked).toEqual(["quick", "quick", "quick"]);
-    expect(lines).toEqual([]);
-
+    expect(await say()).toBe("main");
+    expect(asked).toEqual(["main", "main", "main"]);
     replies.push({ status: 429, type: "engine_overloaded_error" });
-    expect(await say()).toBe("main");
-    expect(lines.map((line) => JSON.parse(line) as unknown)).toEqual([{ event: "chat_model_paused", minutes: 1, reason: "429 engine_overloaded_error" }]);
-    expect(await say()).toBe("main");
-    await vi.advanceTimersByTimeAsync(MIN);
-    expect(await say()).toBe("quick");
+    expect(await say()).toBe("backup");
+    expect(lines).toEqual([]);
   });
 
   it("AC-3: 客户端照原样交出「没排上」，不当成断线", async () => {

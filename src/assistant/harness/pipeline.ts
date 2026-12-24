@@ -10,7 +10,7 @@ import {
 import { runWriter, type FailReason } from "./call.js";
 import { runLean } from "./lean.js";
 import { createResearchMeter, type ResearchMeter, type ResearchMethod, type ResearchStats } from "./meter.js";
-import { verifySources } from "./sources.js";
+import { sourceProblem, verifySources } from "./sources.js";
 import {
   addUsage,
   emitTrace,
@@ -51,6 +51,8 @@ export interface ResearchContextAggregate extends ToolContextCompactionStats {
 export type PipelineDeps = ResearchDeps & {
   /** 研究与成稿可用不同任务路由；不传时沿用研究模型。 */
   writerModel?: ResearchDeps["model"];
+  /** 复查时比对网页前后变化用的；不传就和写结论用同一个 */
+  recheckModel?: ResearchDeps["model"];
   onProgress?: (progress: { stage: Stage; pagesRead: number }) => void;
   secrets?: readonly string[];
   evidenceStore?: EvidenceStore;
@@ -241,7 +243,7 @@ async function runPipeline<T>(
   const written = await runWriter(input.task, input.writerContext(research.pages), input.schema, {
     ...deps,
     model: deps.writerModel ?? deps.model,
-  });
+  }, (value) => sourceProblem(input.factFields(value), research.pages));
   const usage = addUsage(research.usage, written.usage);
   if (!written.ok) {
     return finish(

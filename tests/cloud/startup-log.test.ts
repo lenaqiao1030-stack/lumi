@@ -24,6 +24,11 @@ const BASE = {
   LUMI_SEARCH_MAX_COST_MICROS: "30000",
 };
 
+const CANDIDATE_PRICES = {
+  LUMI_CANDIDATE_INPUT_MICROS_PER_MILLION: "2000000", LUMI_CANDIDATE_OUTPUT_MICROS_PER_MILLION: "8000000",
+  LUMI_CANDIDATE_CACHED_INPUT_MICROS_PER_MILLION: "40000", LUMI_CANDIDATE_CACHE_WRITE_MICROS_PER_MILLION: "2000000",
+};
+
 /** 执行真正的线上入口；只拦住监听端口和出网 */
 async function start(extra: Record<string, string | undefined> = {}): Promise<string[]> {
   for (const name of Object.keys(process.env)) if (name.startsWith("LUMI_")) vi.stubEnv(name, undefined);
@@ -60,7 +65,7 @@ describe("P-43 启动日志", () => {
       event: "cloud_config",
       model: { provider: "kimi", model_id: "kimi-main", host: "model.example.com", reasoning: "low" },
       candidate: null,
-      chat_model: null,
+      routes: { chat: "original", research: "original", recheck: "original" },
       limits: { concurrency: 14, rpm: 95, search_qps: 3 },
       search_host: "search.example.com",
       pricing_policy: "price-table-1",
@@ -86,6 +91,7 @@ describe("P-43 启动日志", () => {
 
   it("AC-16: 开了备用模型和早报时一起写明；价格没配齐时编号是空的", async () => {
     const lines = await start({
+      ...CANDIDATE_PRICES,
       LUMI_CANDIDATE_ENABLED: "true",
       LUMI_CANDIDATE_PROVIDER: "deepseek",
       LUMI_CANDIDATE_MODEL: "deepseek-small",
@@ -152,14 +158,13 @@ describe("P-65 可以不填的变量填 off 等于没填", () => {
     }
   });
 
-  it("AC-2: 别的可选变量也一样：限速回到默认，快模型不开，人数用默认", async () => {
-    const names = ["LUMI_PROVIDER_CONCURRENCY", "LUMI_PROVIDER_RPM", "LUMI_SEARCH_QPS", "LUMI_MAX_ACTIVE_SESSIONS", "LUMI_MAX_QUEUE", "LUMI_QUEUE_WAIT_MS", "LUMI_CHAT_MODEL",
-      "LUMI_CHAT_INPUT_MICROS_PER_MILLION", "LUMI_CHAT_OUTPUT_MICROS_PER_MILLION", "LUMI_CHAT_CACHED_INPUT_MICROS_PER_MILLION", "LUMI_CHAT_CACHE_WRITE_MICROS_PER_MILLION",
+  it("AC-2: 别的可选变量也一样：限速回到默认，分流不开，人数用默认", async () => {
+    const names = ["LUMI_PROVIDER_CONCURRENCY", "LUMI_PROVIDER_RPM", "LUMI_SEARCH_QPS", "LUMI_MAX_ACTIVE_SESSIONS", "LUMI_MAX_QUEUE", "LUMI_QUEUE_WAIT_MS",
+      "LUMI_ROUTE_CHAT", "LUMI_ROUTE_RESEARCH", "LUMI_ROUTE_RECHECK", "LUMI_CANDIDATE_ENABLED", "LUMI_CANDIDATE_MODEL",
       "LUMI_VISITOR_DAILY_TOKENS", "LUMI_CHECK_MIN_COST_MICROS", "LUMI_RESEARCH_CONTEXT_COMPACTION_ENABLED"];
     const lines = await start(Object.fromEntries(names.map((name) => [name, "off"])));
-    expect(config(lines)).toMatchObject({ chat_model: null, limits: { concurrency: 14, rpm: 95, search_qps: 3 }, off: [...names].sort() });
+    expect(config(lines)).toMatchObject({ candidate: null, routes: { chat: "original", research: "original", recheck: "original" }, limits: { concurrency: 14, rpm: 95, search_qps: 3 }, off: [...names].sort() });
     expect(said(lines)).toContain("真实版已开启");
-    expect(said(lines).join("")).not.toContain("快模型没有开");
   });
 
   it("AC-3: 必填的填 off 照旧关掉真实版；备用模型的 off 档照旧是一个档位", async () => {
@@ -167,7 +172,7 @@ describe("P-65 可以不填的变量填 off 等于没填", () => {
     expect(closed).toContain("不合法：LUMI_DAILY_TOKENS");
     expect(closed).not.toContain("真实版已开启");
     vi.restoreAllMocks();
-    const lines = await start({ LUMI_CANDIDATE_ENABLED: "true", LUMI_CANDIDATE_PROVIDER: "deepseek", LUMI_CANDIDATE_MODEL: "small", LUMI_CANDIDATE_BASE_URL: "https://candidate.example.com/v1", LUMI_CANDIDATE_REASONING: "off" });
+    const lines = await start({ ...CANDIDATE_PRICES, LUMI_CANDIDATE_ENABLED: "true", LUMI_CANDIDATE_PROVIDER: "deepseek", LUMI_CANDIDATE_MODEL: "small", LUMI_CANDIDATE_BASE_URL: "https://candidate.example.com/v1", LUMI_CANDIDATE_REASONING: "off" });
     expect(config(lines)).toMatchObject({ candidate: { reasoning: "off" }, off: [] });
   });
 

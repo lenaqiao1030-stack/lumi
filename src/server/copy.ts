@@ -29,6 +29,11 @@ export function demoStamp(date: Date): string {
   );
 }
 
+/** 你说的话会发给谁：只写真的在用的 */
+export function sentToModels(names: readonly string[]): string {
+  return `你说的话会发给${names.length === 0 ? " AI " : ` ${names.join(" 和 ")} 的`}模型来生成回答`;
+}
+
 export const COPY = {
   brand: "Lumi",
   navBoard: "看板",

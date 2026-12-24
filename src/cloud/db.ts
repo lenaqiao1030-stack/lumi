@@ -1,4 +1,5 @@
 import { z } from "zod";
+import type { RouteChoice, RouteKind, SwitchReason } from "../agent/index.js";
 
 /** 真实版要存的东西。线上是 Supabase，测试和本机预览用内存。 */
 
@@ -99,6 +100,10 @@ export interface UsageAudit {
   ceilingTokens?: number;
   ceilingCostMicros?: number | null;
   costBasis?: "provider_usage_categories" | "provider_usage_worst_input" | "reserved_upper_bound" | "configured_search_max" | "estimated_failure_usage" | null;
+  /** 分流里的哪一类；换过来的才有后两项 */
+  route?: RouteKind;
+  switchedFrom?: RouteChoice;
+  switchReason?: SwitchReason;
 }
 
 export interface UsageFailureAudit {
@@ -113,6 +118,10 @@ export interface UsageFailureAudit {
   reservedCostMicros?: number;
   /** 断线、超时、5xx；一天的次数靠它数回来 */
   providerFailure?: true;
+  /** 分流里的哪一类；换过来的才有后两项 */
+  route?: RouteKind;
+  switchedFrom?: RouteChoice;
+  switchReason?: SwitchReason;
 }
 
 export interface UsageStatus {

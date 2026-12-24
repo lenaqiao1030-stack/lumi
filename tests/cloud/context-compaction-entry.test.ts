@@ -344,12 +344,10 @@ describe("P-48 受邀入口的网页压缩开关", () => {
     }
   }, 15_000);
 
-  it("AC-22: 两个默认关闭的降本开关四组合互不越界，HTTP 分流与研究证据各自保持语义", async () => {
+  it("AC-22: 压缩开关默认关闭，开和关都不影响对话，研究证据保持语义", async () => {
     const combinations = [
-      { name: "关关", compact: false, route: false },
-      { name: "开关", compact: true, route: false },
-      { name: "关开", compact: false, route: true },
-      { name: "开开", compact: true, route: true },
+      { name: "关", compact: false },
+      { name: "开", compact: true },
     ] as const;
     const observed: Array<{ name: string; chatTask: string; savedBytes: number }> = [];
 
@@ -363,7 +361,6 @@ describe("P-48 受邀入口的网页压缩开关", () => {
         await client.waitChat(/我在/);
       }, {
         db: memoryDb(1, 3),
-        env: { LUMI_SIMPLE_TASK_ROUTING_ENABLED: combination.route ? "true" : "false" },
         researchContextCompaction: policy,
         onModelTask: (task) => tasks.push(task),
       });
@@ -373,7 +370,7 @@ describe("P-48 受邀入口的网页压缩开关", () => {
       const savedBytes = research.aggregates[0]?.savedBytes ?? -1;
       observed.push({ name: combination.name, chatTask, savedBytes });
 
-      expect(chatTask).toBe(combination.route ? "simple_chat" : "complex_reasoning");
+      expect(chatTask).toBe("complex_reasoning");
       expect(research.research.requests).toHaveLength(7);
       expect(research.searches).toBe(3);
       expect(research.fetches).toBe(2);
@@ -390,10 +387,8 @@ describe("P-48 受邀入口的网页压缩开关", () => {
     }
 
     expect(observed.map((item) => [item.name, item.chatTask])).toEqual([
-      ["关关", "complex_reasoning"],
-      ["开关", "complex_reasoning"],
-      ["关开", "simple_chat"],
-      ["开开", "simple_chat"],
+      ["关", "complex_reasoning"],
+      ["开", "complex_reasoning"],
     ]);
   }, 30_000);
 });

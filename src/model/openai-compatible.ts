@@ -24,6 +24,8 @@ export interface OpenAICompatibleConfig {
   promptCacheTtl?: PromptCacheTtl;
   /** Kimi K3 使用包含推理 token 的 max_completion_tokens；其他兼容接口沿用 max_tokens。 */
   outputTokenField?: "max_tokens" | "max_completion_tokens";
+  /** 不带工具的请求要求对方只输出 JSON */
+  jsonObject?: boolean;
 }
 
 export class ModelConfigError extends Error {
@@ -289,6 +291,7 @@ function requestBody(
   if (tools.length > 0) {
     body.tools = tools.map((tool) => convertTool(tool, secret));
   }
+  if (config.jsonObject === true && tools.length === 0) body.response_format = { type: "json_object" };
   if (maxOutputTokens !== undefined) body[config.outputTokenField ?? "max_tokens"] = maxOutputTokens;
   return body;
 }

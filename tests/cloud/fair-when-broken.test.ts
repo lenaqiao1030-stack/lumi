@@ -7,7 +7,7 @@ import type { MoneyCostPolicy } from "../../src/billing/cost.js";
 import { modelAttemptLog } from "../../src/cloud/attempt-log.js";
 import { BudgetError, createBudget } from "../../src/cloud/budget.js";
 import { CloudDbError, createMemoryDb, type CloudDb, type UsageReservationRequest, type UsageStatus } from "../../src/cloud/db.js";
-import { MAIN_PAUSE_MS, createFastLane, guardMain } from "../../src/cloud/fast-chat.js";
+import { MAIN_PAUSE_MS, createLane, guardMain } from "../../src/model/lane.js";
 import { createGuardLog } from "../../src/cloud/guard-log.js";
 import { cloudBar, quotaPage } from "../../src/cloud/pages.js";
 import { CHECK_MIN_COST_MICROS, createQuotaGate } from "../../src/cloud/quota.js";
@@ -150,7 +150,7 @@ describe("P-61 两个模型都坏时先停一下", () => {
       return ANSWER;
     });
     const lines: string[] = [];
-    const lane = createFastLane({ now: () => new Date(), log: (text) => lines.push(text), pauseMs: MAIN_PAUSE_MS, event: "main_model_paused" });
+    const lane = createLane({ now: () => new Date(), log: (text) => lines.push(text), pauseMs: MAIN_PAUSE_MS, event: "main_model_paused" });
     const model = guardMain({ complete }, lane);
     const ask = (): Promise<unknown> => model.complete(request()).catch((error: unknown) => error);
     return { state, complete, lines, lane, ask };

@@ -25,5 +25,13 @@ export function modelAttemptLog(
     // 供应商报的缓存数字互相矛盾，这次按最贵的输入单价算；没有用量时是 null
     cache_conflict: attempt.usage === undefined ? null : attempt.usage.cacheConflict === true,
     reasoning_tokens: attempt.usage?.reasoningTokens ?? null,
+    // 哪一类（chat、research、recheck）、这一类先问谁；没有备用模型时是 null
+    route: attempt.route?.kind ?? null,
+    route_first: attempt.route?.first ?? null,
+    // 升级：便宜的不行，换主模型重答
+    escalated: attempt.route?.switched?.from === "candidate",
+    escalation_reason: attempt.route?.switched?.from === "candidate" ? attempt.route.switched.reason : null,
+    // 反过来：主模型没回应，换备用模型
+    backup_reason: attempt.route?.switched?.from === "original" ? attempt.route.switched.reason : null,
   });
 }

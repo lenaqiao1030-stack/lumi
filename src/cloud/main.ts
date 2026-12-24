@@ -3,19 +3,11 @@ import { lookup } from "node:dns/promises";
 import { createServer } from "node:http";
 import { z } from "zod";
 import { InMemoryEvidenceStore } from "../assistant/harness/evidence.js";
-import type { ModelClient } from "../agent/index.js";
 import type { RecheckOptions } from "../assistant/recheck/index.js";
 import { actualModelMicros, ceilingModelMicros, validateMoneyCostPolicy, type ModelMoneyRate, type MoneyCostPolicy } from "../billing/cost.js";
 import { createDemoHttpHandler } from "../demo/http.js";
 import { readDemoAsset } from "../demo/session.js";
-import {
-  createProviderClient,
-  createTaskModelRouter,
-  measureLatency,
-  type ModelAttemptAudit,
-  type ModelTask,
-  type RoutedProvider,
-} from "../model/index.js";
+import { MAIN_PAUSE_MAX_MS, MAIN_PAUSE_MS, createLane, createModelRouter, createProviderClient, measureLatency, type ModelAttemptAudit } from "../model/index.js";
 import { createKimiSearchProvider } from "../tools/index.js";
 import { accessFromEnv } from "./access.js";
 import { modelAttemptLog } from "./attempt-log.js";
@@ -24,7 +16,6 @@ import { DEFAULT_OUTPUT_TOKENS } from "./briefing.js";
 import { BudgetError, createBudget } from "./budget.js";
 import { parseCloudContextCompaction } from "./context-compaction.js";
 import { createClosedHandler } from "./ended.js";
-import { MAIN_PAUSE_MAX_MS, MAIN_PAUSE_MS, createFastChat, createFastLane, guardMain, parseChatModel } from "./fast-chat.js";
 import { createChanges, watchDb } from "./facts.js";
 import { createPressure } from "./pressure.js";
 import { withoutOff } from "./env.js";
@@ -43,6 +34,8 @@ import { SESSION_OUTPUT_TOKENS, openCloudSession } from "./session.js";
 
 /** 线上服务：没有邀请的人看演示，有邀请的人用真实版。密钥没配齐时只开演示。 */
 
+/** 页面上告诉用户话会发给谁 */
+const PROVIDER_NAMES = { kimi: "Kimi", deepseek: "DeepSeek", doubao: "豆包" } as const;
 const KEEP_DAYS = 30;
 const HOUR = 60 * 60 * 1000;
 /** 收到停止信号后，正在答、正在查的最多再等这么久；Render 默认给 30 秒 */
@@ -53,6 +46,18 @@ const LAST_WRITES_MS = 3_000;
 /** 留空不能当成 0：早报会变成早上 8 点开 */
 const filled = (rule: z.ZodNumber) => z.string().trim().min(1).transform(Number).pipe(rule);
 
+/** 启用备用模型就都要填；价格缺一个就管不住钱 */
+const CANDIDATE_NEEDS = [
+  "LUMI_CANDIDATE_PROVIDER",
+  "LUMI_CANDIDATE_API_KEY",
+  "LUMI_CANDIDATE_MODEL",
+  "LUMI_CANDIDATE_BASE_URL",
+  "LUMI_CANDIDATE_INPUT_MICROS_PER_MILLION",
+  "LUMI_CANDIDATE_OUTPUT_MICROS_PER_MILLION",
+  "LUMI_CANDIDATE_CACHED_INPUT_MICROS_PER_MILLION",
+  "LUMI_CANDIDATE_CACHE_WRITE_MICROS_PER_MILLION",
+] as const;
+
 const envSchema = z.object({
   SUPABASE_URL: z.string().startsWith("https://"),
   SUPABASE_SECRET_KEY: z.string().min(20),
@@ -62,7 +67,10 @@ const envSchema = z.object({
   LUMI_LLM_REASONING_EFFORT: z.enum(["low", "high", "max"]).optional(),
   LUMI_LLM_PROVIDER: z.enum(["kimi", "deepseek", "doubao"]).default("kimi"),
   LUMI_CANDIDATE_ENABLED: z.enum(["true", "false"]).default("false"),
-  LUMI_SIMPLE_TASK_ROUTING_ENABLED: z.enum(["true", "false"]).default("false"),
+  /** 每一类先问谁：original 主模型，candidate 先问备用的、不行换主模型重答 */
+  LUMI_ROUTE_CHAT: z.enum(["original", "candidate"]).default("original"),
+  LUMI_ROUTE_RESEARCH: z.enum(["original", "candidate"]).default("original"),
+  LUMI_ROUTE_RECHECK: z.enum(["original", "candidate"]).default("original"),
   LUMI_CANDIDATE_PROVIDER: z.enum(["kimi", "deepseek", "doubao"]).optional(),
   LUMI_CANDIDATE_API_KEY: z.string().min(1).optional(),
   LUMI_CANDIDATE_MODEL: z.string().min(1).optional(),
@@ -113,16 +121,13 @@ const envSchema = z.object({
   LUMI_CHECK_MIN_COST_MICROS: filled(z.number().int().nonnegative()).default(CHECK_MIN_COST_MICROS),
   LUMI_SEARCH_MAX_COST_MICROS: z.coerce.number().int().positive().optional(),
 }).superRefine((value, ctx) => {
-  if (value.LUMI_SIMPLE_TASK_ROUTING_ENABLED === "true" && value.LUMI_CANDIDATE_ENABLED !== "true") {
-    ctx.addIssue({
-      code: "custom",
-      path: ["LUMI_CANDIDATE_ENABLED"],
-      message: "启用简单任务分流时必须显式启用候选模型",
-    });
+  const routed = (["LUMI_ROUTE_CHAT", "LUMI_ROUTE_RESEARCH", "LUMI_ROUTE_RECHECK"] as const).some((name) => value[name] === "candidate");
+  if (routed && value.LUMI_CANDIDATE_ENABLED !== "true") {
+    ctx.addIssue({ code: "custom", path: ["LUMI_CANDIDATE_ENABLED"], message: "有一类先问备用模型，就要先启用它" });
   }
-  if (value.LUMI_CANDIDATE_ENABLED !== "true") return;
-  for (const name of ["LUMI_CANDIDATE_PROVIDER", "LUMI_CANDIDATE_API_KEY", "LUMI_CANDIDATE_MODEL", "LUMI_CANDIDATE_BASE_URL"] as const) {
-    if (value[name] === undefined) ctx.addIssue({ code: "custom", path: [name], message: "启用候选模型时必填" });
+  if (!routed && value.LUMI_CANDIDATE_ENABLED !== "true") return;
+  for (const name of CANDIDATE_NEEDS) {
+    if (value[name] === undefined) ctx.addIssue({ code: "custom", path: [name], message: "启用备用模型时必填" });
   }
 });
 
@@ -168,9 +173,6 @@ function buildCloud(): CloudHandler | null {
     env.LUMI_ORIGINAL_CACHED_INPUT_MICROS_PER_MILLION,
     env.LUMI_ORIGINAL_CACHE_WRITE_MICROS_PER_MILLION,
   ] as const;
-  const chat = parseChatModel(given, env.LUMI_LLM_PROVIDER === "kimi" ? "5m" : null);
-  if (chat.invalid.length > 0) log(`对话的快模型没有开，改用主模型；这些环境变量缺少或不合法：${chat.invalid.join("、")}`);
-  let chatRate = chat.rate;
   let moneyCostPolicy: MoneyCostPolicy | undefined;
   if (env.LUMI_COST_POLICY_ID !== undefined && env.LUMI_SEARCH_MAX_COST_MICROS !== undefined && originalRateValues.every((value) => value !== undefined)) {
     const original: ModelMoneyRate = {
@@ -182,9 +184,7 @@ function buildCloud(): CloudHandler | null {
       cacheWriteMicrosPerMillion: env.LUMI_ORIGINAL_CACHE_WRITE_MICROS_PER_MILLION ?? 0,
     };
     const models: Record<string, ModelMoneyRate> = { original };
-    const candidateValues = [env.LUMI_CANDIDATE_INPUT_MICROS_PER_MILLION, env.LUMI_CANDIDATE_OUTPUT_MICROS_PER_MILLION,
-      env.LUMI_CANDIDATE_CACHED_INPUT_MICROS_PER_MILLION, env.LUMI_CANDIDATE_CACHE_WRITE_MICROS_PER_MILLION] as const;
-    if (candidateValues.every((value) => value !== undefined)) {
+    if (env.LUMI_CANDIDATE_ENABLED === "true") {
       models.candidate = {
         modelId: env.LUMI_CANDIDATE_MODEL ?? "",
         cacheTtl: env.LUMI_CANDIDATE_PROVIDER === "kimi" ? "5m" : null,
@@ -194,12 +194,9 @@ function buildCloud(): CloudHandler | null {
         cacheWriteMicrosPerMillion: env.LUMI_CANDIDATE_CACHE_WRITE_MICROS_PER_MILLION ?? 0,
       };
     }
-    if (chatRate !== null) models.chat = chatRate;
     moneyCostPolicy = validateMoneyCostPolicy({ id: env.LUMI_COST_POLICY_ID, models, searchMaxMicros: env.LUMI_SEARCH_MAX_COST_MICROS });
   } else {
     log("金额价格表未完整配置；普通既有邀请仍可用，带金额上限的本人邀请会在外呼前拒绝");
-    if (chatRate !== null) log("对话的快模型没有开，改用主模型：主模型的价格表没配全");
-    chatRate = null;
   }
   let round: DailyRound | null = null;
   const failures = createFailureCap({ db, now });
@@ -241,37 +238,39 @@ function buildCloud(): CloudHandler | null {
     ...(reasoning === undefined ? {} : { reasoning }),
     ...(env.LUMI_LLM_PROVIDER === "kimi" ? { cache: { ttl: "5m" as const } } : {}),
   }));
-  // 快的用不了就马上换主模型，所以不走等一下再试的那层
-  const rawChat = chatRate === null ? null : measureLatency(createProviderClient({
-    provider: env.LUMI_LLM_PROVIDER,
-    baseUrl: env.LUMI_LLM_BASE_URL,
-    apiKey: env.LUMI_LLM_API_KEY,
-    model: chatRate.modelId,
-    fetchImpl: modelFetch,
-    ...(reasoning === undefined ? {} : { reasoning }),
-    ...(chatRate.cacheTtl === "5m" ? { cache: { ttl: "5m" as const } } : {}),
-  }));
-  const chatLane = createFastLane({ now, log });
-  // 主模型也坏了：对话、查资料、写结论一起停一分钟，到点只放一个去试；一直试不成就停得更久
-  const mainLane = createFastLane({ now, log, pauseMs: MAIN_PAUSE_MS, maxPauseMs: MAIN_PAUSE_MAX_MS, event: "main_model_paused" });
+  // 主模型连着坏：对话、查资料、写结论一起停一分钟，到点只放一个去试；一直试不成就停得更久
+  const mainLane = createLane({ now, log, pauseMs: MAIN_PAUSE_MS, maxPauseMs: MAIN_PAUSE_MAX_MS, event: "main_model_paused" });
+  const candidateLane = createLane({ now, log, event: "candidate_model_paused" });
+  const candidateProvider = env.LUMI_CANDIDATE_PROVIDER ?? "kimi";
+  const candidateCacheTtl = candidateProvider === "kimi" ? ("5m" as const) : undefined;
+  const candidateBaseUrl = env.LUMI_CANDIDATE_BASE_URL ?? env.LUMI_LLM_BASE_URL;
+  // DeepSeek 不说就按高档想，又慢又贵；要它想就填 low 或 high
+  const candidateReasoning = env.LUMI_CANDIDATE_REASONING ?? (candidateProvider === "deepseek" ? "off" : undefined);
   const rawCandidate = env.LUMI_CANDIDATE_ENABLED !== "true"
     ? null
     : measureLatency(createProviderClient({
-        provider: env.LUMI_CANDIDATE_PROVIDER ?? "kimi",
-        baseUrl: env.LUMI_CANDIDATE_BASE_URL ?? env.LUMI_LLM_BASE_URL,
+        provider: candidateProvider,
+        baseUrl: candidateBaseUrl,
         apiKey: env.LUMI_CANDIDATE_API_KEY ?? "",
         model: env.LUMI_CANDIDATE_MODEL ?? "",
-        // 换了一家的，不占这一家的名额
-        fetchImpl: env.LUMI_CANDIDATE_BASE_URL === undefined || new URL(env.LUMI_CANDIDATE_BASE_URL).host === new URL(env.LUMI_LLM_BASE_URL).host ? patientFetch : createPatientFetch({ fetchImpl: fetch, log }),
-        ...(env.LUMI_CANDIDATE_REASONING === undefined ? {} : { reasoning: env.LUMI_CANDIDATE_REASONING }),
-        ...(env.LUMI_CANDIDATE_PROVIDER === "kimi" ? { cache: { ttl: "5m" as const } } : {}),
+        // 换了一家的，不占这一家的名额。限流时不等，马上换主模型，所以不走等一下再试的那层
+        fetchImpl: new URL(candidateBaseUrl).host === new URL(env.LUMI_LLM_BASE_URL).host ? modelFetch : fetch,
+        ...(candidateReasoning === undefined ? {} : { reasoning: candidateReasoning }),
+        ...(candidateCacheTtl === undefined ? {} : { cache: { ttl: candidateCacheTtl } }),
+        ...(candidateProvider === "deepseek" ? { json: true } : {}),
       }));
+  const routes = { chat: env.LUMI_ROUTE_CHAT, research: env.LUMI_ROUTE_RESEARCH, recheck: env.LUMI_ROUTE_RECHECK };
+  const lean = env.LUMI_LEAN_RESEARCH_ENABLED === "true";
+  // 查资料一步步问的旧路不能换模型：走它时，主模型停着就是停着
+  const canSwap = rawCandidate !== null && lean;
+  const stuck = (): boolean => mainLane.paused() && !(canSwap && !candidateLane.paused());
+  const shaky = (): boolean => mainLane.shaky() && !(canSwap && !candidateLane.shaky());
   const rawSearch = createKimiSearchProvider({ baseUrl: env.LUMI_SEARCH_BASE_URL, apiKey: env.LUMI_SEARCH_API_KEY, fetchImpl: createPatientFetch({ fetchImpl: providers.fetch("search", fetch), log }) });
   const evidenceStore = new InMemoryEvidenceStore(env.LUMI_EVIDENCE_CACHE_ENTRIES ?? 1_000);
   const attemptAudit = (attempt: ModelAttemptAudit): void => {
     const candidate = attempt.provider === "candidate";
     log(modelAttemptLog(attempt, {
-      modelId: candidate ? (env.LUMI_CANDIDATE_MODEL ?? null) : attempt.provider === "chat" ? (chatRate?.modelId ?? null) : env.LUMI_LLM_MODEL,
+      modelId: candidate ? (env.LUMI_CANDIDATE_MODEL ?? null) : env.LUMI_LLM_MODEL,
       cacheTtl: (candidate ? env.LUMI_CANDIDATE_PROVIDER : env.LUMI_LLM_PROVIDER) === "kimi" ? "5m" : null,
       pricingPolicy: moneyCostPolicy?.id ?? null,
     }));
@@ -289,68 +288,34 @@ function buildCloud(): CloudHandler | null {
       unsafe_fallbacks: stats.unsafeFallbacks,
     }));
   };
-  const lean = env.LUMI_LEAN_RESEARCH_ENABLED === "true";
   const researchAudit: NonNullable<Parameters<typeof openCloudSession>[0]["onResearchDone"]> = (stats) => {
-    log(researchLog(stats, { policy: moneyCostPolicy, modelId: env.LUMI_LLM_MODEL, cacheTtl: env.LUMI_LLM_PROVIDER === "kimi" ? "5m" : null }));
+    log(researchLog(stats, moneyCostPolicy));
   };
-  const modelsFor = (visitorId: string | null, scope: "interactive" | "background") => {
-    const providers: RoutedProvider[] = [{
-      id: "original",
-      role: "original" as const,
-      client: budget.wrapModelAttempt(
-        visitorId,
-        scope,
-        "original",
-        rawOriginal,
-        { modelId: env.LUMI_LLM_MODEL, ...(env.LUMI_LLM_PROVIDER === "kimi" ? { cacheTtl: "5m" as const } : {}) },
-      ),
-    }];
-    if (rawCandidate !== null) {
-      providers.push({
-        id: "candidate",
-        role: "candidate" as const,
-        enabled: true,
-        client: budget.wrapModelAttempt(
-          visitorId,
-          scope,
-          "candidate",
-          rawCandidate,
-          { modelId: env.LUMI_CANDIDATE_MODEL ?? "", ...(env.LUMI_CANDIDATE_PROVIDER === "kimi" ? { cacheTtl: "5m" as const } : {}) },
-        ),
-      });
-    }
-    const router = createTaskModelRouter({
-      defaultProvider: "original",
-      providers,
-      routes: {
-        simple_chat: { provider: "candidate", fallback: "original", fallbackOnTransient: true },
-        structured_parse: { provider: "candidate", fallback: "original", fallbackOnTransient: true },
-        complex_reasoning: { provider: "original" },
-        research: { provider: "original" },
-        final_writing: { provider: "original" },
-      },
-      onAttempt: attemptAudit,
-    });
-    const onMain = (task: ModelTask): ModelClient =>
-      task === "simple_chat" || task === "structured_parse" ? router.forTask(task) : guardMain(router.forTask(task), mainLane);
-    if (rawChat === null || chatRate === null) return { ...router, forTask: onMain };
-    const chatModel = createFastChat({
-      fast: budget.wrapModelAttempt(visitorId, scope, "chat", rawChat, {
-        modelId: chatRate.modelId, hasFallback: true, ...(chatRate.cacheTtl === null ? {} : { cacheTtl: chatRate.cacheTtl }),
+  const modelsFor = (visitorId: string) => createModelRouter({
+    original: budget.wrapModelAttempt(visitorId, "interactive", "original", rawOriginal, {
+      modelId: env.LUMI_LLM_MODEL,
+      ...(env.LUMI_LLM_PROVIDER === "kimi" ? { cacheTtl: "5m" as const } : {}),
+      hasFallback: rawCandidate !== null,
+    }),
+    originalLane: mainLane,
+    ...(rawCandidate === null ? {} : { candidate: {
+      client: budget.wrapModelAttempt(visitorId, "interactive", "candidate", rawCandidate, {
+        modelId: env.LUMI_CANDIDATE_MODEL ?? "",
+        ...(candidateCacheTtl === undefined ? {} : { cacheTtl: candidateCacheTtl }),
+        hasFallback: true,
+        draft: true,
       }),
-      main: onMain("complex_reasoning"),
-      lane: chatLane,
-      onAttempt: attemptAudit,
-    });
-    return { ...router, forTask: (task: ModelTask) => (task === "complex_reasoning" ? chatModel : onMain(task)) };
-  };
+      lane: candidateLane,
+    } }),
+    routes,
+    onAttempt: attemptAudit,
+  });
   const modelEnv = {
     LUMI_LLM_API_KEY: env.LUMI_LLM_API_KEY,
     LUMI_LLM_MODEL: env.LUMI_LLM_MODEL,
     LUMI_LLM_BASE_URL: env.LUMI_LLM_BASE_URL,
     LUMI_SEARCH_API_KEY: env.LUMI_SEARCH_API_KEY,
     LUMI_SEARCH_BASE_URL: env.LUMI_SEARCH_BASE_URL,
-    LUMI_SIMPLE_TASK_ROUTING_ENABLED: env.LUMI_SIMPLE_TASK_ROUTING_ENABLED,
   };
   const quiet = (): void => {};
   // 早报单独一个客户端：思考档位只影响它自己；不换备用模型，一天最多问两次
@@ -365,9 +330,8 @@ function buildCloud(): CloudHandler | null {
     reasoning: env.LUMI_BRIEFING_REASONING_EFFORT,
     ...(briefingCacheTtl === undefined ? {} : { cache: { ttl: briefingCacheTtl } }),
   }));
-  const briefingModels = createTaskModelRouter({
-    defaultProvider: "original",
-    providers: [{ id: "original", role: "original", client: budget.wrapModelAttempt(null, "background", "original", rawBriefing, { ...briefingMetadata, maxOutputTokens: env.LUMI_BRIEFING_MAX_OUTPUT_TOKENS }) }],
+  const briefingModels = createModelRouter({
+    original: budget.wrapModelAttempt(null, "background", "original", rawBriefing, { ...briefingMetadata, maxOutputTokens: env.LUMI_BRIEFING_MAX_OUTPUT_TOKENS }),
     onAttempt: attemptAudit,
   });
   const briefingPolicy = moneyCostPolicy;
@@ -399,6 +363,8 @@ function buildCloud(): CloudHandler | null {
     maxOutputTokens: env.LUMI_RECHECK_MAX_OUTPUT_TOKENS,
     outOfBudget: (error) => error instanceof BudgetError && error.reason !== "unknown" && error.reason !== "idempotency" && error.reason !== "closed",
   };
+  // 备用模型启用了就写上：三个开关都没开时，主模型没回应也会换它答
+  const modelNames = [...new Set([env.LUMI_LLM_PROVIDER, ...(rawCandidate === null ? [] : [candidateProvider])])].map((name) => PROVIDER_NAMES[name]);
   const handler = createCloudHandler({
     db,
     budget,
@@ -408,12 +374,13 @@ function buildCloud(): CloudHandler | null {
     changes,
     pressure,
     readAsset: readDemoAsset,
+    modelNames,
     maxSessions: env.LUMI_MAX_ACTIVE_SESSIONS ?? 30,
     maxQueue: env.LUMI_MAX_QUEUE ?? 100,
     queueWaitMs: env.LUMI_QUEUE_WAIT_MS ?? 10_000,
     log,
     openSession: (visitorId, how) => {
-      const models = modelsFor(visitorId, "interactive");
+      const models = modelsFor(visitorId);
       return openCloudSession({
         visitorId,
         quiet: how?.quiet,
@@ -433,14 +400,15 @@ function buildCloud(): CloudHandler | null {
           status: () => budget.status(visitorId, "interactive"),
           minCostMicros: env.LUMI_CHECK_MIN_COST_MICROS,
           planMicros: (plan) => budget.planMicros(plan),
-          paused: () => mainLane.paused(),
+          paused: stuck,
         }),
         graceMs: () => drainUntil - Date.now(),
         tooManyFailures: () => failures.known(visitorId),
-        paused: () => mainLane.paused(),
+        paused: stuck,
         turns: providers.visitor(),
         reports,
         newsOff: env.LUMI_BRIEFING_UTC_HOUR === undefined,
+        modelNames,
         fetchImpl: fetch,
         resolveHost,
         readAsset: readDemoAsset,
@@ -460,7 +428,7 @@ function buildCloud(): CloudHandler | null {
   setInterval(purge, 12 * HOUR).unref();
   setInterval(() => void handler.sweep(), 60_000).unref();
   if (env.LUMI_DAILY_ROUND_ENABLED === "true") {
-    const daily = createDailyRound({ db, lookAfter: (id, work) => handler.lookAfter(id, work), now, log, paused: () => mainLane.paused(), shaky: () => mainLane.shaky(), crowded: () => pressure.high() });
+    const daily = createDailyRound({ db, lookAfter: (id, work) => handler.lookAfter(id, work), now, log, paused: stuck, shaky, crowded: () => pressure.high() });
     round = daily;
     void daily.tick();
     setInterval(() => void daily.tick(), 60_000).unref();
@@ -476,12 +444,13 @@ function buildCloud(): CloudHandler | null {
       reasoning: reasoning ?? null,
     },
     candidate: rawCandidate === null ? null : {
-      provider: env.LUMI_CANDIDATE_PROVIDER ?? "kimi",
+      provider: candidateProvider,
       model_id: env.LUMI_CANDIDATE_MODEL ?? null,
-      host: new URL(env.LUMI_CANDIDATE_BASE_URL ?? env.LUMI_LLM_BASE_URL).host,
-      reasoning: env.LUMI_CANDIDATE_REASONING ?? null,
+      host: new URL(candidateBaseUrl).host,
+      reasoning: candidateReasoning ?? null,
     },
-    chat_model: chatRate?.modelId ?? null,
+    // 每一类先问谁；备用模型没启用时一定都是 original
+    routes,
     limits: { concurrency: env.LUMI_PROVIDER_CONCURRENCY, rpm: env.LUMI_PROVIDER_RPM, search_qps: env.LUMI_SEARCH_QPS },
     search_host: new URL(env.LUMI_SEARCH_BASE_URL).host,
     pricing_policy: moneyCostPolicy?.id ?? null,

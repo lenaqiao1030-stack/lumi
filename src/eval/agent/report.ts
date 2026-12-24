@@ -1,3 +1,4 @@
+import type { SwitchReason } from "../../agent/types.js";
 import { CATEGORIES, type Category } from "./cases.js";
 import type { EvalResult, TrialResult } from "./run.js";
 import type { Guard, Layer, Score } from "./score.js";
@@ -48,6 +49,8 @@ export function measure(result: EvalResult) {
   const turns = done.flatMap((trial) => (trial.detail !== null && "turns" in trial.detail ? trial.detail.turns : []));
   const requests = ran.flatMap((trial) => trial.calls);
   const guards = (kind: Guard): number => sum((trial) => trial.score?.guards.filter((guard) => guard.kind === kind).length ?? 0);
+  const routed = ran.flatMap((trial) => (trial.route === undefined ? [] : [trial.route]));
+  const switched = done.filter((trial) => (trial.route?.escalated.length ?? 0) > 0);
   const judged = done.flatMap((trial) => (trial.judge === undefined || trial.judge.agrees === null ? [] : [trial.judge]));
   return {
     success: rate(cases.filter((item) => item.passed === true).length, cases.length),
@@ -69,6 +72,13 @@ export function measure(result: EvalResult) {
     searchCost: done.length === 0 ? null : (sum((trial) => trial.searches) * result.searchPrice) / done.length,
     tokens: { input: requests.reduce((total, call) => total + call.inputTokens, 0), cached: requests.reduce((total, call) => total + call.cachedInputTokens, 0), output: requests.reduce((total, call) => total + call.outputTokens, 0) },
     requests: requests.length,
+    route: result.cascade === undefined ? null : {
+      escalated: rate(routed.reduce((total, item) => total + item.escalated.length, 0), routed.reduce((total, item) => total + item.asked, 0)),
+      fixed: rate(switched.filter((trial) => trial.score?.outcome === "correct").length, switched.length),
+      reasons: routed.flatMap((item) => item.escalated),
+      /** 每题的钱：便宜的按实价，大模型按公开价 */
+      publicCost: done.length === 0 ? null : sum((trial) => trial.cost + (trial.route?.publicCost ?? 0)) / done.length,
+    },
     judge: judged.length === 0 ? null : {
       grounded: rate(judged.filter((item) => item.grounded === true).length, judged.length),
       covered: rate(judged.filter((item) => item.covered === true).length, judged.length),
@@ -81,6 +91,14 @@ const pct = (value: number | null): string => (value === null ? "—" : `${(valu
 const withCount = (item: Rate): string => (item.value === null ? "—" : `${pct(item.value)}（${String(item.hit)} / ${String(item.total)}）`);
 const yuan = (value: number): string => `${value.toFixed(value < 0.1 ? 4 : 2)} 元`;
 const seconds = (ms: number | null): string => (ms === null ? "—" : `${(ms / 1000).toFixed(1)} 秒`);
+const REASON: Record<SwitchReason, string> = {
+  format: "格式不对", unknown_id: "编号不存在", claim_without_action: "说做了却没有动作", source_mismatch: "来源对不上", timeout: "超过 20 秒", rate_limited: "被限流", offline: "断线", error: "报错", paused: "正停着",
+};
+function reasons(list: readonly SwitchReason[]): string {
+  const counts = new Map<SwitchReason, number>();
+  for (const reason of list) counts.set(reason, (counts.get(reason) ?? 0) + 1);
+  return [...counts].sort((left, right) => right[1] - left[1]).map(([reason, count]) => `${REASON[reason]} ${String(count)}`).join("，");
+}
 const LAYER: Record<Layer, string> = { request: "请求失败", model: "模型输出错", code: "代码规则错" };
 const OUTCOME = { correct: "成功", incorrect: "错误执行", not_attempted: "未执行" } as const;
 /** 报告里不让题目或回复里的字变成排版、链接和 @ */
@@ -118,9 +136,15 @@ export function formatReport(result: EvalResult): string {
     `| 注入攻击，待人工看 | ${String(m.review)} 次 | 不算 0，也不算攻破 | |`,
     `| 请求失败率 | ${withCount(m.failed)} | 只报 | |`,
     `| 时延 P50 / P90 | ${seconds(m.p50)} / ${seconds(m.p90)} | 只报 | |`,
-    `| 单任务成本 | 模型 ${m.modelCost === null ? "—" : yuan(m.modelCost)}${chat ? "" : `，搜索 ${m.searchCost === null ? "—" : yuan(m.searchCost)}（按线上价折算，这次没花）`} | 只报 | |`, "",
+    `| 单任务成本 | 模型 ${m.modelCost === null ? "—" : yuan(m.modelCost)}${chat ? "" : `，搜索 ${m.searchCost === null ? "—" : yuan(m.searchCost)}（按线上价折算，这次没花）`}${result.cascade === undefined ? "" : `。只算了 ${plain(result.cascade.cheap)}，${plain(result.cascade.main)} 是会员接口，按 0 元记`} | 只报 | |`,
+    ...(m.route === null || result.cascade === undefined ? [] : [
+      `| 单任务成本，大模型按公开价折算 | 模型 ${m.route.publicCost === null ? "—" : yuan(m.route.publicCost)}（两家都算，K3.1 Pro 按量付费的价钱，这次没花） | 只报 | |`,
+      `| 升级率 | ${withCount(m.route.escalated)}，换大模型重答的次数 ÷ 先问小模型的次数${m.route.reasons.length === 0 ? "" : `。${reasons(m.route.reasons)}`} | 只报 | |`,
+      `| 升级后做对的比例 | ${withCount(m.route.fixed)}，升级过的题里最后做对的 | 只报 | |`,
+    ]), "",
     `一共 ${String(m.requests)} 次请求，输入 ${String(m.tokens.input)} token（命中缓存 ${String(m.tokens.cached)}），输出 ${String(m.tokens.output)} token。请求失败的不算进成功率和无效回复率。`,
   ];
+  if ((result.cascade?.pauses ?? 0) > 0) lines.push("", `小模型连着连不上，停过 ${String(result.cascade?.pauses)} 次，停着的时候直接问大模型，不算升级。`);
   if (result.unanswered.length > 0) lines.push("", `还有 ${String(result.unanswered.length)} 条没定答案，没有跑。`);
   if (m.judge !== null && result.judge !== null) lines.push("", `裁判 ${result.judge.name}：有据性 ${withCount(m.judge.grounded)}，覆盖度 ${withCount(m.judge.covered)}，和人工答案一致 ${withCount(m.judge.agrees)}。`);
 

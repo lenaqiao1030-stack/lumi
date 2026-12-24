@@ -71,3 +71,8 @@ export function verifySources(
     sources,
   };
 }
+
+/** 先问便宜的那次用：来源编号对不上，就换一家重写 */
+export function sourceProblem(input: { facts: string[]; others: string[] }, pages: readonly ResearchPage[]): "source_mismatch" | null {
+  return verifySources(input, pages).ok ? null : "source_mismatch";
+}

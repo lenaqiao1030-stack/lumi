@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import type { ModelClient } from "../../src/agent/index.js";
 import { BudgetError, createBudget, validateTrialBudgetPlan } from "../../src/cloud/budget.js";
-import { ModelHttpError, createTaskModelRouter } from "../../src/model/index.js";
+import { ModelHttpError, createLane, createModelRouter } from "../../src/model/index.js";
 import { markCallNotSent } from "../../src/billing/call-boundary.js";
 import { createMemoryDb, type CloudDb, type UsageReservationRequest } from "../../src/cloud/db.js";
 import { createSharedReports } from "../../src/cloud/reports.js";
@@ -325,35 +325,22 @@ describe("P-43 原子预算、早报与用量证据", () => {
     });
     const calls: string[] = [];
     const attempts: string[] = [];
-    const router = createTaskModelRouter({
-      defaultProvider: "original",
-      providers: [
-        {
-          id: "original",
-          role: "original",
-          client: budget.wrapModelAttempt(ID, "interactive", "original", {
-            complete: async () => {
-              calls.push("original");
-              return { text: "ok", toolCalls: [], usage: { inputTokens: 80, outputTokens: 20 } };
-            },
-          }),
-        },
-        {
-          id: "candidate",
-          role: "candidate",
-          enabled: true,
-          client: budget.wrapModelAttempt(ID, "interactive", "candidate", {
-            complete: async () => {
-              calls.push("candidate");
-              throw new ModelHttpError("temporary", 503);
-            },
-          }),
-        },
-      ],
-      routes: { simple_chat: { provider: "candidate", fallback: "original", fallbackOnTransient: true } },
+    const router = createModelRouter({
+      original: budget.wrapModelAttempt(ID, "interactive", "original", { complete: async () => {
+        calls.push("original");
+        return { text: "ok", toolCalls: [], usage: { inputTokens: 80, outputTokens: 20 } };
+      } }),
+      candidate: {
+        client: budget.wrapModelAttempt(ID, "interactive", "candidate", { complete: async () => {
+          calls.push("candidate");
+          throw new ModelHttpError("temporary", 503);
+        } }),
+        lane: createLane({ now: () => NOW, log: () => {}, event: "candidate_model_paused" }),
+      },
+      routes: { chat: "candidate", research: "original", recheck: "original" },
       onAttempt: (attempt) => attempts.push(`${attempt.provider}:${attempt.status}`),
     });
-    await expect(router.forTask("simple_chat").complete(request())).resolves.toMatchObject({ text: "ok" });
+    await expect(router.forTask("complex_reasoning").complete(request())).resolves.toMatchObject({ text: "ok" });
     expect(calls).toEqual(["candidate", "original"]);
     expect(attempts).toEqual(["candidate:error", "original:success"]);
     expect((await budget.status(ID, "interactive")).visitorRemaining).toBe(249);

@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { z } from "zod";
 import type { Message } from "../../src/agent/index.js";
 import { ModelConfigError, createOpenAICompatibleClient, createProviderClient } from "../../src/model/index.js";
 import { createRecordingFetch, jsonResponse, parseJsonBody } from "./fetch-recording.js";
@@ -53,6 +54,17 @@ describe("P-47 供应商适配", () => {
       cacheWriteInputTokens: 30,
       reasoningTokens: 12,
     });
+  });
+
+  it("P-76 AC-10: DeepSeek 可以要 JSON：没有工具时带上 response_format，有工具时不带；别家不收这个选项", async () => {
+    const { fetchImpl, calls } = createRecordingFetch(() => jsonResponse(200, defaultChatCompletionBody({})));
+    const common = { baseUrl: "https://api.deepseek.com", apiKey: TEST_API_KEY, model: "configured-deepseek", fetchImpl, json: true };
+    const client = createProviderClient({ ...common, provider: "deepseek", reasoning: "off" });
+    await client.complete(request);
+    await client.complete({ ...request, tools: [{ name: "web-search", description: "搜索", inputSchema: z.object({ query: z.string() }), sideEffect: "read", timeoutMs: 1_000, execute: async () => ({ ok: true, content: "" }) }] });
+    expect(parseJsonBody(calls[0]?.init)).toMatchObject({ response_format: { type: "json_object" }, thinking: { type: "disabled" } });
+    expect(parseJsonBody(calls[1]?.init)).not.toHaveProperty("response_format");
+    expect(() => createProviderClient({ ...common, provider: "kimi" })).toThrow(ModelConfigError);
   });
 
   it("AC-2: DeepSeek 低风险任务可显式关闭思考，并解析缓存命中字段", async () => {

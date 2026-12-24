@@ -7,7 +7,7 @@ import { markCallNotSent, markCallRejected } from "../../src/billing/call-bounda
 import { BudgetError, createBudget } from "../../src/cloud/budget.js";
 import { CloudDbError, createMemoryDb, createSupabaseDb, type CloudDb, type UsageStatus } from "../../src/cloud/db.js";
 import { MAX_FAILURES, createFailureCap, isProviderFailure } from "../../src/cloud/failures.js";
-import { createFastLane, guardMain, type FastLane } from "../../src/cloud/fast-chat.js";
+import { createLane, guardMain, type Lane } from "../../src/model/lane.js";
 import { mergeTalk } from "../../src/cloud/merge-talk.js";
 import { cloudBar, quotaPage } from "../../src/cloud/pages.js";
 import { createQuotaGate } from "../../src/cloud/quota.js";
@@ -170,10 +170,10 @@ describe("P-66 主模型停着时怎么去试", () => {
   function lane() {
     const at = { ms: 0 };
     const minutes: number[] = [];
-    const made = createFastLane({ now: () => new Date(at.ms), log: (line) => minutes.push((JSON.parse(line) as { minutes: number }).minutes), pauseMs: MIN, maxPauseMs: 5 * MIN });
+    const made = createLane({ now: () => new Date(at.ms), log: (line) => minutes.push((JSON.parse(line) as { minutes: number }).minutes), pauseMs: MIN, maxPauseMs: 5 * MIN, event: "main_model_paused" });
     return { at, minutes, made };
   }
-  function fail(made: FastLane): void {
+  function fail(made: Lane): void {
     const turn = made.enter();
     if (turn === null) throw new Error("还停着");
     made.leave(turn, "bad");
@@ -293,7 +293,7 @@ describe("P-66 模型停着没做成的那一趟不算", () => {
     try {
       const start = Date.now();
       const healed = start + 200 * MIN;
-      const made = createFastLane({ now: () => new Date(), log: () => {}, pauseMs: MIN, maxPauseMs: 5 * MIN });
+      const made = createLane({ now: () => new Date(), log: () => {}, pauseMs: MIN, maxPauseMs: 5 * MIN, event: "main_model_paused" });
       const model = guardMain({ complete: async () => { if (Date.now() < healed) throw new ModelHttpError("x", 500); return { text: "", toolCalls: [], usage: { inputTokens: 1, outputTokens: 1 } }; } }, made);
       const ids = Array.from({ length: 12 }, (_, index) => `v${String(index)}`);
       const done = new Set<string>();

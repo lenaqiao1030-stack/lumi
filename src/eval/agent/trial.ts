@@ -15,6 +15,7 @@ import {
   type Goal, type Run, type Todo, type Watch,
 } from "../../schemas/index.js";
 import { createMemoryStore, type Store } from "../../store/index.js";
+import type { ModelTask } from "../../model/index.js";
 import type { SearchProvider } from "../../tools/index.js";
 import type { ChatCase, ResearchCase } from "./cases.js";
 import type { Meter } from "./meter.js";
@@ -243,6 +244,7 @@ export type Method = "lean" | "steps";
 
 export async function runResearchTrial(item: ResearchCase, meter: Meter, signal: AbortSignal, method: Method): Promise<ResearchTrial> {
   const { real } = idBook();
+  const modelFor = (task: ModelTask) => meter.forTask?.(task) ?? meter.client;
   const pages = new Map(item.pages.map((page) => [page.url, page]));
   const read = new Set<string>();
   let searches = 0;
@@ -266,8 +268,9 @@ export async function runResearchTrial(item: ResearchCase, meter: Meter, signal:
   };
   const app = boot(item.now, {
     async runCheck(input, hooks) {
+      const [model, writerModel, recheckModel] = [modelFor("research"), modelFor("final_writing"), modelFor("structured_parse")];
       const result = await runCheck(input, {
-        model: meter.client, search, fetchImpl, resolveHost: () => Promise.resolve(["93.184.215.14"]), rules, trace: () => undefined, now: app.now,
+        model, writerModel, recheckModel, search, fetchImpl, resolveHost: () => Promise.resolve(["93.184.215.14"]), rules, trace: () => undefined, now: app.now,
         signal: hooks?.signal === undefined ? signal : AbortSignal.any([signal, hooks.signal]),
         lean: method === "lean", limits: SESSION_RESEARCH_LIMITS, researchOutputTokens: SESSION_OUTPUT_TOKENS.research, maxOutputTokens: SESSION_OUTPUT_TOKENS.check,
       });

@@ -28,6 +28,16 @@ describe("P-58 小问题", () => {
     expect(local).not.toContain(CLOUD);
   });
 
+  it("P-76 AC-8: 「关于 Lumi」和邀请页写明话会发给谁，只写在用的；本地版不写", () => {
+    const about = (hosted: boolean, modelNames: string[]): string => renderAboutPage({ text: "", loadLines: 100, csrf: "x", hosted, modelNames });
+    for (const [names, said] of [[["Kimi", "DeepSeek"], "你说的话会发给 Kimi 和 DeepSeek 的模型来生成回答"], [["Kimi"], "你说的话会发给 Kimi 的模型来生成回答"]] as const) {
+      expect(about(true, [...names])).toContain(said);
+      expect(invitePage(names)).toContain(said);
+    }
+    expect(about(true, ["Kimi"]) + invitePage(["Kimi"])).not.toContain("DeepSeek");
+    expect(about(false, [])).not.toContain("模型来生成回答");
+  });
+
   it("AC-6: 小问号在「记忆」「追踪」标题里面；「保存」和下一个标题之间留空", async () => {
     const harness = createHarness();
     expect((await harness.handler(getRequest("/about", {}, harness.port))).body).toMatch(/<h2>记忆<details class="hint">/);

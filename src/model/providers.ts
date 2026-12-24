@@ -19,6 +19,8 @@ const providerConfigSchema = z.strictObject({
       key: z.string().regex(PROMPT_CACHE_KEY).optional(),
     })
     .optional(),
+  /** DeepSeek 的 JSON 模式：提示词里要写到 JSON；写不成时可能回一串空格，由格式检查接住 */
+  json: z.boolean().optional(),
 });
 
 export interface ProviderClientConfig extends z.input<typeof providerConfigSchema> {
@@ -41,6 +43,7 @@ export function createProviderClient(input: ProviderClientConfig): ModelClient {
     model: input.model,
     ...(input.reasoning === undefined ? {} : { reasoning: input.reasoning }),
     ...(input.cache === undefined ? {} : { cache: input.cache }),
+    ...(input.json === undefined ? {} : { json: input.json }),
   });
   if (!parsed.success) invalid("供应商模型配置不合法");
   const config = parsed.data;
@@ -52,6 +55,9 @@ export function createProviderClient(input: ProviderClientConfig): ModelClient {
   }
   if (config.provider === "deepseek" && config.cache?.key !== undefined) {
     invalid("DeepSeek Chat API 不使用 prompt_cache_key");
+  }
+  if (config.provider !== "deepseek" && config.json === true) {
+    invalid("只有 DeepSeek 接了 JSON 模式");
   }
 
   const options: OpenAICompatibleConfig = {
@@ -68,5 +74,6 @@ export function createProviderClient(input: ProviderClientConfig): ModelClient {
   }
   if (config.cache?.key !== undefined) options.promptCacheKey = config.cache.key;
   if (config.cache?.ttl !== undefined) options.promptCacheTtl = config.cache.ttl;
+  if (config.json === true) options.jsonObject = true;
   return createOpenAICompatibleClient(options);
 }

@@ -47,10 +47,29 @@ export type Message =
       isError: boolean;
     };
 
+/** 先问便宜的那类调用。chat 对话，research 查资料写结论，recheck 复查比对 */
+export type RouteKind = "chat" | "research" | "recheck";
+export type RouteChoice = "original" | "candidate";
+/** 回答本身不能用：格式不对、编号不存在、说做了却没要求动作、来源对不上 */
+export type ReplyProblem = "format" | "unknown_id" | "claim_without_action" | "source_mismatch";
+/** 为什么换另一家：回答不能用，或者对方用不了 */
+export type SwitchReason = ReplyProblem | "timeout" | "rate_limited" | "offline" | "error" | "paused";
+
+/** 这一次请求在分流里的位置；只进日志和记账，不发给供应商 */
+export interface RouteStep {
+  kind: RouteKind;
+  /** 这一类先问谁 */
+  first: RouteChoice;
+  /** 从另一家换过来的才有 */
+  switched?: { from: RouteChoice; reason: SwitchReason };
+}
+
 export interface ModelResponse {
   text: string;
   toolCalls: ToolCall[];
   usage: ModelUsage;
+  /** 换过一家时：这一次一共有哪几份回答，包括没采用的。没有就是只有这一份、原模型答的 */
+  answers?: { provider: string; usage: ModelUsage }[];
   reasoning?: string;
   /** 供应商说输出到了上限、没写完时为 true */
   truncated?: true;
@@ -79,6 +98,12 @@ export interface ModelClient {
     maxOutputTokens?: number;
     /** 去敏审计关联键；同一任务的模型与搜索调用共享，不含用户正文。 */
     auditTaskId?: string;
+    /** 看一眼回答能不能用，能用返回 null。只有先问便宜的那一次用它决定要不要换一家重答 */
+    check?: (response: ModelResponse) => ReplyProblem | null;
+    /** 上一份回答不合格、带着它再问一次：不再先问便宜的 */
+    repair?: true;
+    /** 由分流填写 */
+    route?: RouteStep;
   }): Promise<ModelResponse>;
   /** 真正要发出去的请求体有多少字节；预算用它当输入 token 的上界。不实现时按请求对象估算。 */
   requestBytes?(req: { system: string; messages: Message[]; tools: ToolDefinition[] }): number;

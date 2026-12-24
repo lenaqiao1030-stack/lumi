@@ -7,7 +7,7 @@ import { buildContext, type BuiltContext, type ResearchPage } from "../harness/c
 import { canonicalEvidenceUrl } from "../harness/evidence.js";
 import { createResearchMeter } from "../harness/meter.js";
 import { reportResearchDone, type PipelineDeps } from "../harness/pipeline.js";
-import { verifySources } from "../harness/sources.js";
+import { sourceProblem, verifySources } from "../harness/sources.js";
 import { nextPageTurn } from "../one-by-one.js";
 import { comparePage, isRelated, isUnreadable, markPage, watchTerms, type PageChange } from "./compare.js";
 import { MAX_PAGES, type PageNote, type RecheckNotes, type WatchNote } from "./notes.js";
@@ -198,7 +198,7 @@ export async function runRecheck(input: CheckJobInput, deps: PipelineDeps, notes
   }
 
   let unpaid = false;
-  const base = meter.model(deps.writerModel ?? deps.model);
+  const base = meter.model(deps.recheckModel ?? deps.writerModel ?? deps.model);
   const model: ModelClient = {
     async complete(request) {
       if (sizeOf(request.system, request.messages) > maxBytes) throw new Error("请求超过上限，没有发出");
@@ -211,7 +211,7 @@ export async function runRecheck(input: CheckJobInput, deps: PipelineDeps, notes
     },
   };
   deps.onProgress?.({ stage: "write", pagesRead });
-  const written = await runWriter("recheck", context, checkOutputSchema, { ...deps, model });
+  const written = await runWriter("recheck", context, checkOutputSchema, { ...deps, model }, (value) => sourceProblem(checkFacts(value), real));
   const tokens = written.usage.inputTokens + written.usage.outputTokens;
 
   if (!written.ok && unpaid) {

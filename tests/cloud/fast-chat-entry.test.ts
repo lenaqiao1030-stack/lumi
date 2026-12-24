@@ -60,6 +60,7 @@ async function start(extra: Record<string, string | undefined>, refuse: number |
     config: () => JSON.parse(lines.find((line) => line.includes('"cloud_config"')) ?? "{}") as Record<string, unknown>,
     attempts: () => lines.filter((line) => line.includes('"model_attempt"')).map((line) => JSON.parse(line) as Record<string, unknown>),
     newsOff: () => session?.newsOff,
+    session: () => session,
     ask: (task: (typeof MODEL_TASKS)[number]) => ask(session?.modelForTask?.(task)),
   };
 }
@@ -104,6 +105,18 @@ describe("P-60 线上入口", () => {
     await new Promise((resolve) => setTimeout(resolve, 80));
     expect(answered).toBe(false);
     expect(world.bodies.map((body) => body.model)).toEqual(["quick"]);
+  });
+
+  it("P-72 AC-6: 开关一直传到每位访客；查完那条日志按线上单价算钱", async () => {
+    const stats = { task: "check", method: "lean" as const, ok: true, rounds: 1, searches: 1, searchesFailed: 0, pagesTried: 3, pagesRead: 3, modelCalls: 1, modelFailed: 0,
+      ms: { total: 9, search: 1, read: 2, pick: 1, model: 5, queued: 0 }, usages: [{ inputTokens: 1_000, outputTokens: 100 }] };
+    for (const [value, lean] of [[undefined, true], ["false", false]] as const) {
+      const world = await start({ LUMI_LEAN_RESEARCH_ENABLED: value });
+      expect(world.session()?.leanResearch).toBe(lean);
+      world.session()?.onResearchDone?.(stats);
+      expect(JSON.parse(world.lines.find((line) => line.includes('"research_done"')) ?? "{}")).toMatchObject({ method: "lean", cost_yuan: 0.0498 });
+      vi.restoreAllMocks();
+    }
   });
 
   it("P-65 AC-1: 早报钟点填 off，访客的看板不放早报那张卡，和没有这个变量一样", async () => {

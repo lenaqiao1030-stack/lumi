@@ -180,3 +180,14 @@ export function htmlLines(html: string): PageLine[] {
   if (unclosed !== null) for (let index = unclosed.from; index < lines.length; index += 1) lines[index] = { text: lines[index]?.text ?? "", noise: false };
   return lines;
 }
+
+const read = new WeakMap<object, PageLine[]>();
+
+/** 同一份正文只拆一次：挑段落和记下来供下次比对，用的是同一份 */
+export function bodyLines(body: { text: string; html: boolean }): PageLine[] {
+  const known = read.get(body);
+  if (known !== undefined) return known;
+  const lines = body.html ? htmlLines(body.text) : plainLines(body.text);
+  read.set(body, lines);
+  return lines;
+}

@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import { z } from "zod";
 import type { ModelClient } from "../agent/index.js";
 import type { EvidenceStore } from "../assistant/harness/evidence.js";
+import type { ResearchStats } from "../assistant/harness/meter.js";
 import type { ResearchContextAggregate } from "../assistant/harness/pipeline.js";
 import type { ResearchLimits } from "../assistant/harness/researcher.js";
 import type { ToolContextCompactionPolicy } from "../assistant/harness/tool-context.js";
@@ -127,6 +128,9 @@ export interface SessionOptions {
   evidenceStore?: EvidenceStore;
   researchContextCompaction?: ToolContextCompactionPolicy;
   onResearchContextStats?: (stats: ResearchContextAggregate) => void;
+  /** 代码先查、模型一次写出结论；不传就让模型一步步查 */
+  leanResearch?: boolean;
+  onResearchDone?: (stats: ResearchStats) => void;
   /** 传入才先比对再问模型 */
   recheck?: RecheckOptions;
   /** 传入才先看额度再开始检查、备资料和目标研究 */
@@ -381,6 +385,8 @@ export async function openCloudSession(options: SessionOptions): Promise<CloudSe
     evidenceUserId: options.visitorId,
     researchContextCompaction: options.researchContextCompaction,
     onResearchContextStats: options.onResearchContextStats,
+    leanResearch: options.leanResearch,
+    onResearchDone: options.onResearchDone,
     researchLimits: SESSION_RESEARCH_LIMITS,
     readFile: (path) => (normalize(path) === "data/rules.json" ? SESSION_RULES : (files.get(normalize(path)) ?? null)),
     writeFile: put,

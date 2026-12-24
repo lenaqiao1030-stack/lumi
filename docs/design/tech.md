@@ -357,6 +357,24 @@ src/pa/attention.ts 是纯函数:判断一条消息要不要问你、问过没�
 
 `Research` = 研究员的最后结论 + 它真正读过的网页列表 `{id: sN, title, url, text}`。读过的列表从 runAgent 的事件流里取,不信模型自己报的。
 
+#### 6.1.1 代码先查(真实版,P-72)
+
+`runResearchPipeline` 的参数和返回不变;依赖里传 `lean: true` 就走 `src/assistant/harness/lean.ts`,不传照旧 `runResearcher` + `runWriter`。真实版默认传,`LUMI_LEAN_RESEARCH_ENABLED=false` 时不传。
+
+| 步骤 | 做法 |
+| --- | --- |
+| 搜 | 拿查询搜一次,最多 10 条结果 |
+| 挑网页 | `rankHits`:对得上查询词、官方和原始出处、带日期、最近一年的加分,转载为主的站减分;同一个网站的第二页往后放。取 3 个,另备 2 个 |
+| 打开 | 同时下载,单个最多 8 秒,打不开或是验证页就换替补;地址检查照旧 |
+| 挑段落 | 一页一页拆,中间让出来。`passagesOf`:和查询、日期、状态有关的段落加前后各一段,按原文顺序,每页最多 1,500 字;整页都在说的词分数低,只出现一两次的分数高 |
+| 写 | 一次 `runWriter`,输出是 `{answer, enough, nextQuery}`,answer 就是原来的格式,照旧做 6.4 的来源核对 |
+| 第二轮 | enough = false 且有新说法才做:再搜一次、再开最多 3 个没看过的,两轮的段落一起写,输出回到原来的格式 |
+
+- 最多两轮,写死在代码里。第一轮一页都没读到时,由代码换个说法再搜一次。
+- 钱不够第二轮、第二轮没有新网页、第二轮没写成,都用第一轮核对过的结论。来源对不上仍然整次作废。
+- nextQuery 由 `nextQueryOf` 把关:只在 `writerContext([])`(待办、目标)里出现、查询里没有的字不能发出去,碰到就换成代码自己的说法。
+- 每次查完记一行 `research_done`:哪种查法(lean、steps、reused、compare)、第几轮、搜索和网页和模型各几次、每段毫秒、输入输出和命中缓存的 token、多少钱。不含查询、网页和网址。
+
 ### 6.2 上下文装配
 
 `buildContext(role, entry)` 按 PRD 5.0.3 的固定顺序拼:角色说明 → 关于你 → 记忆 → 入口带来的对象 → 相关目标情况 → 本次材料 → 本次任务。
@@ -381,6 +399,7 @@ src/pa/attention.ts 是纯函数:判断一条消息要不要问你、问过没�
 
 ### 6.5 进度事件
 
+- 真实版第二轮开始时回到 stage = search,pagesRead 接着往上加;
 - 研究员每次调用完 web-fetch,postToolUse 钩子发一条 job\_progress,stage = search,pagesRead + 1;
 - 开始写作时发 stage = write;开始核对来源时发 stage = verify;
 - 结束时由 job\_done 带出 done 或 failed。
@@ -458,7 +477,7 @@ type ProgressConfirm = { kind: "progress"; goalId: string;
 
 ### 7.2 A2 追踪执行(src/assistant/check.ts)
 
-研究员(只拿 `{query, today}`)→ 一次判断调用(拿研究结果 + 待办或目标的名称、日期)。
+研究员(只拿 `{query, today}`)→ 一次判断调用(拿研究结果 + 待办或目标的名称、日期)。真实版由代码先查,判断和「够不够」在同一次调用里,见 6.1.1。
 
 ```ts
 type CheckOutput = {

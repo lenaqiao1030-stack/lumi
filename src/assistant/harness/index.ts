@@ -12,6 +12,7 @@ export {
   type EvidenceScope,
   type EvidenceStore,
 } from "./evidence.js";
+export type { ResearchMethod, ResearchStats } from "./meter.js";
 export {
   runResearchPipeline,
   type PipelineDeps,

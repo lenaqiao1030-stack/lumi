@@ -8,6 +8,8 @@ import {
   type EvidenceStore,
 } from "./evidence.js";
 import { runWriter, type FailReason } from "./call.js";
+import { runLean } from "./lean.js";
+import { createResearchMeter, type ResearchMeter, type ResearchMethod, type ResearchStats } from "./meter.js";
 import { verifySources } from "./sources.js";
 import {
   addUsage,
@@ -54,7 +56,20 @@ export type PipelineDeps = ResearchDeps & {
   evidenceStore?: EvidenceStore;
   /** 只报告本次研究的数字聚合，不含 query、网页正文、用户或来源标识。 */
   onResearchContextStats?: (stats: ResearchContextAggregate) => void;
+  /** 代码先搜先读、模型一次写出结论，不够才再来一轮。不传就让模型一步步查 */
+  lean?: boolean;
+  /** 每次查完报一次用了多少；只有数字和走了哪条路 */
+  onResearchDone?: (stats: ResearchStats) => void;
+  auditTaskId?: string;
 };
+
+export function reportResearchDone(deps: Pick<PipelineDeps, "onResearchDone">, stats: ResearchStats): void {
+  try {
+    deps.onResearchDone?.(stats);
+  } catch {
+    // 记账失败不影响结果。
+  }
+}
 
 function clockMs(now: () => Date): number {
   try {
@@ -96,8 +111,21 @@ export async function runResearchPipeline<T>(
   deps: PipelineDeps,
 ): Promise<PipelineResult<T>> {
   const started = clockMs(deps.now);
+  const meter = createResearchMeter();
+  const seen: { method: ResearchMethod; rounds: number } = { method: deps.lean === true ? "lean" : "steps", rounds: 1 };
+  const metered: PipelineDeps = {
+    ...deps,
+    meter,
+    model: meter.model(deps.model),
+    search: meter.search(deps.search),
+    ...(deps.writerModel === undefined ? {} : { writerModel: meter.model(deps.writerModel) }),
+  };
+  const done = (result: PipelineResult<T>): PipelineResult<T> => {
+    reportResearchDone(deps, meter.finish({ task: input.task, ...seen, ok: result.ok, pagesRead: result.research?.pages.length ?? 0 }));
+    return result;
+  };
   try {
-    return await runPipeline(input, deps, started);
+    return done(await runPipeline(input, metered, started, meter, seen));
   } catch (error) {
     const detail = error instanceof Error && error.message.length > 0 ? error.message : "流水线失败";
     const usage = emptyUsage();
@@ -111,7 +139,7 @@ export async function runResearchPipeline<T>(
       usage,
       pagesRead: 0,
     });
-    return { ok: false, reason: "model_error", detail, research: null, usage };
+    return done({ ok: false, reason: "model_error", detail, research: null, usage });
   }
 }
 
@@ -119,6 +147,8 @@ async function runPipeline<T>(
   input: PipelineInput<T>,
   deps: PipelineDeps,
   started: number,
+  meter: ResearchMeter,
+  seen: { method: ResearchMethod; rounds: number },
 ): Promise<PipelineResult<T>> {
   const reusable =
     input.reuse === undefined || deps.evidenceStore === undefined
@@ -129,31 +159,15 @@ async function runPipeline<T>(
           query: input.request.query,
           now: deps.now(),
         });
-  const research: Research =
-    reusable === null
-      ? await runResearcher(input.request, {
-          ...deps,
-          onPage: (pagesRead) => {
-            try {
-              deps.onPage?.(pagesRead);
-            } catch {
-              // 页回调失败不中断研究。
-            }
-            notify(deps, { stage: "search", pagesRead });
-          },
-        })
-      : {
-          ok: true,
-          status: "completed",
-          conclusion: "",
-          pages: reusable,
-          searches: 0,
-          usage: emptyUsage(),
-          reused: true,
-          contextStats: emptyToolContextStats(),
-        };
-  reportResearchContext(deps, input.task, research);
-
+  if (reusable !== null) seen.method = "reused";
+  const onPage = (pagesRead: number): void => {
+    try {
+      deps.onPage?.(pagesRead);
+    } catch {
+      // 页回调失败不中断研究。
+    }
+    notify(deps, { stage: "search", pagesRead });
+  };
   const finish = (
     result: PipelineResult<T>,
     pagesRead: number,
@@ -170,6 +184,45 @@ async function runPipeline<T>(
     });
     return result;
   };
+
+  const keepEvidence = async (pages: readonly ResearchPage[], sources: readonly Source[]): Promise<void> => {
+    if (input.reuse === undefined || deps.evidenceStore === undefined) return;
+    await saveVerifiedEvidence({
+      store: deps.evidenceStore,
+      policy: input.reuse,
+      query: input.request.query,
+      now: deps.now(),
+      pages,
+      verifiedSourceIds: sources.map((source) => source.id),
+    });
+  };
+
+  if (reusable === null && deps.lean === true) {
+    const lean = await runLean(input, { ...deps, onPage, onProgress: (progress) => notify(deps, progress) }, meter);
+    seen.rounds = lean.rounds;
+    const { research, usage } = lean;
+    if (!lean.ok) return finish({ ok: false, reason: lean.reason, detail: lean.detail, research, usage }, research.pages.length);
+    await keepEvidence(research.pages, lean.check.sources);
+    return finish({ ok: true, value: lean.value, research, sources: lean.check.sources, usage }, research.pages.length);
+  }
+
+  const research: Research =
+    reusable === null
+      ? await runResearcher(input.request, {
+          ...deps,
+          onPage,
+        })
+      : {
+          ok: true,
+          status: "completed",
+          conclusion: "",
+          pages: reusable,
+          searches: 0,
+          usage: emptyUsage(),
+          reused: true,
+          contextStats: emptyToolContextStats(),
+        };
+  reportResearchContext(deps, input.task, research);
 
   if (!research.ok) {
     return finish(
@@ -225,16 +278,7 @@ async function runPipeline<T>(
     );
   }
 
-  if (input.reuse !== undefined && deps.evidenceStore !== undefined) {
-    await saveVerifiedEvidence({
-      store: deps.evidenceStore,
-      policy: input.reuse,
-      query: input.request.query,
-      now: deps.now(),
-      pages: research.pages,
-      verifiedSourceIds: check.sources.map((source) => source.id),
-    });
-  }
+  await keepEvidence(research.pages, check.sources);
 
   return finish(
     {

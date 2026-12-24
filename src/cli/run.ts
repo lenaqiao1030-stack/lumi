@@ -29,6 +29,7 @@ import type { AppRequest, AppResponse } from "../server/handler.js";
 import type { UndoRegistry } from "../pa/undo.js";
 import type { Store } from "../store/index.js";
 import type { EvidenceStore } from "../assistant/harness/evidence.js";
+import type { ResearchStats } from "../assistant/harness/meter.js";
 import type { ResearchContextAggregate } from "../assistant/harness/pipeline.js";
 import type { ResearchLimits } from "../assistant/harness/researcher.js";
 import type { ToolContextCompactionPolicy } from "../assistant/harness/tool-context.js";
@@ -226,6 +227,10 @@ export interface CliDeps {
   researchLimits?: ResearchLimits;
   /** 仅接收数字聚合，不含 query、网页正文、用户或来源标识。 */
   onResearchContextStats?: (stats: ResearchContextAggregate) => void;
+  /** 代码先查、模型一次写出结论；未传就让模型一步步查。只有真实版传 */
+  leanResearch?: boolean;
+  /** 每次查完报一次用了多少，只有数字 */
+  onResearchDone?: (stats: ResearchStats) => void;
   // 已有测试直接构造 CliDeps。这三项在日报模式使用,提问模式不读取。
   writeFile?: (path: string, content: string) => void;
   readFile?: (path: string) => string | null;

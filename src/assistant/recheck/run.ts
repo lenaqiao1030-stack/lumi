@@ -5,11 +5,13 @@ import { CHECK_ROLE, checkFacts, checkOutputSchema, checkTask, runCheck, type Ch
 import { formatInstruction, runWriter } from "../harness/call.js";
 import { buildContext, type BuiltContext, type ResearchPage } from "../harness/context.js";
 import { canonicalEvidenceUrl } from "../harness/evidence.js";
-import type { PipelineDeps } from "../harness/pipeline.js";
+import { createResearchMeter } from "../harness/meter.js";
+import { reportResearchDone, type PipelineDeps } from "../harness/pipeline.js";
 import { verifySources } from "../harness/sources.js";
+import { nextPageTurn } from "../one-by-one.js";
 import { comparePage, isRelated, isUnreadable, markPage, watchTerms, type PageChange } from "./compare.js";
 import { MAX_PAGES, type PageNote, type RecheckNotes, type WatchNote } from "./notes.js";
-import { htmlLines, plainLines, type PageLine } from "./page-text.js";
+import { bodyLines, type PageLine } from "./page-text.js";
 
 /** 复查一条追踪：先重读上次的网页比对，变了才问一次模型。 */
 
@@ -28,13 +30,6 @@ const ROLE = [
   "只是换了说法或排版，或者和要盯的事无关，填 no_change。",
   "body 只说现在是什么样。",
 ].join("\n");
-
-let line: Promise<void> = Promise.resolve();
-/** 给一页做指纹之前让出一次；几条追踪一起查完时，也是一页一页来 */
-function breathe(): Promise<void> {
-  line = line.then(() => new Promise((resolve) => setTimeout(resolve, 0)));
-  return line;
-}
 
 export interface RecheckOptions {
   searchEveryDays?: number;
@@ -59,10 +54,6 @@ const urlKey = (url: string): string => createHash("sha1").update(canonicalEvide
 const daysBetween = (from: string, to: string): number => Math.round((Date.parse(to) - Date.parse(from)) / DAY_MS);
 const clip = (text: string, max: number): string => Array.from(text).slice(0, max).join("");
 
-function linesOf(body: { text: string; html: boolean }): PageLine[] {
-  return body.html ? htmlLines(body.text) : plainLines(body.text);
-}
-
 function materialOf(item: Item, chars: number): string {
   const take = (lines: readonly string[]): string => {
     const out: string[] = [];
@@ -83,8 +74,12 @@ export async function runRecheck(input: CheckJobInput, deps: PipelineDeps, notes
   const maxBytes = options.maxRequestBytes ?? 8_192;
   const terms = watchTerms(input.query, input.target?.title ?? "");
   const signal = deps.signal ?? new AbortController().signal;
+  const meter = createResearchMeter();
+  let pagesRead = 0;
   const report = (path: "full" | "same" | "changed", run: CheckRun, unpaid = false): CheckRun => {
     options.onResult?.({ path, ok: run.ok, unpaid });
+    // 完整研究自己会报
+    if (path !== "full") reportResearchDone(deps, meter.finish({ task: "check", method: "compare", ok: run.ok, pagesRead }));
     return run;
   };
   const noteOf = (url: string, title: string, lines: readonly PageLine[], at = deps.now()): PageNote => {
@@ -93,8 +88,8 @@ export async function runRecheck(input: CheckJobInput, deps: PipelineDeps, notes
 
   async function read(url: string): Promise<PageLine[] | null> {
     let lines: PageLine[] | null = null;
-    const tool = createWebFetchTool({ fetchImpl: deps.fetchImpl, resolveHost: deps.resolveHost, now: deps.now, onBody: (_url, body) => { lines = linesOf(body); } });
-    const output = await tool.execute({ url }, { runId: input.jobId, signal });
+    const tool = createWebFetchTool({ fetchImpl: deps.fetchImpl, resolveHost: deps.resolveHost, now: deps.now, onBody: (_url, body) => { lines = bodyLines(body); } });
+    const output = await meter.read(() => tool.execute({ url }, { runId: input.jobId, signal }));
     const found = lines as PageLine[] | null;
     return output.isError === true || found === null || isUnreadable(found) ? null : found;
   }
@@ -106,7 +101,7 @@ export async function runRecheck(input: CheckJobInput, deps: PipelineDeps, notes
       ...deps,
       onBody(url, body) {
         deps.onBody?.(url, body);
-        const lines = linesOf(body);
+        const lines = bodyLines(body);
         if (!isUnreadable(lines)) seen.set(canonicalEvidenceUrl(url), { url, lines, at: deps.now() });
       },
     });
@@ -114,7 +109,7 @@ export async function runRecheck(input: CheckJobInput, deps: PipelineDeps, notes
       const read = new Map<string, PageNote>();
       // 一页要算不少：做完一页让出一次，别的请求插得进来
       for (const [key, page] of seen) {
-        await breathe();
+        await nextPageTurn();
         read.set(key, noteOf(page.url, page.url, page.lines, page.at));
       }
       const titles = new Map(run.sources.map((source) => [canonicalEvidenceUrl(source.url), source.title]));
@@ -137,7 +132,6 @@ export async function runRecheck(input: CheckJobInput, deps: PipelineDeps, notes
   const old = watchId === "" ? null : notes.get(watchId);
   if (old === null || old.query !== input.query) return full();
 
-  let pagesRead = 0;
   const now = await Promise.all(old.pages.map(async (page) => {
     const lines = await read(page.url);
     if (lines !== null) {
@@ -165,7 +159,7 @@ export async function runRecheck(input: CheckJobInput, deps: PipelineDeps, notes
   const next: WatchNote = { ...old, checkedAt: at.toISOString(), missedDays: 0, missedOn: null, pages };
 
   if (daysBetween(old.searchedOn, input.today) >= (options.searchEveryDays ?? 3)) {
-    const hits = await deps.search.search(input.query, { maxResults: 5, signal, auditTaskId: input.jobId }).catch((): SearchHit[] | null => null);
+    const hits = await meter.search(deps.search).search(input.query, { maxResults: 5, signal, auditTaskId: input.jobId }).catch((): SearchHit[] | null => null);
     // 没搜成（出错或没额度）就不记日期，下次再搜；比对的结果照样作数
     if (hits !== null) next.searchedOn = input.today;
     const known = new Set([...old.seen, ...old.pages.map((page) => urlKey(page.url))]);
@@ -204,7 +198,7 @@ export async function runRecheck(input: CheckJobInput, deps: PipelineDeps, notes
   }
 
   let unpaid = false;
-  const base = deps.writerModel ?? deps.model;
+  const base = meter.model(deps.writerModel ?? deps.model);
   const model: ModelClient = {
     async complete(request) {
       if (sizeOf(request.system, request.messages) > maxBytes) throw new Error("请求超过上限，没有发出");

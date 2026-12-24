@@ -304,6 +304,8 @@ export async function runServe(deps: CliDeps): Promise<number> {
                 quota,
                 ...capsFor("material"),
                 onResearchContextStats: deps.onResearchContextStats,
+                lean: deps.leanResearch,
+                onResearchDone: deps.onResearchDone,
               }))));
           const result = await execute(input);
           if (!traces.has(`data/traces/${input.jobId}.jsonl`)) {
@@ -344,6 +346,8 @@ export async function runServe(deps: CliDeps): Promise<number> {
                 quota,
                 ...capsFor("material"),
                 onResearchContextStats: deps.onResearchContextStats,
+                lean: deps.leanResearch,
+                onResearchDone: deps.onResearchDone,
               }))));
           const result = await execute(input);
           if (!traces.has(`data/traces/${input.jobId}.jsonl`)) {
@@ -386,6 +390,8 @@ export async function runServe(deps: CliDeps): Promise<number> {
                 quota,
                 ...capsFor("check"),
                 onResearchContextStats: deps.onResearchContextStats,
+                lean: deps.leanResearch,
+                onResearchDone: deps.onResearchDone,
               };
               return recheck === undefined ? runCheckJob(item, checkDeps) : runRecheck(item, checkDeps, recheckNotes, recheck);
             })),

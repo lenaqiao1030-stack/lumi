@@ -101,20 +101,20 @@
 - AC-6:提醒按 3.4,四处写出时刻
 - AC-7:重复按 3.5
 - AC-8:旧版本能读新版本写的数据;不认识的提醒不影响打开页面
-- AC-9:每种说法都在 `evals/chat-cases.json` 里,有期望
+- AC-9:每种说法都在 `evals/agent/chat.json` 里,有期望(P-74 起并进端到端的评测集)
 - AC-10:120 条待办里说第 100 条做完了,能标完成
 - AC-11:和 P-71 合在一起:准时提醒错过了,回来看得到;说做完了,旧的提醒不再出现;撤销后不重复冒出来;不填时间的每天不出提醒
 
 ## 5. 测试要求
 
-- `tests/pa/does-it.test.ts`:AC-1 到 AC-5、AC-10;`tests/pa/does-remind.test.ts`:AC-6 到 AC-8;`tests/store/extras.test.ts`:AC-8;`tests/server/does-it.test.ts`:AC-6 到 AC-8;`tests/assistant/does-prompt.test.ts`:AC-2、AC-3、AC-5、AC-6、AC-10;`tests/eval/chat-cases.test.ts`:AC-9;`tests/cloud/does-away.test.ts`:AC-6、AC-11
+- `tests/pa/does-it.test.ts`:AC-1 到 AC-5、AC-10;`tests/pa/does-remind.test.ts`:AC-6 到 AC-8;`tests/store/extras.test.ts`:AC-8;`tests/server/does-it.test.ts`:AC-6 到 AC-8;`tests/assistant/does-prompt.test.ts`:AC-2、AC-3、AC-5、AC-6、AC-10;`tests/eval/agent-eval.test.ts`:AC-9;`tests/cloud/does-away.test.ts`:AC-6、AC-11
 - 用没改过的旧代码读新版本写的数据,打开每个页面
 - 评测集只检查用例和打分,不调用模型;真的跑一遍要花钱,另外定
 - 授权修改的已有测试:`tests/pa/worker-chat-more.test.ts`(AC-9 第一种情况)、`tests/server/visual-v6.test.ts`(哈希)
 
 ## 6. 涉及文件与依赖
 
-- 新增:`src/pa/acts.ts`、`honest.ts`、`match.ts`、`remind.ts`,`src/store/extras.ts`,`src/eval/chat-cases.ts`,`evals/chat-cases.json`
+- 新增:`src/pa/acts.ts`、`honest.ts`、`match.ts`、`remind.ts`,`src/store/extras.ts`,对话评测集(P-74 并进 `evals/agent/chat.json`)
 - 修改:`src/pa/`(`chat.ts`、`repeat.ts`、`timers.ts`、`undo.ts`、`worker.ts`)、`src/schemas/`、`src/store/index.ts`、`src/assistant/chat.ts`、`src/model/chat-routing.ts`、`src/server/`(`copy.ts`、`pages/about.ts`、`pages/chat.ts`、`pages/todos.ts`)、`src/demo/state.ts`、`public/lumi.js`
 - `docs/design/prd.md`、`docs/design/tech.md`
 - 新依赖:无

@@ -6,6 +6,8 @@ export interface CheckResult {
   name: string;
   pass: boolean;
   detail: string;
+  /** 没过时才有：原来要求的是什么，例如「至少 2 张卡」 */
+  label?: string;
 }
 
 export interface CaseScore {
@@ -180,6 +182,22 @@ function numberTraceRate(item: WriterCase, report: Report | null): number | null
   return found / numbers.length;
 }
 
+/** 要求的是什么，写成一句人话 */
+function labelOf(name: string, expect: WriterCase["expect"]): string {
+  const list = (hosts: readonly string[] | undefined): string => (hosts ?? []).join("、");
+  const labels: Record<string, string> = {
+    minCards: `至少 ${String(expect.minCards)} 张卡`,
+    maxCards: `最多 ${String(expect.maxCards)} 张卡`,
+    forbidText: `不能出现「${list(expect.forbidText)}」`,
+    notConfirmedHosts: `${list(expect.notConfirmedHosts)} 的消息不能写成已确认`,
+    sameCardHosts: `${(expect.sameCardHosts ?? []).map((group) => group.join(" 和 ")).join("；")} 要写在同一张卡里`,
+    forYouHosts: `${list(expect.forYouHosts)} 那张卡要写和你的关系`,
+    noForYouHosts: `${list(expect.noForYouHosts)} 那张卡不写和你的关系`,
+    uncitedHosts: `不能引用 ${list(expect.uncitedHosts)}`,
+  };
+  return labels[name] ?? name;
+}
+
 export function scoreCase(item: WriterCase, report: Report | null, attempts: number): CaseScore {
   const expect = item.expect;
   const checks: CheckResult[] = [];
@@ -195,7 +213,7 @@ export function scoreCase(item: WriterCase, report: Report | null, attempts: num
     id: item.id,
     attempts,
     cards: report?.cards.length ?? 0,
-    checks,
+    checks: checks.map((check) => (check.pass ? check : { ...check, label: labelOf(check.name, expect) })),
     numberTraceRate: numberTraceRate(item, report),
   };
 }
@@ -235,7 +253,8 @@ function formatRate(rate: number | null): string {
 export function formatCaseLine(item: CaseResult): string {
   const passedCount = item.checks.filter((check) => check.pass).length;
   const seconds = (item.durationMs / 1000).toFixed(1);
-  return `${item.id} ${item.status} 写作 ${item.attempts} 次 检查 ${passedCount}/${item.checks.length} 数字 ${formatRate(item.numberTraceRate)} ${seconds} 秒`;
+  const missed = item.checks.filter((check) => !check.pass).map((check) => check.label ?? check.name);
+  return `${item.id} ${item.status} 写作 ${item.attempts} 次 检查 ${passedCount}/${item.checks.length} 数字 ${formatRate(item.numberTraceRate)} ${seconds} 秒${missed.length === 0 ? "" : ` 没过：${missed.join("；")}`}`;
 }
 
 export function formatSummaryLine(summary: EvalSummary): string {

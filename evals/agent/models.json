@@ -1,0 +1,25 @@
+{
+  "models": {
+    "deepseek": {
+      "provider": "deepseek",
+      "baseUrl": "https://api.deepseek.com",
+      "model": "deepseek-flash",
+      "env": { "apiKey": "DEEPSEEK_API_KEY" },
+      "reasoning": "off",
+      "price": { "input": 2, "cachedInput": 0.04, "output": 8 },
+      "priceNote": "元 / 百万 token，按高峰价（工作日 9:00–12:00、14:00–18:00）；其余时段减半",
+      "source": "https://api-docs.deepseek.com/zh-cn/quick_start/pricing",
+      "checkedAt": "2026-12-24"
+    },
+    "kimi": {
+      "provider": "kimi",
+      "env": { "apiKey": "KIMI_API_KEY", "baseUrl": "KIMI_BASE_URL", "model": "KIMI_MODEL" },
+      "reasoning": "low",
+      "price": { "input": 0, "cachedInput": 0, "output": 0 },
+      "priceNote": "会员接口，按 0 元记，不代表线上按量付费的价钱",
+      "source": "会员接口，不按 token 收费",
+      "checkedAt": "2026-12-24"
+    }
+  },
+  "search": { "pricePerCall": 0.03, "source": "specs/P-50-lean-briefing.md 第 55 行；评测里的搜索是录好的，不花钱，只用来折算线上的成本" }
+}

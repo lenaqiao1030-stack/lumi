@@ -1,0 +1,103 @@
+name: agent-eval
+
+# 手动跑对话和检索的评测。仓库公开，日志和结果谁都能看：题目全是编的，密钥只给跑分那一步。
+on:
+  workflow_dispatch:
+    inputs:
+      model:
+        description: "模型"
+        type: choice
+        options: [deepseek, kimi]
+        default: deepseek
+      split:
+        description: "哪一套题（dev 开发集，holdout 留出集）"
+        type: choice
+        options: [dev, holdout]
+        default: dev
+      kind:
+        description: "对话还是检索"
+        type: choice
+        options: [chat, research]
+        default: chat
+      method:
+        description: "检索的查法（lean 线上在用，steps 原来的），对话不看这一项"
+        type: choice
+        options: [lean, steps]
+        default: lean
+      repeat:
+        description: "每条跑几次"
+        type: choice
+        options: ["1", "2", "3"]
+        default: "1"
+      max_cost:
+        description: "最多花几元，不能超过 3"
+        type: string
+        default: "1"
+      failed_from:
+        description: "只重跑哪一次没过的：填那次运行网址里的数字，不填就全跑"
+        type: string
+        required: false
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: agent-eval
+  cancel-in-progress: false
+
+jobs:
+  eval:
+    name: eval
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    environment: kimi-review
+    env:
+      TZ: Asia/Shanghai
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: lts/*
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: previous result
+        if: inputs.failed_from != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FAILED_FROM: ${{ inputs.failed_from }}
+        run: |
+          [[ "$FAILED_FROM" =~ ^[0-9]+$ ]] || { echo "failed_from 只能填数字"; exit 1; }
+          gh run download "$FAILED_FROM" --repo "$GITHUB_REPOSITORY" --name agent-eval --dir previous
+          mv previous/*.json previous.json
+      - name: score
+        env:
+          DEEPSEEK_API_KEY: ${{ inputs.model == 'deepseek' && secrets.DEEPSEEK_API_KEY || '' }}
+          KIMI_API_KEY: ${{ inputs.model == 'kimi' && secrets.KIMI_API_KEY || '' }}
+          KIMI_BASE_URL: ${{ vars.KIMI_BASE_URL }}
+          KIMI_MODEL: ${{ vars.KIMI_MODEL }}
+          MODEL: ${{ inputs.model }}
+          SPLIT: ${{ inputs.split }}
+          KIND: ${{ inputs.kind }}
+          METHOD: ${{ inputs.method }}
+          REPEAT: ${{ inputs.repeat }}
+          MAX_COST: ${{ inputs.max_cost }}
+        run: |
+          args=(--model "$MODEL" --split "$SPLIT" --kind "$KIND" --method "$METHOD" --repeat "$REPEAT" --max-cost "$MAX_COST")
+          if [ -f previous.json ]; then args+=(--only-failed previous.json); fi
+          pnpm -s lumi eval-agent "${args[@]}"
+      - name: summary
+        if: always()
+        run: |
+          for file in evals/results/agent-*.md; do
+            if [ -f "$file" ]; then cat "$file" >> "$GITHUB_STEP_SUMMARY"; fi
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: agent-eval
+          path: evals/results/agent-*
+          if-no-files-found: ignore

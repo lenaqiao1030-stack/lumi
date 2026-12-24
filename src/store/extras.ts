@@ -3,6 +3,7 @@ import type { ExtrasFile } from "../schemas/index.js";
 /**
  * 新的提醒（准时、提前 10 / 30 分钟）和指定星期几，以前的版本读不懂，写进 todos.json 会让它整页打不开。
  * 所以原文件里写以前认识的、最接近的那个，真正的值另存一份；读的时候合起来。
+ * 盯数字的起点和每次的数（watches、runs 的 number）整个另存，原文件里没有这个字段。
  * 退回旧版本后改过的，两边对不上，以原文件为准。
  */
 
@@ -12,9 +13,11 @@ type Json = Record<string, unknown>;
 const LEGACY_REMINDS = new Set(["same_day_0800", "hour_before", "prev_day_2000", "none"]);
 const EARLY = new Set(["at_time", "before_10", "before_30"]);
 
-export const EXTRAS_OF: { readonly [name: string]: "todo_extras" | "event_extras" | undefined } = {
+export const EXTRAS_OF: { readonly [name: string]: "todo_extras" | "event_extras" | "watch_extras" | "run_extras" | undefined } = {
   todos: "todo_extras",
   events: "event_extras",
+  watches: "watch_extras",
+  runs: "run_extras",
 };
 
 function isJson(value: unknown): value is Json {
@@ -54,6 +57,12 @@ export function splitExtras(file: unknown): { file: unknown; extras: ExtrasFile 
     const holder = holderOf(item);
     if (holder === null || typeof item.id !== "string") return item;
     const { remind, repeat } = holder;
+    if ("number" in item) {
+      const { number, ...plain } = item;
+      if (number === undefined) return item;
+      extras.push({ id: item.id, number: number as Extra["number"] });
+      return plain;
+    }
     const extra: Extra = { id: item.id };
     const next: Json = { ...holder };
     if (typeof remind === "string" && legacyRemind(remind) !== remind) {
@@ -79,6 +88,7 @@ export function mergeExtras(file: unknown, extras: ExtrasFile): unknown {
     const extra = byId.get(item.id);
     const holder = holderOf(item);
     if (extra === undefined || holder === null) return item;
+    if (extra.number !== undefined) return { ...item, number: extra.number };
     const next: Json = { ...holder };
     if (extra.remind !== undefined && holder.remind === legacyRemind(extra.remind)) next.remind = extra.remind;
     if (extra.days !== undefined && isJson(holder.repeat) && holder.repeat.days === legacyDays(extra.days)) {

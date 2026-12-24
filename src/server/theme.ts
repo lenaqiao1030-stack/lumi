@@ -197,6 +197,15 @@ main section li { position: relative; }
 main section li:has(> .menu) { padding-right: 2.25rem; }
 main section li > .menu:not([open]) { position: absolute; right: 0; top: 0.6rem; }
 .todo-row .menu { margin-left: 0; }
+/* keep the date label clear of the floating row menu; it wraps when there is no room */
+main section li.todo-row:has(> .menu) { padding-right: 3.25rem; }
+
+/* number records */
+li.figure { padding: 0.35rem 0; }
+.figure > p:first-child { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 0.75rem; margin-bottom: 0.15rem; }
+.figure > p:first-child .muted { font-size: var(--font-size-small); }
+.figure > p:first-child strong { font-size: var(--font-size); font-weight: 600; font-variant-numeric: tabular-nums; }
+.figure > p + p { font-size: var(--font-size-small); color: var(--color-muted); overflow-wrap: anywhere; }
 
 /* goals */
 .goals ul { display: grid; gap: var(--space-sm); }
@@ -227,7 +236,7 @@ details:not(.menu):not(.hint) > summary { color: var(--color-muted); font-size: 
 details:not(.menu):not(.hint) > summary::before { content: "▸"; display: inline-block; width: 1em; transition: transform var(--motion); }
 details:not(.menu):not(.hint)[open] > summary::before { transform: rotate(90deg); }
 .todo-row, .reminder { display: flex; flex-wrap: wrap; gap: 0.6rem; align-items: center; }
-.todo-row > a { color: var(--color-text); }
+.todo-row > a { color: var(--color-text); max-width: calc(100% - 2rem); }
 .todo-row > form { display: flex; }
 .todo-row form .btn-secondary {
   width: 1.3rem; height: 1.3rem; min-height: 0; padding: 0; border-radius: 50%; font-size: 0; color: transparent;

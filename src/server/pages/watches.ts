@@ -10,7 +10,10 @@ import {
   relationLink,
   type LiveWork,
 } from "../../pa/watch-view.js";
+import { nextNumberDay } from "../../pa/number-schedule.js";
+import { DEFAULT_RULES, type Rules } from "../../pa/rules.js";
 import type { Goal, Run, Todo, Watch } from "../../schemas/index.js";
+import { nearLabel } from "../../pa/when.js";
 import { COPY } from "../copy.js";
 import { renderPage } from "./layout.js";
 import { hint, postForm } from "./parts.js";
@@ -22,6 +25,8 @@ export interface WatchesPageInput {
   goals: readonly Goal[];
   runs: readonly Run[];
   live?: LiveWork;
+  /** 盯数字的几天查一次 */
+  every?: Pick<Rules["watch"], "checkAt" | "numberEveryDays">;
   userId: string;
   now: Date;
   csrf: string;
@@ -52,6 +57,13 @@ function watchRecords(watch: Watch, input: WatchesPageInput): string {
   return `<details><summary>${escapeHtml(COPY.watchLog)}</summary><ul>${records.map((row) => recordHtml(row)).join("")}</ul></details>`;
 }
 
+function nextLine(watch: Watch, runs: readonly Run[], input: WatchesPageInput): string {
+  const next = nextNumberDay(watch, runs, input.every ?? DEFAULT_RULES.watch, input.now);
+  if (next === null) return "";
+  const day = nearLabel(next.day, null, input.now);
+  return ` · ${escapeHtml(next.ends ? COPY.numberEnds(day) : COPY.numberNext(day))}`;
+}
+
 function watchRow(watch: Watch, input: WatchesPageInput): string {
   const reason = watch.source === "auto" && watch.reason !== null
     ? `<span>${escapeHtml(COPY.watchReason + watch.reason)}</span>`
@@ -59,7 +71,7 @@ function watchRow(watch: Watch, input: WatchesPageInput): string {
   const link = relationLink(watch, input.todos, input.goals, input.userId);
   const runs = ownRuns(input.runs, watch.id, input.userId);
   const doing = liveLine(input.live ?? NO_LIVE, watch.id, input.now);
-  const line = doing === null ? lookedHtml(latestLine(runs, input.now), latestPage(runs)) : escapeHtml(doing);
+  const line = doing === null ? lookedHtml(latestLine(runs, input.now), latestPage(runs)) + nextLine(watch, runs, input) : escapeHtml(doing);
   const linked = link === null ? "" : ` · <a href="${escapeHtml(link.href)}">${escapeHtml(link.title)}</a>`;
   return `<li><p>${escapeHtml(watch.query)}${reason}</p><p>${line}${linked}</p>${watchMenu(watch, input.csrf)}${watchRecords(watch, input)}</li>`;
 }

@@ -113,6 +113,9 @@ import { newBriefingId, newId } from "./ids.js";
 import { resolveActs } from "./acts.js";
 import { fitWatches, onlyFirstTime, withoutMemory } from "./chat-fix.js";
 import { pickFrom, saysNo, saysYes } from "./said.js";
+import { keepCondition, numberRuleOf } from "./number-rule.js";
+import { restUntil } from "./number-schedule.js";
+import { settleNumber, type FoundReading, type NumberOutcome } from "./number-watch.js";
 import { honestReply, type Claim } from "./honest.js";
 import { sharedWords } from "./match.js";
 import {
@@ -137,7 +140,7 @@ import {
 } from "./material.js";
 import { enqueue, markDone, markFailed, type EnqueueInput } from "./inbox.js";
 import { repeatTimes, repeatToday } from "./repeat.js";
-import { DEFAULT_RULES, type Rules } from "./rules.js";
+import { DEFAULT_RULES, numbersOn, type Rules } from "./rules.js";
 import { duePoints, type DuePoint, type TimerData, type TimerSource } from "./timers.js";
 import {
   GoalTransitionError,
@@ -160,7 +163,7 @@ import { actOnDecision, askOverdue } from "./decide-act.js";
 import { askGoalDue } from "./goal-due.js";
 import { createUndoRegistry, type RestoreItem, type UndoRegistry } from "./undo.js";
 import { normalizeNextChecks } from "./watch-schedule.js";
-import { stoppedNotice } from "./watch-view.js";
+import { hitNoticeId, stoppedNotice } from "./watch-view.js";
 
 const ERROR_CHARS = 500;
 const REPORT_ID = /^\d{4}-\d{2}-\d{2}-ai$/;
@@ -942,6 +945,16 @@ export function createWorker(ctx: WorkerContext): Worker {
     rollWatchSchedule(cursorMs);
   }
 
+  /** 「到了」那条点掉：编号和追踪记录是一对 */
+  function dismissHit(noticeId: string): boolean {
+    const file = readRuns();
+    const run = file.items.find((item) => item.userId === ctx.userId && hitNoticeId(item) === noticeId);
+    if (run?.number === undefined) return false;
+    const number = { ...run.number, seen: true as const };
+    ctx.store.write("runs", runsFileSchema, { version: 1, items: file.items.map((item) => (item.id === run.id ? { ...item, number } : item)) });
+    return true;
+  }
+
   function dismissNotice(noticeId: string, at: string): void {
     const file = readNotices();
     const notice = file.items.find((item) => item.id === noticeId && item.userId === ctx.userId);
@@ -964,6 +977,10 @@ export function createWorker(ctx: WorkerContext): Worker {
     return ctx.store.read("watches", watchesFileSchema, { version: 1, items: [] });
   }
 
+  function numberRest(watch: Watch): string | null {
+    return restUntil(watch, readRuns().items, chatRules().watch, ctx.clock.now());
+  }
+
   function rollWatchSchedule(cursorMs: number): void {
     const file = readWatchesFile();
     const updates = normalizeNextChecks({
@@ -972,6 +989,7 @@ export function createWorker(ctx: WorkerContext): Worker {
       now: ctx.clock.now(),
       cursorMs,
       checkAt: chatRules().watch.checkAt,
+      restUntil: numberRest,
     });
     if (updates.length === 0) return;
     const nextById = new Map(updates.map((item) => [item.id, item.nextCheckAt]));
@@ -1084,6 +1102,7 @@ export function createWorker(ctx: WorkerContext): Worker {
         sources: result.ok ? result.sources : [],
         tokens: result.tokens,
         retryOf,
+        ...(result.ok && result.readings !== undefined ? { readings: result.readings } : {}),
         ...blockedOf(result),
       },
       error,
@@ -1187,7 +1206,7 @@ export function createWorker(ctx: WorkerContext): Worker {
     };
     ctx.store.write("jobs", jobsFileSchema, { version: 1, items: [...jobs.items, job] });
     const input: CheckJobInput = {
-      ...buildCheckInput(watch, readTodos().items, readGoals().items, localDate(now)),
+      ...buildCheckInput(watch, readTodos().items, readGoals().items, localDate(now), numbersOn(chatRules())),
       jobId,
       watchId: watch.id,
       ...(ctx.evidenceUserId === undefined
@@ -1238,6 +1257,11 @@ export function createWorker(ctx: WorkerContext): Worker {
     const today = localDate(now);
     if (current.until !== null && current.until < today) {
       writeWatch({ ...current, status: "ended", endReason: "expired", endedAt: now.toISOString() });
+      return;
+    }
+    const rest = numberRest(current);
+    if (rest !== null) {
+      writeWatch({ ...current, nextCheckAt: rest });
       return;
     }
     const book = chatRules();
@@ -1666,6 +1690,16 @@ export function createWorker(ctx: WorkerContext): Worker {
     return true;
   }
 
+  /** 盯数字的：和起点比，记下新的起点。不是盯数字的，或者查完以前停掉了，返回 null */
+  function countNumber(watchId: string, raw: unknown, now: Date): NumberOutcome | null {
+    const watch = ownActiveWatch(watchId);
+    const rule = watch === null ? null : numberRuleOf(watch.query);
+    if (watch === null || rule === null || !Array.isArray(raw)) return null;
+    const counted = settleNumber(rule, watch.number, raw as FoundReading[], now, localDate(now));
+    if (counted.state !== null) writeWatch({ ...watch, number: counted.state });
+    return counted;
+  }
+
   function handleCheckDone(event: Event): void {
     if (event.type !== "job_done" || event.payload.job !== "check") return;
     const payload = event.payload;
@@ -1693,20 +1727,25 @@ export function createWorker(ctx: WorkerContext): Worker {
       }
       const retryOf = readRetryOf(raw.retryOf);
       const runs = readRuns();
-      const run = materializeCheckRun({
+      const counted = payload.ok ? countNumber(job.targetId, raw.readings, now) : null;
+      const looked = materializeCheckRun({
         userId: ctx.userId,
         watchId: job.targetId,
         jobId: job.id,
         scheduledFor: job.startedAt,
         ok: payload.ok,
-        output: raw.output,
-        sources: raw.sources,
+        output: counted === null ? raw.output : { outcome: counted.outcome, timeChange: null, body: counted.body },
+        sources: counted === null ? raw.sources : readBriefSources(raw.sources)?.filter((source) => source.id === counted.sourceId),
         retryOf,
         createdAt: iso,
         runId: freshRunId(new Set(runs.items.map((item) => item.id))),
       });
+      const run: Run = counted === null || looked.status === "failed" ? looked : { ...looked, number: counted.number };
       ctx.store.write("runs", runsFileSchema, { version: 1, items: [...runs.items, run] });
       replaceJob(finishJob(job, run.status === "ok", tokens, iso));
+      const settled = run.number === undefined ? null : ownActiveWatch(job.targetId);
+      const rest = settled === null ? null : numberRest(settled);
+      if (settled !== null && rest !== null) writeWatch({ ...settled, nextCheckAt: rest });
       if (run.status === "failed" && job.attempt === 1) {
         const watch = ownActiveWatch(job.targetId);
         if (watch !== null) {
@@ -1911,7 +1950,7 @@ export function createWorker(ctx: WorkerContext): Worker {
       return true;
     }
     if (event.type === "notice_dismiss") {
-      dismissNotice(event.payload.noticeId, ctx.clock.now().toISOString());
+      if (!dismissHit(event.payload.noticeId)) dismissNotice(event.payload.noticeId, ctx.clock.now().toISOString());
       succeed(event.id);
       return true;
     }
@@ -2382,7 +2421,7 @@ export function createWorker(ctx: WorkerContext): Worker {
     const asks: { do: ChatAct["do"]; ids: string[] }[] = [];
     const removing: Todo[] = [];
     let ask = false;
-    const steps = resolveActs(acts, said, { userId: ctx.userId, todos: readTodos().items, watches: readWatchesFile().items, goals: readGoals().items, entryId, now });
+    const steps = resolveActs(acts, said, { userId: ctx.userId, todos: readTodos().items, watches: readWatchesFile().items, goals: readGoals().items, entryId, now, numbers: numbersOn(chatRules()) });
     for (const step of steps) {
       if ("text" in step) {
         // 刚在这一句里做完的又说了一遍，不用再说没找到
@@ -2466,7 +2505,7 @@ export function createWorker(ctx: WorkerContext): Worker {
       const once = NO_REPEAT_YET.test(said) && plan.card.repeat === undefined && drafts.length === 1 && !/重复|下一次|这一次|先记/.test(output.reply);
       return { data: plan.card, notes: [...(plan.note === null ? [] : [plan.note]), ...(once ? ["现在还不能按这个频率重复，先记下一次的。"] : [])] };
     });
-    const other = output.card !== null && output.card.kind !== "todo" ? replyCard(output, context, now) : null;
+    const other = output.card !== null && output.card.kind !== "todo" ? replyCard(output, context, said, now) : null;
     const tail = left.length === 0 ? "" : `一次先列 ${String(TODOS_AT_ONCE)} 件，还有${left.map((item) => `「${item.title}」`).join("")}没有列，等这几件定了再跟我说一遍。`;
     if (other !== null || cards.length !== 1) {
       const message = post((other?.text ?? output.reply) + (other?.notes ?? []).join("") + tail, other?.card ?? null);
@@ -2510,7 +2549,7 @@ export function createWorker(ctx: WorkerContext): Worker {
   }
 
   /** 待办以外的卡片。卡片对不上任何东西时没有卡，也不照着模型说「确认后就改」 */
-  function replyCard(output: ChatOutput, context: Message["context"], now: Date): { card: Message["card"]; text: string; notes: string[] } {
+  function replyCard(output: ChatOutput, context: Message["context"], said: string, now: Date): { card: Message["card"]; text: string; notes: string[] } {
     const { card, reply } = output;
     const pending = (kind: string, data: unknown, notes: string[] = []) => ({ card: { kind, status: "pending" as const, data, resultIds: [] }, text: reply, notes });
     if (card === null) return { card: null, text: reply, notes: [] };
@@ -2526,7 +2565,7 @@ export function createWorker(ctx: WorkerContext): Worker {
       const plan = prepareProgressCard(card, readGoals().items, ctx.userId, now);
       return plan === null ? { card: null, text: PROGRESS_MISSING, notes: [] } : pending("progress", plan.card, plan.notes);
     }
-    return pending(card.kind, card);
+    return pending(card.kind, card.kind === "watch" && numbersOn(chatRules()) ? { ...card, query: keepCondition(card.query, said) } : card);
   }
 
   function logAutoBlock(jobId: string, reason: string): void {
@@ -2604,10 +2643,22 @@ export function createWorker(ctx: WorkerContext): Worker {
     enqueueConfirmedWatch(watchesFile.items, planned.watches.items, now);
   }
 
+  /** 已经开始的追踪，卡片上还能点「跌 1% 才说」：只改条件，起点不动 */
+  function changeStarted(messageId: string, query: string | undefined): void {
+    const message = readMessages().items.find((item) => item.id === messageId && item.userId === ctx.userId);
+    if (query === undefined || message?.card?.kind !== "watch" || message.card.status !== "confirmed") return;
+    const card = readWatchCard(message.card.data);
+    const watch = ownActiveWatch(message.card.resultIds[0] ?? null);
+    if (card === null || watch === null) return;
+    writeWatch({ ...watch, query });
+    replaceMessage({ ...message, card: { ...message.card, data: { ...card, query } } });
+  }
+
   function handleCardConfirm(event: Event): void {
     if (event.type !== "card_confirm") return;
     const message = pendingCard(event.payload.messageId);
     if (message === null || message.card === null) {
+      changeStarted(event.payload.messageId, event.payload.edits?.query);
       succeed(event.id);
       return;
     }
@@ -2666,11 +2717,12 @@ export function createWorker(ctx: WorkerContext): Worker {
       return;
     }
     if (message.card.kind === "watch") {
-      const card = readWatchCard(message.card.data);
-      if (card === null) {
+      const drafted = readWatchCard(message.card.data);
+      if (drafted === null) {
         succeed(event.id);
         return;
       }
+      const card = { ...drafted, query: event.payload.edits?.query ?? drafted.query };
       const planned = confirmWatchCard(
         watchesFile,
         card,
@@ -2681,7 +2733,7 @@ export function createWorker(ctx: WorkerContext): Worker {
         todoForWatchConfirm(message),
       );
       ctx.store.write("watches", watchesFileSchema, planned.watches);
-      replaceMessage({ ...message, card: { ...message.card, status: "confirmed", resultIds: planned.resultIds } });
+      replaceMessage({ ...message, card: { ...message.card, status: "confirmed", ...(card.query === drafted.query ? {} : { data: card }), resultIds: planned.resultIds } });
       enqueueConfirmedWatch(watchesFile.items, planned.watches.items, now);
       succeed(event.id);
       return;

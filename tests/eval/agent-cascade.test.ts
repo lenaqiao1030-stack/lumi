@@ -111,6 +111,8 @@ describe("P-76 命令和流水线", () => {
     const [json = "", md = ""] = [...run.files.keys()];
     expect(json).toBe("evals/results/agent-chat-dev-cascade-2026-12-24-01-02-03.json");
     expect((JSON.parse(run.files.get(json) ?? "") as EvalResult).cascade).toEqual({ cheap: "deepseek-flash", main: "main-model", pauses: 0 });
+    expect((JSON.parse(run.files.get(json) ?? "") as EvalResult).numberEveryDays).toBe(1);
+    expect(run.files.get(md)).toContain("LUMI_NUMBER_EVERY_DAYS=1");
     expect(run.files.get(md)).toContain("| 升级率 | 100.0%");
     expect([run.text, ...run.files.values()].join("\n")).not.toMatch(/sk-test/);
   });

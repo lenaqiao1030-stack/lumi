@@ -5,7 +5,7 @@ import { slotToday } from "../pa/timers.js";
 import { createFileStore } from "../store/index.js";
 import type { CloudDb } from "./db.js";
 import type { CloudHandler } from "./http.js";
-import { CLAIM_FILE, SESSION_RULES, claimedByOther, type CloudSession } from "./session.js";
+import { CLAIM_FILE, claimedByOther, sessionRules, type CloudSession } from "./session.js";
 import { readOnly } from "./signals.js";
 
 /**
@@ -41,6 +41,8 @@ export interface RoundOptions {
   crowded?: () => boolean;
   /** 顺便重算这位访客每天那几个数，一天一次；不会抛错 */
   count?: (visitorId: string) => Promise<void>;
+  /** 盯数字的，记到数以后隔几天再查；不传或 0 是不做 */
+  numberEveryDays?: number;
   concurrency?: number;
   visitorMs?: number;
   pollMs?: number;
@@ -56,7 +58,9 @@ export interface DailyRound {
 }
 
 export function createDailyRound(options: RoundOptions): DailyRound {
-  const rules = parseRules(SESSION_RULES).rules;
+  const rules = parseRules(sessionRules(options.numberEveryDays)).rules;
+  /** 每次的数另存一份；要隔几天查时，得先看上次记到没有 */
+  const names = [...CATCH_UP_FILES, ...(rules.watch.numberEveryDays > 1 ? ["watch_extras", "run_extras"] : [])];
   const nowMs = (): number => options.now().getTime();
   const pause = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
   const caring = new Set<string>();
@@ -95,7 +99,7 @@ export function createDailyRound(options: RoundOptions): DailyRound {
 
   async function care(visitorId: string): Promise<void> {
     const read = async () => {
-      const { files } = await options.db.loadVersionedFiles(visitorId, [CLAIM_FILE, ...CATCH_UP_FILES.map((name) => `data/${name}.json`)]);
+      const { files } = await options.db.loadVersionedFiles(visitorId, [CLAIM_FILE, ...names.map((name) => `data/${name}.json`)]);
       const data = readCatchUpData(createFileStore("data", readOnly(files)), "me");
       return { claim: files.get(CLAIM_FILE), owed: (inMinutes: number) => owedToday(data, new Date(nowMs() + inMinutes * MINUTE), rules).length > 0 };
     };

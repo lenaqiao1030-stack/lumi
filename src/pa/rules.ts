@@ -5,6 +5,8 @@ export interface Rules {
     defaultDays: number;
     autoMax: number;
     retryMinutes: number;
+    /** 盯数字的，记到数以后隔几天再查；0 是不做：不记起点、不按天重查、材料旧了也不多查一轮 */
+    numberEveryDays: number;
     blockedCategories: ("health" | "money" | "relationship" | "work" | "study" | "other")[];
   };
   researcher: { maxTurns: number; maxToolCalls: number; maxDurationSec: number; maxTokens: number };
@@ -23,6 +25,11 @@ export interface Rules {
   cost: { dailyTokenCap: number | null };
 }
 
+/** 盯数字的记起点、比大小，和「材料太旧再查一轮」：会多花钱，默认关 */
+export function numbersOn(rules: { watch: Pick<Rules["watch"], "numberEveryDays"> }): boolean {
+  return rules.watch.numberEveryDays > 0;
+}
+
 export const DEFAULT_RULES: Rules = {
   timers: { scanSeconds: 30 },
   watch: {
@@ -30,6 +37,7 @@ export const DEFAULT_RULES: Rules = {
     defaultDays: 14,
     autoMax: 20,
     retryMinutes: 60,
+    numberEveryDays: 0,
     blockedCategories: ["health", "money", "relationship"],
   },
   researcher: { maxTurns: 4, maxToolCalls: 8, maxDurationSec: 180, maxTokens: 200000 },
@@ -82,6 +90,7 @@ const LEAVES: readonly Leaf[] = [
   { path: "watch.defaultDays", valid: isPosInt },
   { path: "watch.autoMax", valid: isPosInt },
   { path: "watch.retryMinutes", valid: isPosInt },
+  { path: "watch.numberEveryDays", valid: isIntIn(0, 7) },
   { path: "watch.blockedCategories", valid: isCategoryList },
   { path: "researcher.maxTurns", valid: isPosInt },
   { path: "researcher.maxToolCalls", valid: isPosInt },

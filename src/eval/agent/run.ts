@@ -6,7 +6,7 @@ import { judgeResearch, type JudgeRecord } from "./judge.js";
 import { createLedger, createMeter, type CallRecord, type Ledger, type Meter, type Price } from "./meter.js";
 import { describeExpect, RULES_VERSION, scoreChat, scoreResearch, type Score } from "./score.js";
 import type { Rescored } from "./rescore.js";
-import { runChatTrial, runResearchTrial, type ChatTrial, type Method, type ResearchTrial } from "./trial.js";
+import { EVAL_NUMBER_EVERY_DAYS, runChatTrial, runResearchTrial, type ChatTrial, type Method, type ResearchTrial } from "./trial.js";
 
 /** 一批题怎么跑：并发、重复、花到上限就停。跑到哪算到哪，结果都留着。 */
 
@@ -42,6 +42,8 @@ export interface EvalResult {
   /** 检索用哪种查法；对话没有这一项 */
   method: Method | null;
   split: Split;
+  /** 跑的时候 LUMI_NUMBER_EVERY_DAYS 是几；加这个开关以前的结果里没有 */
+  numberEveryDays?: number;
   repeat: number;
   maxCost: number;
   spent: number;
@@ -139,7 +141,7 @@ export async function runAgentEval(input: EvalInput): Promise<EvalResult> {
   const place = new Map(ready.map((item, index) => [item.id, index]));
   trials.sort((left, right) => (place.get(left.id) ?? 0) - (place.get(right.id) ?? 0) || left.round - right.round);
   return {
-    version: 1, rules: RULES_VERSION, ...input.head, repeat: input.repeat, maxCost: input.maxCost, spent: ledger.spent(),
+    version: 1, rules: RULES_VERSION, ...input.head, numberEveryDays: EVAL_NUMBER_EVERY_DAYS, repeat: input.repeat, maxCost: input.maxCost, spent: ledger.spent(),
     stopped: trials.some((trial) => trial.status === "unrun"), unanswered: input.cases.filter((item) => item.expect === null).map((item) => item.id), trials,
     ...(input.cascade === undefined ? {} : { cascade: { ...input.cascade.names, pauses } }),
   };

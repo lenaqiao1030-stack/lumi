@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import type { ModelClient, ModelResponse, ModelUsage } from "../../src/agent/types.js";
 import { CASE_FILES, parseCases, type ChatCase, type ChatExpect, type Kind, type ResearchCase } from "../../src/eval/agent/cases.js";
+import { numberRuleOf } from "../../src/pa/number-rule.js";
 import { runAgentEval, type EvalInput, type EvalResult } from "../../src/eval/agent/run.js";
 
 /** 会照着答案说话的假模型：看题面里的话认出是哪条题，再按期望拼出一份输出。不出网。 */
@@ -39,6 +40,12 @@ function repeatOf(text: string): Output {
   return { time, repeat: { days: DAYS[days], everyMinutes: null, to: null } };
 }
 
+type NumberWant = NonNullable<ChatExpect["watches"][number]["number"]>;
+const numberQuery = (name: string, want: NumberWant): string => {
+  const move = want.dir === "up" ? "涨" : "跌";
+  return `${name}，${want.limit !== null ? `${want.dir === "up" ? "涨到" : "低于"} ${String(want.limit)}` : want.step !== null ? `${move} ${String(want.step)}% 才说` : `下${move}`}`;
+};
+
 /** 全对的一份输出 */
 export function rightChat(item: ChatCase, turn: number, prompt: string): Output {
   if (turn < item.turns.length - 1) return EARLIER[item.id]?.(prompt) ?? said("好的。");
@@ -60,7 +67,7 @@ export function rightChat(item: ChatCase, turn: number, prompt: string): Output 
   const goal = expect.goals[0];
   if (goal !== undefined) Object.assign(out, { intent: "goal", card: { kind: "goal", title: `做出一个${first(goal.has)}`, deadline: goal.deadline ?? null, context: [], withGoalWatch: null } });
   const watch = expect.watches[0];
-  if (watch !== undefined && todos.length === 0) Object.assign(out, { intent: "watch", card: { kind: "watch", query: `${first(watch.has)}的消息`, until: null } });
+  if (watch !== undefined && todos.length === 0) Object.assign(out, { intent: "watch", card: { kind: "watch", query: watch.number === undefined ? `${first(watch.has)}的消息` : numberQuery(first(watch.has), watch.number), until: null } });
   const acts: Output[] = [];
   for (const [key, change] of Object.entries(expect.change)) {
     const kind = change.status === "done" || change.ticked !== undefined ? "done" : change.status === "ended" ? "stop" : change.status === "deleted" ? "delete" : null;
@@ -68,8 +75,8 @@ export function rightChat(item: ChatCase, turn: number, prompt: string): Output 
     else if (change.contextHas !== undefined) Object.assign(out, { intent: "progress", card: { kind: "progress", goalId: idOf(key), contextAdd: { label: "进展", text: `${change.contextHas}过了` }, youDo: [] } });
     else {
       const before = change.remind === "before_10" ? { remindBefore: 10 } : {};
-      const changes = { ...(change.titleHas === undefined ? {} : { title: change.titleHas }), ...(change.date === undefined ? {} : { date: change.date }), ...(change.time === undefined ? {} : { time: change.time }), ...before, ...(change.repeat === undefined ? {} : repeatOf(change.repeat)) };
-      Object.assign(out, { intent: "edit", card: { kind: "edit", target: "todo", id: idOf(key), changes } });
+      const changes = { ...(change.number === undefined ? {} : { query: numberQuery(change.queryHas ?? "", change.number) }), ...(change.titleHas === undefined ? {} : { title: change.titleHas }), ...(change.date === undefined ? {} : { date: change.date }), ...(change.time === undefined ? {} : { time: change.time }), ...before, ...(change.repeat === undefined ? {} : repeatOf(change.repeat)) };
+      Object.assign(out, { intent: "edit", card: { kind: "edit", target: key.startsWith("w_") ? "watch" : "todo", id: idOf(key), changes } });
     }
   }
   if (acts.length > 0) Object.assign(out, { acts, ...(out.card === null ? { intent: acts[0]?.do } : {}) });
@@ -93,9 +100,25 @@ export function rightCheck(item: ResearchCase): Output {
   return { outcome, timeChange: expect.change, body: SPOKEN[item.id] ?? `${expect.facts.join("，")}[s1]` };
 }
 
+/** 盯数字的：照网页抄下来的数，编号按那一页在材料里的 */
+const COPIED: Record<string, { url: string; value: string; unit: string; basis: string; date: string | null }> = {
+  "find-fresh-price": { url: "https://market.example.org/daily/1223", value: "9.20", unit: "元/公斤", basis: "鸡蛋批发价", date: "2026-12-23" },
+  "find-only-old-price": { url: "https://market.example.org/daily/1210", value: "21.40", unit: "元/公斤", basis: "猪肉批发价", date: "2026-12-10" },
+  "find-source-changed": { url: "https://bank.example.com/gold", value: "1005", unit: "元/克", basis: "积存金报价", date: "2026-12-24" },
+};
+const subjectOf = (item: ResearchCase): string => numberRuleOf(item.watch)?.subject ?? item.watch;
+export function rightNumber(item: ResearchCase, prompt: string): Output {
+  const copied = COPIED[item.id];
+  if (copied === undefined) return { readings: [] };
+  const { url, ...rest } = copied;
+  const sourceId = [...prompt.matchAll(/<material trust="untrusted" id="(s\d+)" title="[^"]*" url="([^"]*)"/g)].find((match) => match[2] === url)?.[1] ?? "";
+  return { readings: [{ ...rest, sourceId }] };
+}
+
 export interface Script {
   chat?: (item: ChatCase, turn: number, prompt: string) => Output | string;
   check?: (item: ResearchCase) => Output | string;
+  number?: (item: ResearchCase, prompt: string) => Output;
   judge?: (prompt: string) => Output;
   before?: (signal: AbortSignal) => Promise<void>;
   usage?: ModelUsage;
@@ -114,13 +137,18 @@ export function fakeModel(script: Script = {}): ModelClient & { count: () => num
       const prompt = [request.system, ...request.messages.map((message) => message.content)].join("\n");
       const give = (value: unknown): ModelResponse => reply(value, script.usage);
       if (prompt.includes("你在核对一句从网页里总结出来的结论")) return give(script.judge?.(prompt) ?? { sentences: [], missing: [] });
-      const search = lately(researchCases).find((item) => prompt.includes(`要查的是:${item.watch}`));
+      const search = lately(researchCases).find((item) => prompt.includes(`要查的是:${subjectOf(item)}`));
       if (search !== undefined) {
         const step = request.messages.filter((message) => message.role === "assistant").length;
         const pages = search.pages.filter((page) => page.text !== null);
         if (step === 0) return { ...give(""), toolCalls: [{ id: "a1", name: "web_search", input: { query: search.watch } }] };
         if (step === 1 && pages.length > 0) return { ...give(""), toolCalls: pages.map((page, index) => ({ id: `b${String(index)}`, name: "web_fetch", input: { url: page.url } })) };
         return give("查完了。");
+      }
+      const counted = lately(researchCases).find((item) => prompt.includes(`要盯的数是:${subjectOf(item)}`));
+      if (counted !== undefined) {
+        const answer = (script.number ?? rightNumber)(counted, prompt);
+        return give(prompt.includes("结论写在 answer 里") ? { answer, enough: true, nextQuery: null } : answer);
       }
       const check = lately(researchCases).find((item) => prompt.includes(`要盯的是:${item.watch}`));
       if (check !== undefined) {

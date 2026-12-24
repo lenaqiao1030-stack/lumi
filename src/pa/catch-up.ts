@@ -12,6 +12,7 @@ import {
   type Watch,
 } from "../schemas/index.js";
 import type { Store } from "../store/index.js";
+import { restUntil } from "./number-schedule.js";
 import type { Rules } from "./rules.js";
 import { briefSource, slotToday, type DuePoint, type TimerData } from "./timers.js";
 
@@ -80,6 +81,7 @@ export function owedToday(data: CatchUpData, now: Date, rules: Rules): DuePoint[
   const points: DuePoint[] = [];
   for (const watch of data.watches) {
     if (watch.status !== "active" || stoppedToday(watch.id)) continue;
+    if (restUntil(watch, data.runs, rules.watch, now) !== null) continue;
     const jobs = startedToday("check", watch.id);
     if (jobs.length >= MAX_CHECKS) continue;
     const last = newest(data.runs.filter((run) => run.watchId === watch.id));

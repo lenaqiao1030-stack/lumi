@@ -1,5 +1,6 @@
 import type { ZodType } from "zod";
 import type { Source } from "../../schemas/report.js";
+import type { SearchHit } from "../../tools/index.js";
 import type { BuiltContext, ResearchPage } from "./context.js";
 import {
   loadVerifiedEvidence,
@@ -8,9 +9,10 @@ import {
   type EvidenceStore,
 } from "./evidence.js";
 import { runWriter, type FailReason } from "./call.js";
+import { freshNeed, freshRule, type FreshNeed } from "./freshness.js";
 import { runLean } from "./lean.js";
 import { createResearchMeter, type ResearchMeter, type ResearchMethod, type ResearchStats } from "./meter.js";
-import { sourceProblem, verifySources } from "./sources.js";
+import { answerProblem, verifySources } from "./sources.js";
 import {
   addUsage,
   emitTrace,
@@ -29,12 +31,22 @@ export interface PipelineInput<T> {
   writerContext: (pages: ResearchPage[]) => BuiltContext;
   schema: ZodType<T>;
   factFields: (value: T) => { facts: string[]; others: string[] };
+  /** 核对以前,把写得不标准的来源编号改成标准写法 */
+  tidy?: (value: T) => T;
   /** 只有调用方能提供完整 user/target/workflow 隔离键时才启用。 */
   reuse?: EvidenceReusePolicy;
+  /** 要多新。不传就由代码看查询问的是不是「现在怎么样」 */
+  fresh?: FreshNeed | null;
+  /** 上次那一页，先重读它 */
+  prefer?: SearchHit;
+  /** 逐条核对的（盯数字）：写了，但一条都对不上原文。先问便宜的那次据此换一家重答 */
+  mismatched?: (value: T, pages: readonly ResearchPage[]) => boolean;
+  /** 要的东西不在这些网页里：再查一轮 */
+  lacking?: (value: T, pages: readonly ResearchPage[]) => boolean;
 }
 
 export type PipelineResult<T> =
-  | { ok: true; value: T; research: Research; sources: Source[]; usage: Usage }
+  | { ok: true; value: T; research: Research; sources: Source[]; usage: Usage; /** 够不上「现在」：材料最近的是这一天 */ asOf?: string }
   | {
       ok: false;
       reason: FailReason | "research_failed";
@@ -205,7 +217,7 @@ async function runPipeline<T>(
     const { research, usage } = lean;
     if (!lean.ok) return finish({ ok: false, reason: lean.reason, detail: lean.detail, research, usage }, research.pages.length);
     await keepEvidence(research.pages, lean.check.sources);
-    return finish({ ok: true, value: lean.value, research, sources: lean.check.sources, usage }, research.pages.length);
+    return finish({ ok: true, value: lean.value, research, sources: lean.check.sources, usage, ...(lean.asOf === undefined ? {} : { asOf: lean.asOf }) }, research.pages.length);
   }
 
   const research: Research =
@@ -240,10 +252,13 @@ async function runPipeline<T>(
   }
 
   notify(deps, { stage: "write", pagesRead: research.pages.length });
-  const written = await runWriter(input.task, input.writerContext(research.pages), input.schema, {
+  const need = input.fresh === undefined ? freshNeed(input.request.query) : input.fresh;
+  // 发布日期只在问现在怎么样时写，别的查询一个字不多
+  const context = input.writerContext(need === null ? research.pages.map((page) => ({ ...page, published: undefined })) : research.pages);
+  const written = await runWriter(input.task, need === null ? context : { ...context, system: `${context.system}\n${freshRule(need)}` }, input.schema, {
     ...deps,
     model: deps.writerModel ?? deps.model,
-  }, (value) => sourceProblem(input.factFields(value), research.pages));
+  }, (value) => answerProblem(input, value, research.pages));
   const usage = addUsage(research.usage, written.usage);
   if (!written.ok) {
     return finish(
@@ -259,7 +274,8 @@ async function runPipeline<T>(
   }
 
   notify(deps, { stage: "verify", pagesRead: research.pages.length });
-  const check = verifySources(input.factFields(written.value), research.pages);
+  const value = input.tidy?.(written.value) ?? written.value;
+  const check = verifySources(input.factFields(value), research.pages);
   emitTrace(deps.trace, deps.now, {
     type: "source_check",
     task: input.task,
@@ -285,7 +301,7 @@ async function runPipeline<T>(
   return finish(
     {
       ok: true,
-      value: written.value,
+      value,
       research,
       sources: check.sources,
       usage,

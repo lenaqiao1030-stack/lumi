@@ -72,7 +72,17 @@ export function verifySources(
   };
 }
 
-/** 先问便宜的那次用：来源编号对不上，就换一家重写 */
-export function sourceProblem(input: { facts: string[]; others: string[] }, pages: readonly ResearchPage[]): "source_mismatch" | null {
+/** 先问便宜的那次用：和最后那道核对看的是同一份，写法不标准的先改好，免得为 [1] 换一家重答 */
+export function answerProblem<T>(
+  input: { factFields: (value: T) => { facts: string[]; others: string[] }; tidy?: (value: T) => T; mismatched?: (value: T, pages: readonly ResearchPage[]) => boolean },
+  raw: T,
+  pages: readonly ResearchPage[],
+): "source_mismatch" | null {
+  const value = input.tidy?.(raw) ?? raw;
+  return input.mismatched?.(value, pages) === true ? "source_mismatch" : sourceProblem(input.factFields(value), pages);
+}
+
+/** 来源编号对不上，就换一家重写 */
+function sourceProblem(input: { facts: string[]; others: string[] }, pages: readonly ResearchPage[]): "source_mismatch" | null {
   return verifySources(input, pages).ok ? null : "source_mismatch";
 }

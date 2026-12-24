@@ -5,6 +5,7 @@ import { cutReply } from "./cut-reply.js";
 import { dateTable, lateNight } from "./date-table.js";
 import { runAssistant, type CallDeps } from "./harness/call.js";
 import type { ChatJobInput } from "../pa/chat.js";
+import { everyText } from "../pa/number-schedule.js";
 import { chatOutputSchema, type ChatOutput } from "../schemas/chat.js";
 import { isModelBusy, isModelDown } from "../model/busy.js";
 import type { QuotaGate, QuotaStop } from "./quota.js";
@@ -14,6 +15,8 @@ export type ChatResult =
   /** busy：太忙，没接这一句；down：暂时用不了；blocked：被自己的额度拦下；closed：全站停用 */
   | { ok: false; error: string; tokens: number; busy?: true; down?: true; closed?: true; blocked?: QuotaStop };
 
+const NUMBER_EVERY = "reply 里说每天查一次";
+const NUMBER_LINE = `给追踪时，盯的是价格、汇率、票价、排名、人数、温度这类数字的，query 和 watchQuery 写成「哪个数，什么条件」，条件照用户说的写，例如「国际金价，下跌」「上海到成都机票价格，低于 800 元」「国际金价，跌 1% 才说」；用户没说多少就不写数，不替他定，也不多问。以后要改条件，用 edit 改 query。${NUMBER_EVERY}，不说实时。`;
 const ROLE_PROMPT = [
   "你是 Lumi，用户的私人助理。回复用中文，简短，不用感叹号和 emoji。",
   "用户说出想达成的阶段结果时，intent 填 goal，并给出目标确认卡。不替用户拆解目标。要好些天、分好几步才做得成的才是目标；几天内就能做完的一件事是待办，带了「之前」「截止」也是，date 填截止那天。",
@@ -33,6 +36,7 @@ const ROLE_PROMPT = [
   "油价、金价、汇率这类有公开行情的，不问哪个城市、哪一种，直接给追踪卡。",
   "机票、火车票降价能盯，但没说从哪到哪时先问这一句，不说自己盯不了。",
   "用户自己开口要盯的不挑话题：油价、金价、机票降价、某个药的进展都照常给追踪卡，不要因为和健康、钱、感情有关就拒绝。reply 里只说会报查到的公开信息，不给买卖、投资、用药的建议。",
+  NUMBER_LINE,
   "你问过是哪一个、用户接着说出来时，把追踪挂到那件事上：入口对象就是那件待办，给追踪卡；那件待办或目标已在列表里，intent 填 answer，填 autoWatch，todoId 或 goalId 用列表里的编号；和健康、钱、感情有关的不填 autoWatch，改给追踪卡；还没确认、不在列表里，重新给一张填好追踪的确认卡，并在 reply 里说用这张、前一张不用点。前面没有对应的待办或目标，就给追踪卡。",
   "用户要改已有待办或目标的时间、标题、提醒、所属目标，或改一条追踪盯的内容和截止日期时，intent 填 edit，并给出修改确认卡，id 只能用列表或入口对象里的编号，只写要改的字段。追踪、修改和目标一次只给一张卡，这句话里还有别的，在 reply 里说清先办哪件。",
   "用户说一件挂在目标下的事结果如何、进展如何时，那件还在待办列表里就同时填 acts 的 done；intent 填 progress，并给出进展确认卡，youDo 只写用户明确说出的下一步。",
@@ -48,6 +52,12 @@ const ROLE_PROMPT = [
   "没有卡片、也没有填 acts 时，不说自己已经做了什么。",
   "卡片要用户点确认才生效：给出卡片时，reply 里不要说「已记下」「已加入」「已记为待办」「已记到目标」「已开始追踪」，改说确认后会怎样，例如「确认后我就记下」。",
 ].join("\n");
+
+/** 盯数字的那一行，关着时整行不写，提示词和没有它时一个字不差 */
+function rolePrompt(everyDays: number): string {
+  if (everyDays === 0) return ROLE_PROMPT.replace(`${NUMBER_LINE}\n`, "");
+  return ROLE_PROMPT.replace(NUMBER_EVERY, NUMBER_EVERY.replace("每天", everyText(everyDays)));
+}
 
 /** 太多时只列一部分，写明一共几条 */
 function partly(shown: number, total: number | undefined): string[] {
@@ -132,7 +142,7 @@ export async function runChat(input: ChatJobInput, deps: CallDeps & { quota?: Pi
   const callDeps = { ...deps, model, ...(input.auditTaskId === undefined ? {} : { auditTaskId: input.auditTaskId }) };
   const context = buildContext({
     role: "assistant",
-    rolePrompt: ROLE_PROMPT,
+    rolePrompt: rolePrompt(deps.rules.watch.numberEveryDays),
     today: `今天是 ${input.today}(${input.weekday})。\n${dateTable(input.today)}`,
     aboutYou: input.aboutYou,
     memory: [],

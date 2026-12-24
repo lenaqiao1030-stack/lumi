@@ -116,6 +116,8 @@ const envSchema = z.object({
   LUMI_RECHECK_MAX_OUTPUT_TOKENS: z.coerce.number().int().min(200).max(8_192).default(2_000),
   /** 查资料时代码先搜先读、模型一次写出结论；出问题时填 false，退回让模型一步步查 */
   LUMI_LEAN_RESEARCH_ENABLED: z.enum(["true", "false"]).default("true"),
+  /** 盯数字的（金价、票价），记到数以后隔几天再花钱查；没查到数的第二天照样查。0 是不做，和以前一样查；会多花钱，默认不做 */
+  LUMI_NUMBER_EVERY_DAYS: filled(z.number().int().min(0).max(7)).default(0),
   /** 每天 09:00 后替没打开页面的访客看一遍；出问题时填 false，只在打开页面时补 */
   LUMI_DAILY_ROUND_ENABLED: z.enum(["true", "false"]).default("true"),
   /** 剩下的钱少于这么多，就不开始检查、备资料和目标研究 */
@@ -397,6 +399,7 @@ function buildCloud(): CloudHandler | null {
         researchContextCompaction: contextCompaction.policy,
         onResearchContextStats: contextAudit,
         leanResearch: lean,
+        numberEveryDays: env.LUMI_NUMBER_EVERY_DAYS,
         onResearchDone: researchAudit,
         ...(env.LUMI_RECHECK_ENABLED === "false" ? {} : { recheck }),
         quota: createQuotaGate({
@@ -431,7 +434,7 @@ function buildCloud(): CloudHandler | null {
   setInterval(purge, 12 * HOUR).unref();
   setInterval(() => void handler.sweep(), 60_000).unref();
   if (env.LUMI_DAILY_ROUND_ENABLED === "true") {
-    const daily = createDailyRound({ db, lookAfter: (id, work) => handler.lookAfter(id, work), count: (id) => signals.tally(id), now, log, paused: stuck, shaky, crowded: () => pressure.high() || providers.talking() });
+    const daily = createDailyRound({ db, lookAfter: (id, work) => handler.lookAfter(id, work), count: (id) => signals.tally(id), now, log, paused: stuck, shaky, crowded: () => pressure.high() || providers.talking(), numberEveryDays: env.LUMI_NUMBER_EVERY_DAYS });
     round = daily;
     void daily.tick();
     setInterval(() => void daily.tick(), 60_000).unref();
@@ -458,6 +461,7 @@ function buildCloud(): CloudHandler | null {
     search_host: new URL(env.LUMI_SEARCH_BASE_URL).host,
     pricing_policy: moneyCostPolicy?.id ?? null,
     research: lean ? "lean" : "steps",
+    number_every_days: env.LUMI_NUMBER_EVERY_DAYS,
     briefing: env.LUMI_BRIEFING_UTC_HOUR !== undefined,
     // 填了 off、当成没填的变量
     off,

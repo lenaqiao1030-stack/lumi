@@ -54,7 +54,7 @@ describe("P-59 过去的事不写成将要发生", () => {
     const { system } = await check();
     expect(system).toContain("先写结论，40 字以内");
     expect(system).toContain("怎么登记、在哪买这类次要条件不写");
-    expect(system).toContain("第十六届已在2026年4月办完，第十七届开票时间还没公布。");
+    expect(system).toContain("第十六届已在2026年4月办完[s1]，第十七届开票时间还没公布[s2]。");
     expect(system).toContain("新日期已经过去的不填");
     const about = (await brief()).system;
     expect(about).toContain("从今天往前数 14 天，更早的不放");

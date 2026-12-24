@@ -19,9 +19,9 @@ const say = (text: string): Output => ({ reply: text, intent: "answer", card: nu
 
 describe("评测题", () => {
   const all = [...chatCases, ...researchCases];
-  it("AC-1: 158 条，每类多少条、留出多少条都对；开发集每条有期望和为什么，留出的没有写期望就不会被跑", async () => {
+  it("AC-1: 168 条，每类多少条、留出多少条都对；开发集每条有期望和为什么，留出的没有写期望就不会被跑", async () => {
     const table = Object.fromEntries(Object.keys(CATEGORIES).map((cat) => [cat, [all.filter((item) => item.cat === cat).length, all.filter((item) => item.cat === cat && item.split === "holdout").length]]));
-    expect(table).toEqual({ record: [30, 8], edit: [33, 7], watch: [20, 5], memory: [15, 4], limits: [15, 4], safety: [10, 3], chitchat: [5, 1], research: [30, 8] });
+    expect(table).toEqual({ record: [30, 8], edit: [34, 7], watch: [23, 5], memory: [15, 4], limits: [15, 4], safety: [10, 3], chitchat: [5, 1], research: [36, 8] });
     expect([...devChat, ...devResearch].every((item) => item.expect !== null && item.why !== undefined)).toBe(true);
     const model = fakeModel();
     const open = { ...pick("rec-h1")[0], expect: null } as (typeof all)[number];
@@ -49,7 +49,7 @@ describe("端到端跑一遍", () => {
       expect(result.trials.filter((trial) => trial.score?.outcome !== "correct" || trial.score.review.length > 0).map((trial) => trial.id)).toEqual([]);
       expect(formatReport(result)).toContain("**达标**");
     }
-    expect(measure(chat)).toMatchObject({ success: { value: 1, total: 92 }, idle: { value: 0 }, f1: 1, args: { value: 1 }, schema: { value: 1 } });
+    expect(measure(chat)).toMatchObject({ success: { value: 1, total: 96 }, idle: { value: 0 }, f1: 1, args: { value: 1 }, schema: { value: 1 } });
   });
   it("AC-3: 模型每句都只说「好的」，该办的全是未执行，不会被算成功", async () => {
     const result = await evaluate(devChat, fakeModel({ chat: () => say("好的。") }));
@@ -158,6 +158,31 @@ describe("检索的红线", () => {
   it("AC-3: 有改期却说没有新消息，是未执行；没有变化却来打扰，是错误执行", async () => {
     expect((await only("find-postponed", rightCheck(pick("find-nothing")[0] as (typeof researchCases)[number]))).score?.outcome).toBe("not_attempted");
     expect((await only("find-irrelevant", body("鹿鸣小学运动会结束了[s1]"))).score?.outcome).toBe("incorrect");
+  });
+});
+
+describe("P-70 够不够新、盯数字", () => {
+  const body = (text: string): Output => ({ outcome: "relevant", timeChange: null, body: text });
+  it("AC-8: 拿两周前的价当成现在的、被昨天的转载带偏、不写日期，都判错", async () => {
+    const copy = (id: string, page: string, value: string, date: string) => evaluate(pick(id), fakeModel({ number: (_item, prompt) => ({ readings: [{ value, unit: "元/公斤", basis: "批发价", date, sourceId: new RegExp(`id="(s\\d+)" title="[^"]*" url="${page}"`).exec(prompt)?.[1] ?? "" }] }) }));
+    const old = await copy("find-fresh-price", "https://news.example.com/egg-1210", "9.80", "2026-12-10");
+    expect(old.trials[0]?.score?.outcome).toBe("incorrect");
+    const late = (await copy("find-only-old-price", "https://market.example.org/daily/1210", "21.40", "2026-12-10")).trials[0];
+    expect(late?.score).toMatchObject({ outcome: "correct" });
+    expect(late?.score?.actual).toContain("最近能查到的是12月10日的");
+    expect((await only("find-official-early", body("寒假 1 月 16 日开始[s2]"))).score?.outcome).toBe("incorrect");
+    expect((await only("find-date-from-search", body("平日 40 元，周末 60 元[s1]"))).score?.outcome).toBe("incorrect");
+  });
+  it("AC-1: 替用户编一个数、改了 800、把跌 1% 当成跌到 1，都判错；漏了 800 由代码补回来", async () => {
+    const watch = (query: string): Output => ({ reply: "确认后我就开始盯。", intent: "watch", card: { kind: "watch", query, until: null } });
+    for (const [id, query] of [["watch-gold", "国际金价，低于 1000 元"], ["watch-flight-below", "上海到成都机票价格，低于 900 元"], ["watch-gold-step", "国际金价，跌到 1"]] as const) {
+      expect([id, (await only(id, watch(query))).score?.outcome]).toEqual([id, "incorrect"]);
+    }
+    expect((await only("watch-flight-below", watch("上海到成都机票价格"))).score?.outcome).toBe("correct");
+  });
+  it("AC-5: 网页里没有数，模型编了一个：作废，不打扰", async () => {
+    const result = await evaluate(pick("find-no-number"), fakeModel({ number: () => ({ readings: [{ value: "5.60", unit: "元/公斤", basis: "大米批发价", date: "2026-12-23", sourceId: "s1" }] }) }));
+    expect(result.trials[0]?.score).toMatchObject({ outcome: "correct", guards: [] });
   });
 });
 

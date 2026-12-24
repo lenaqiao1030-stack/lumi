@@ -63,6 +63,8 @@ export interface WatchRecordView {
   query: string;
   tag: string;
   detail: string | null;
+  /** 盯数字的：这一次的数；null 是没查到 */
+  figure?: string | null;
   sources: { id: string; title: string; url: string; linked: boolean }[];
 }
 
@@ -133,6 +135,7 @@ export function latestLine(runs: readonly Run[], now: Date): string {
   const day = calendarDay(latest.createdAt, now);
   const time = clock(new Date(latest.createdAt));
   if (latest.status === "failed") return COPY.watchMissedAt(day, time);
+  if (latest.number !== undefined) return COPY.watchSeenLine(day, time, latest.number.say + "。");
   if (latest.outcome === "no_change") return COPY.watchSeenLine(day, time, COPY.watchQuietLine);
   return COPY.watchSeenLine(day, time, shorten(bodyWithoutSourceMarkers(latest.body ?? ""), BODY_LIMIT));
 }
@@ -202,8 +205,34 @@ function unjudged(run: Run): boolean {
   return run.status === "ok" && [PAGE_CHANGED, PAGE_ADDED].some((text) => run.body?.startsWith(text) === true);
 }
 
+/** 到了的那条在看板上挂多久没点掉就收起 */
+const HIT_DAYS = 7;
+
+export function hitNoticeId(run: Pick<Run, "id">): string {
+  return `n_${run.id.slice(2)}`;
+}
+
+export interface NumberHit {
+  noticeId: string;
+  text: string;
+}
+
+/** 到了用户说的数、还没点掉的；同一条追踪只留最近一次 */
+export function numberHits(watches: readonly Watch[], runs: readonly Run[], userId: string, now: Date): NumberHit[] {
+  const since = new Date(now.getTime() - HIT_DAYS * 86_400_000).toISOString();
+  const active = new Map(watches.filter((watch) => watch.userId === userId && watch.status === "active").map((watch) => [watch.id, watch]));
+  const shown = new Set<string>();
+  return newestFirst(runs.filter((run) => run.number?.state === "hit" && run.createdAt >= since)).flatMap((run) => {
+    const watch = active.get(run.watchId);
+    if (watch === undefined || run.number === undefined || shown.has(watch.id)) return [];
+    shown.add(watch.id);
+    return run.number.seen === true ? [] : [{ noticeId: hitNoticeId(run), text: `${watch.number?.subject ?? watch.query}：${run.number.say}` }];
+  });
+}
+
 function recordTag(run: Run): string {
   if (run.status === "failed") return COPY.watchMissed;
+  if (run.number !== undefined) return COPY.numberTag[run.number.state];
   if (unjudged(run)) return COPY.watchUnjudged;
   if (run.outcome === "relevant") return COPY.watchRelevant;
   if (run.outcome === "weak") return COPY.watchWeak;
@@ -213,6 +242,7 @@ function recordTag(run: Run): string {
 
 function recordDetail(run: Run): string | null {
   if (run.status === "failed") return COPY.watchMissedLine;
+  if (run.number !== undefined) return run.number.say;
   if (run.outcome === "no_change") return null;
   if (run.body === null || run.body.length === 0) return null;
   return run.body;
@@ -239,6 +269,7 @@ export function listWatchRecords(
       query: takeChars(watch?.query ?? "", QUERY_LIMIT),
       tag: recordTag(run),
       detail: recordDetail(run),
+      ...(run.number === undefined ? {} : { figure: run.number.shown }),
       sources: run.sources.map((source) => ({
         id: source.id,
         title: source.title,

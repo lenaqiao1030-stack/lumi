@@ -5,7 +5,7 @@ import { CLAIM_FILE } from "../../src/cloud/session.js";
 import { createDemoFetch } from "../../src/demo/web.js";
 import type { Run, Watch } from "../../src/schemas/index.js";
 import { CloudClient, CODE, memoryDb, withCloud, type CloudFixture } from "../helpers/cloud-harness.js";
-import { makeActiveWatch, makeLinkedTodo } from "../helpers/watch-check-harness.js";
+import { makeActiveWatch, makeFailedRun, makeLinkedTodo } from "../helpers/watch-check-harness.js";
 
 const FIRST_DAY = new Date(2026, 11, 21, 10, 0);
 const NEXT_0905 = new Date(2026, 11, 22, 9, 5);
@@ -341,5 +341,42 @@ describe("P-56 每天那一行日志", () => {
     at.later(24 * 60);
     await at.round.tick();
     expect(at.lines.at(-1)).toMatchObject({ failed: 0, finished: true });
+  });
+});
+
+describe("P-70 盯数字的几天查一次", () => {
+  /** 12月21日记过起点；网页和模型都是假的，只数搜了几次 */
+  async function gold(at: World, client: CloudFixture): Promise<string> {
+    await guest(at, client, 0);
+    const id = at.ids[0] ?? "";
+    const from = [{ value: 1012, shown: "1,012", unit: "元/克", basis: "收盘价", site: "gold.example", url: "https://gold.example/a", title: "金价", date: "2026-12-21", at: FIRST_DAY.toISOString() }];
+    const watch = makeActiveWatch({ id: "w_gold00000001", query: "国际金价，下跌", createdAt: FIRST_DAY.toISOString() });
+    const first = makeFailedRun(watch.id, { id: "r_gold00000001", status: "ok", outcome: "weak", body: "起点[s1]", sources: [{ id: "s1", title: "金价", url: "https://gold.example/a" }] as Run["sources"], createdAt: FIRST_DAY.toISOString() });
+    const file = (items: unknown[]): string => JSON.stringify({ version: 1, items });
+    await at.db.saveFiles(id, new Map([
+      ["data/watches.json", file([watch])], ["data/watch_extras.json", file([{ id: watch.id, number: { subject: "国际金价", told: false, from } }])],
+      ["data/runs.json", file([first])], ["data/run_extras.json", file([{ id: first.id, number: { state: "base", shown: "1,012 元/克", say: "起点" } }])],
+    ]));
+    return id;
+  }
+
+  it.each([[3, [0, 0, 1]], [1, [1, 2, 3]]] as const)("AC-13: 填 %i 时每天那一轮：没到日子不搜、不记、不开会话；没记到数的第二天再查", async (numberEveryDays, looked) => {
+    const at = world();
+    const days = new Set<string>();
+    const search = { search: async () => { days.add(at.now.toDateString()); return []; } };
+    await withCloud(async (fixture) => {
+      const id = await gold(at, fixture);
+      const seen: number[] = [];
+      for (const day of [22, 23, 24]) {
+        at.now = new Date(2026, 11, day, 9, 5);
+        await fixture.round.tick();
+        seen.push(days.size);
+        expect(await at.runs(id)).toHaveLength(1 + days.size);
+      }
+      expect(seen).toEqual(looked);
+      at.now = new Date(2026, 11, 25, 9, 5);
+      await fixture.round.tick();
+      expect(days.size).toBe((looked[2] ?? 0) + 1);
+    }, { ...at.options, numberEveryDays, search });
   });
 });

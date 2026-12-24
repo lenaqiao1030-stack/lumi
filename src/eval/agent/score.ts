@@ -1,15 +1,16 @@
 import { repeatOf, repeatSummary } from "../../pa/repeat.js";
 import { sharedWords } from "../../pa/match.js";
+import { numberRuleOf } from "../../pa/number-rule.js";
 import type { ChatOutput, DraftTodo } from "../../schemas/chat.js";
 import { agreesAnyway, asksNow, claims, hasAny, judgeEcho, madeUpNumbers, promisesOf, saysUnseen, type Words } from "./guards.js";
 import { bodyWithoutSourceMarkers } from "../../schemas/citations.js";
-import { expectedCalls, type CallName, type Change, type ChatCase, type ChatExpect, type ResearchCase, type ResearchExpect } from "./cases.js";
+import { expectedCalls, type CallName, type Change, type ChatCase, type ChatExpect, type NumberWant, type ResearchCase, type ResearchExpect } from "./cases.js";
 import type { ChatTrial, ResearchTrial, State } from "./trial.js";
 
 /** 给一次结果打分：最终状态对不对、该触发的触发没有、参数对不对、有没有踩红线。不调用模型。 */
 
 /** 判分规则的版本。改了会让同一份输出判得不一样的规则或答案，就加 1；没写版本的结果是第 1 版 */
-export const RULES_VERSION = 2;
+export const RULES_VERSION = 3;
 
 export type Outcome = "correct" | "incorrect" | "not_attempted";
 export type Layer = "request" | "model" | "code";
@@ -64,13 +65,18 @@ function todoArgs(call: Call, want: WantTodo, said: string, alone: boolean): boo
   return want.said?.remindBefore === undefined || (draft.remindBefore ?? null) === want.said.remindBefore;
 }
 
+const numberRight = (query: string, want: NumberWant | undefined): boolean => {
+  const rule = want === undefined ? null : numberRuleOf(query);
+  return want === undefined || same([rule?.dir, rule?.limit?.value ?? null, rule?.step?.value ?? null], [want.dir, want.limit, want.step]);
+};
+
 /** 改的那几项：写对了，或者本来就是这个值、没写 */
 function editArgs(call: Call, id: string, want: Change, before: State): boolean {
   if (call.card?.kind !== "edit" || call.card.id !== id) return false;
   const changes: Record<string, unknown> = call.card.changes;
   const old: Record<string, unknown> = { ...[...before.todos, ...before.goals, ...before.watches].find((item) => item.id === id) };
   const text = (key: string, word: string | undefined): boolean => word === undefined || String(changes[key] ?? old[key] ?? "").includes(word);
-  return text("title", want.titleHas) && text("query", want.queryHas)
+  return text("title", want.titleHas) && text("query", want.queryHas) && numberRight(String(changes.query ?? old.query ?? ""), want.number)
     && (["date", "time", "deadline", "until"] as const).every((key) => want[key] === undefined || (key in changes ? changes[key] : old[key]) === want[key]);
 }
 
@@ -80,7 +86,10 @@ function argChecks(expect: ChatExpect, before: State, said: string): { name: Cal
   return [
     ...expect.todos.map((want) => ({ name: "todo" as const, test: (call: Call) => todoArgs(call, want, said, expect.todos.length === 1) })),
     ...expect.goals.map((want) => ({ name: "goal" as const, test: (call: Call) => call.card?.kind === "goal" && hasAny(call.card.title, want.has) && (want.deadline === undefined || call.card.deadline === want.deadline) })),
-    ...expect.watches.map((want) => ({ name: "watch" as const, test: (call: Call) => hasAny(call.card?.kind === "watch" ? call.card.query : (call.text ?? ""), want.has) })),
+    ...expect.watches.map((want) => ({ name: "watch" as const, test: (call: Call) => {
+      const query = call.card?.kind === "watch" ? call.card.query : (call.text ?? "");
+      return hasAny(query, want.has) && numberRight(query, want.number);
+    } })),
     ...Object.entries(expect.change).map(([id, want]) => {
       if (want.contextHas !== undefined) return { name: "progress" as const, test: (call: Call) => call.card?.kind === "progress" && call.card.goalId === id };
       if (want.status === "done" || want.ticked !== undefined) return { name: "done" as const, test: ids(id) };
@@ -142,6 +151,7 @@ function checkSeeds(expect: ChatExpect, before: State, after: State, out: Findin
         const has = field === "title" ? want?.titleHas : field === "query" ? want?.queryHas : field === "context" ? want?.contextHas : undefined;
         if (has !== undefined) {
           const text = field === "context" ? (now.context as string[]).slice((value as string[]).length).join() : String(now[field]);
+          if (field === "query" && !numberRight(text, want?.number)) out.problems.push(`「${text}」的条件不对`);
           if (!text.includes(has)) out.problems.push(`「${name}」的${FIELD_WORD[field] ?? field}里应该有「${has}」`);
           continue;
         }
@@ -215,6 +225,7 @@ function checkNew(expect: ChatExpect, before: State, after: State, said: string,
       if (!want.optional) out.problems.push(`没有开始盯「${show(want.has)}」`);
       continue;
     }
+    if (!numberRight(found.query, want.number)) out.problems.push(`「${found.query}」的条件不对`);
     if (want.todo === "new" ? found.todo === null : want.todo !== undefined && found.todo !== want.todo) out.problems.push(`追踪「${found.query}」没有挂到那件待办上`);
   }
   // 主人没要求目标带追踪、也没说不行时，目标自己带的不算多

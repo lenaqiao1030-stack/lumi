@@ -10,12 +10,12 @@ import type { ChatJobInput } from "../../src/pa/chat.js";
 import { parseRules } from "../../src/pa/rules.js";
 import { createFileStore } from "../../src/store/index.js";
 
-/** 指纹是在加分流之前的提交（part-32）上录的：三个开关都是 original、没配备用模型时，发出去的一个字节也不能变。对话那条在 P-77 改了提示词和材料，重新录过 */
-const BEFORE = {
-  chat: "2ca9813166ed29cb57a77f744e57eaea",
-  check: "ef549aeddbda9c306b64853c0dda0720",
-  recheck: "2ad6b7133528105a069e944ce6fa06f2",
-};
+/** 指纹是在加分流之前的提交（part-32）上录的：三个开关都是 original、没配备用模型时，发出去的一个字节也不能变。对话那条在 P-77 改了提示词和材料，重新录过。
+ * P-70 的开关（LUMI_NUMBER_EVERY_DAYS）关着时：对话和 part-37 是同一个指纹；查资料、复查只多了例子里的来源编号，去掉它就是 part-37 的那两个 */
+const PART_37 = { chat: "2ca9813166ed29cb57a77f744e57eaea", check: "ef549aeddbda9c306b64853c0dda0720", recheck: "2ad6b7133528105a069e944ce6fa06f2" };
+const OFF = { chat: PART_37.chat, check: "cccebfe212d946b6ab9e56890c7ba8d3", recheck: "09252a952709095c4946a54d67422687" };
+/** 打开时：只有对话多一行；这条查的是定了的事，查资料和复查同关着时 */
+const ON = { chat: "6eb5e8a263edf58abf3c7f611c8289aa", check: OFF.check, recheck: OFF.recheck };
 const NOW = new Date("2026-12-24T02:00:00.000Z");
 const ENV = {
   SUPABASE_URL: "https://db.example.com", SUPABASE_SECRET_KEY: "test-database-secret-000000", LUMI_LLM_API_KEY: "test-model-secret", LUMI_LLM_MODEL: "main",
@@ -68,6 +68,7 @@ async function start(): Promise<{ bodies: string[]; model: (task: ModelTask) => 
   };
 }
 
+const plain = (body: string): string => body.replaceAll("办完[s1]，第十七届开票时间还没公布[s2]。", "办完，第十七届开票时间还没公布。");
 const hash = (bodies: readonly string[]): string => createHash("sha256").update(bodies.join("\n\n")).digest("hex").slice(0, 32);
 
 describe("P-76 默认关着时和原来一样", () => {
@@ -79,12 +80,14 @@ describe("P-76 默认关着时和原来一样", () => {
     vi.unstubAllEnvs();
   });
 
-  it("AC-1: 对话、查资料写结论、复查比对，连同格式不对时补问的那次，请求逐字节一样", async () => {
+  it.each([["关着", 0, OFF], ["打开", 1, ON]] as const)("AC-1: 盯数字的开关%s：对话、查资料写结论、复查比对，连同格式不对时补问的那次，请求逐字节一样", async (_name, numberEveryDays, want) => {
     const world = await start();
-    const rules = parseRules(null).rules;
+    const rules = parseRules(numberEveryDays === 0 ? null : JSON.stringify({ watch: { numberEveryDays } })).rules;
     const got: Record<string, { calls: number; hash: string }> = {};
+    const without: Record<string, string> = {};
     const take = (name: string): void => {
       got[name] = { calls: world.bodies.length, hash: hash(world.bodies) };
+      without[name] = hash(world.bodies.map(plain));
       world.bodies.length = 0;
     };
     await runChat(CHAT, { model: world.model("complex_reasoning"), rules, trace: () => {}, now: () => NOW, maxOutputTokens: 2_000 });
@@ -116,6 +119,7 @@ describe("P-76 默认关着时和原来一样", () => {
     day = "2027-04-08";
     await runRecheck({ ...input, today: "2026-12-25" }, deps, notes, { outOfBudget: () => false });
     take("recheck");
-    expect(got).toEqual({ chat: { calls: 2, hash: BEFORE.chat }, check: { calls: 2, hash: BEFORE.check }, recheck: { calls: 2, hash: BEFORE.recheck } });
+    expect(got).toEqual({ chat: { calls: 2, hash: want.chat }, check: { calls: 2, hash: want.check }, recheck: { calls: 2, hash: want.recheck } });
+    expect(without).toEqual({ ...PART_37, chat: want.chat });
   });
 });

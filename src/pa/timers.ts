@@ -53,7 +53,7 @@ function shiftDays(date: string, days: number): string | null {
   return `${utc.getUTCFullYear()}-${month}-${day}`;
 }
 
-function atLocal(date: string, time: string): number | null {
+export function atLocal(date: string, time: string): number | null {
   const day = DATE.exec(date);
   const clock = CLOCK.exec(time);
   if (day === null || clock === null) return null;

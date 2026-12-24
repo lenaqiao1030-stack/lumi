@@ -3,6 +3,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { runChat } from "../assistant/chat.js";
 import { withQuota } from "../assistant/quota.js";
+import { runNumberCheck } from "../assistant/number-check.js";
 import { createRecheckNotes, runRecheck } from "../assistant/recheck/index.js";
 import { runCheck as runCheckJob, type CheckJobInput, type CheckRun } from "../assistant/check.js";
 import {
@@ -392,6 +393,13 @@ export async function runServe(deps: CliDeps): Promise<number> {
                 lean: deps.leanResearch,
                 onResearchDone: deps.onResearchDone,
               };
+              // 盯数字的每次都重新搜当天的，不走「网页没变就不问」
+              if (item.number !== undefined) {
+                return runNumberCheck({ ...item, number: item.number }, checkDeps).then((run) => {
+                  recheck?.onResult?.({ path: "full", ok: run.ok, unpaid: false });
+                  return run;
+                });
+              }
               return recheck === undefined ? runCheckJob(item, checkDeps) : runRecheck(item, checkDeps, recheckNotes, recheck);
             })),
             input,

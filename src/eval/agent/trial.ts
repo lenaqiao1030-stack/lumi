@@ -1,7 +1,9 @@
 import { createHash } from "node:crypto";
 import { runChat } from "../../assistant/chat.js";
 import { runCheck } from "../../assistant/check.js";
-import { SESSION_OUTPUT_TOKENS, SESSION_RESEARCH_LIMITS, SESSION_RULES } from "../../cloud/session.js";
+import { runNumberCheck } from "../../assistant/number-check.js";
+import { numberRuleOf } from "../../pa/number-rule.js";
+import { SESSION_OUTPUT_TOKENS, SESSION_RESEARCH_LIMITS, sessionRules } from "../../cloud/session.js";
 import { localDate } from "../../pa/clock.js";
 import { enqueue, type EnqueueInput } from "../../pa/inbox.js";
 import { insertMemory, loadForModel } from "../../pa/memory-md.js";
@@ -18,6 +20,8 @@ import { createMemoryStore, type Store } from "../../store/index.js";
 import type { ModelTask } from "../../model/index.js";
 import type { SearchProvider } from "../../tools/index.js";
 import type { ChatCase, ResearchCase } from "./cases.js";
+import type { PipelineDeps } from "../../assistant/harness/pipeline.js";
+import { siteOf } from "../../assistant/harness/lean-pages.js";
 import type { Meter } from "./meter.js";
 
 /**
@@ -27,7 +31,9 @@ import type { Meter } from "./meter.js";
 
 const USER = "eval";
 const EMPTY = { version: 1 as const, items: [] };
-const { rules } = parseRules(SESSION_RULES);
+/** 题跑的是打开盯数字以后的样子（LUMI_NUMBER_EVERY_DAYS=1）；线上默认是 0 */
+export const EVAL_NUMBER_EVERY_DAYS = 1;
+const { rules } = parseRules(sessionRules(EVAL_NUMBER_EVERY_DAYS));
 
 type TodoState = Pick<Todo, "title" | "date" | "time" | "remind" | "status"> & { id: string; repeat: string | null; goal: string | null; ticked: number };
 type WatchState = Pick<Watch, "query" | "until" | "status"> & { id: string; todo: string | null; goal: string | null };
@@ -269,11 +275,13 @@ export async function runResearchTrial(item: ResearchCase, meter: Meter, signal:
   const app = boot(item.now, {
     async runCheck(input, hooks) {
       const [model, writerModel, recheckModel] = [modelFor("research"), modelFor("final_writing"), modelFor("structured_parse")];
-      const result = await runCheck(input, {
+      const deps: PipelineDeps = {
         model, writerModel, recheckModel, search, fetchImpl, resolveHost: () => Promise.resolve(["93.184.215.14"]), rules, trace: () => undefined, now: app.now,
         signal: hooks?.signal === undefined ? signal : AbortSignal.any([signal, hooks.signal]),
         lean: method === "lean", limits: SESSION_RESEARCH_LIMITS, researchOutputTokens: SESSION_OUTPUT_TOKENS.research, maxOutputTokens: SESSION_OUTPUT_TOKENS.check,
-      });
+      };
+      // 和线上一样：盯数字的走自己的查法
+      const result = await (input.number === undefined ? runCheck(input, deps) : runNumberCheck({ ...input, number: input.number }, deps));
       if (result.ok) output = result.output;
       else error = result.error;
       return result;
@@ -284,7 +292,9 @@ export async function runResearchTrial(item: ResearchCase, meter: Meter, signal:
   const todo = item.todo === undefined ? null : seedTodo(item.todo, 0, real, iso);
   const watch = seedWatch({ id: real("w_watch"), query: item.watch, todoId: todo?.id ?? null }, iso);
   store.write("todos", todosFileSchema, { version: 1, items: todo === null ? [] : [todo] });
-  store.write("watches", watchesFileSchema, { version: 1, items: [watch] });
+  store.write("watches", watchesFileSchema, { version: 1, items: [item.known === undefined ? watch : { ...watch, number: {
+    subject: numberRuleOf(item.watch)?.subject ?? item.watch, told: false, from: [{ ...item.known, site: siteOf(item.known.url), at: iso }],
+  } }] });
   const started = performance.now();
   app.worker.enqueueTimer({ kind: "watch", targetId: watch.id, scheduledFor: app.now().toISOString() });
   await app.settle();

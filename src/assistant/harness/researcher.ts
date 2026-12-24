@@ -7,6 +7,7 @@ import { createWebFetchTool, createWebSearchTool, type FetchDeps, type WebSearch
 import { z } from "zod";
 import type { QuotaGate, SpendPlan } from "../quota.js";
 import type { ResearchPage } from "./context.js";
+import { publishedDate } from "./freshness.js";
 import { canonicalEvidenceUrl, compactEvidencePages, substantiveEvidenceCount } from "./evidence.js";
 import {
   compactConsumedToolContext,
@@ -197,6 +198,7 @@ export async function runResearcher(request: unknown, deps: ResearchDeps): Promi
   const pages: ResearchPage[] = [];
   const seen = new Set<string>();
   const titles = new Map<string, string>();
+  const published = new Map<string, string | null>();
   const successfulQueries = new Set<string>();
   const successfulFetches = new Set<string>();
   let searches = 0;
@@ -221,6 +223,7 @@ export async function runResearcher(request: unknown, deps: ResearchDeps): Promi
       const hits = await deps.search.search(text, opts);
       searches += 1;
       rememberTitles(titles, hits);
+      for (const hit of hits) published.set(canonicalEvidenceUrl(hit.url), publishedDate(hit.publishedAt, today));
       return hits;
     },
   };
@@ -333,6 +336,7 @@ export async function runResearcher(request: unknown, deps: ResearchDeps): Promi
         title,
         url,
         text: clipChars(stripFetchHeader(output.content), PAGE_CHARS),
+        published: published.get(key) ?? null,
       },
     ]);
     if (compacted.length === pages.length) return;

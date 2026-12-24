@@ -70,6 +70,7 @@ describe("P-43 启动日志", () => {
       search_host: "search.example.com",
       pricing_policy: "price-table-1",
       research: "lean",
+      number_every_days: 0,
       briefing: false,
       off: [],
     });
@@ -87,6 +88,18 @@ describe("P-43 启动日志", () => {
     expect(config(await start({ LUMI_LEAN_RESEARCH_ENABLED: "true" }))).toMatchObject({ research: "lean" });
     vi.restoreAllMocks();
     expect(config(await start({ LUMI_LEAN_RESEARCH_ENABLED: "false" }))).toMatchObject({ research: "steps" });
+  });
+
+  it("P-70 AC-13: 盯数字的几天查一次：不填、填 0 或 off 是不做，能填到 7，日志写明；填错了说出是哪个", async () => {
+    expect(config(await start({ LUMI_NUMBER_EVERY_DAYS: "3" }))).toMatchObject({ number_every_days: 3 });
+    for (const off of ["0", "off"]) {
+      vi.restoreAllMocks();
+      expect(config(await start({ LUMI_NUMBER_EVERY_DAYS: off }))).toMatchObject({ number_every_days: 0 });
+    }
+    for (const bad of ["-1", "8", "1.5", "三", ""]) {
+      vi.restoreAllMocks();
+      expect((await start({ LUMI_NUMBER_EVERY_DAYS: bad })).join("")).toContain("不合法：LUMI_NUMBER_EVERY_DAYS");
+    }
   });
 
   it("AC-16: 开了备用模型和早报时一起写明；价格没配齐时编号是空的", async () => {

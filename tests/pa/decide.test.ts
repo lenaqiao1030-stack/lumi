@@ -72,11 +72,10 @@ describe("P-45 要你定的事怎么算", () => {
     expect([nearLabel("2026-12-20", null, NOW), nearLabel("2026-12-24", "14:00", NOW), nearLabel("2026-12-28", null, NOW)]).toEqual(["昨天", "周四 14:00", "12月28日"]);
   });
 
-  it("AC-4: 每天上限对过期同样有效;时间变更没回答时不出过期", () => {
-    const many = Array.from({ length: DEFAULT_RULES.decide.dailyMax + 1 }, (_, index) => late({ id: `t_late0000000${String(index)}`, order: index, date: "2026-12-10" }));
+  it("AC-4: 过期的有几件问几件;时间变更没回答时不出过期", () => {
+    const many = Array.from({ length: 30 }, (_, index) => late({ id: `t_late000000${String(index).padStart(2, "0")}`, order: index, date: "2026-12-10" }));
     const made = drafts(many);
-    expect(made.filter((item) => item.status === "shown")).toHaveLength(DEFAULT_RULES.decide.dailyMax);
-    expect(made.at(-1)?.status).toBe("queued");
+    expect(made.filter((item) => item.status === "shown")).toHaveLength(30);
     expect(drafts([late()], [card()])).toEqual([]);
   });
 

@@ -11,7 +11,6 @@ export interface Rules {
   assistant: { timeoutSec: number; historyMessages: number; slowHintSec: number };
   writer: { timeoutSec: number; maxTokens: number };
   model: { repairRetries: number };
-  decide: { dailyMax: number; urgentHours: number };
   ready: { autoHideHours: number };
   trim: { idleDays: number };
   overdue: { askAfterDays: number; at: string };
@@ -37,7 +36,6 @@ export const DEFAULT_RULES: Rules = {
   assistant: { timeoutSec: 90, historyMessages: 20, slowHintSec: 10 },
   writer: { timeoutSec: 180, maxTokens: 100000 },
   model: { repairRetries: 1 },
-  decide: { dailyMax: 10, urgentHours: 48 },
   ready: { autoHideHours: 24 },
   trim: { idleDays: 7 },
   overdue: { askAfterDays: 1, at: "09:00" },
@@ -95,8 +93,6 @@ const LEAVES: readonly Leaf[] = [
   { path: "writer.timeoutSec", valid: isPosInt },
   { path: "writer.maxTokens", valid: isPosInt },
   { path: "model.repairRetries", valid: isIntIn(0, 3) },
-  { path: "decide.dailyMax", valid: isPosInt },
-  { path: "decide.urgentHours", valid: isPosInt },
   { path: "ready.autoHideHours", valid: isPosInt },
   { path: "trim.idleDays", valid: isPosInt },
   { path: "overdue.askAfterDays", valid: isPosInt },
@@ -124,7 +120,6 @@ function copyRules(rules: Rules): Rules {
     assistant: { ...rules.assistant },
     writer: { ...rules.writer },
     model: { ...rules.model },
-    decide: { ...rules.decide },
     ready: { ...rules.ready },
     trim: { ...rules.trim },
     overdue: { ...rules.overdue },

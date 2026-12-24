@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { CheckRun } from "../../src/assistant/check.js";
 import { visibleSuggestions } from "../../src/pa/attention.js";
 import { localDate } from "../../src/pa/clock.js";
-import { DEFAULT_RULES } from "../../src/pa/rules.js";
+import { parseRules } from "../../src/pa/rules.js";
 import { renderSuggestionSection } from "../../src/server/pages/board.js";
 import {
   suggestionSchema,
@@ -73,17 +73,6 @@ async function finishWatch(live: WatchCheckHarness, watchId: string): Promise<vo
   await live.worker.runOnce();
   await flushMicrotasks();
   await live.worker.runOnce();
-}
-
-function dayAfter(isoDate: string): string {
-  const parts = isoDate.split("-").map(Number);
-  const year = parts[0] ?? 0;
-  const month = parts[1] ?? 1;
-  const day = parts[2] ?? 1;
-  const utc = new Date(Date.UTC(year, month - 1, day + 1));
-  const nextMonth = String(utc.getUTCMonth() + 1).padStart(2, "0");
-  const nextDay = String(utc.getUTCDate()).padStart(2, "0");
-  return `${String(utc.getUTCFullYear())}-${nextMonth}-${nextDay}`;
 }
 
 describe("worker suggestions", () => {
@@ -202,7 +191,7 @@ describe("worker suggestions", () => {
     }
   });
 
-  it("AC-5: 今天已有 10 张待确认卡时,不紧急的排到明天,第二天出现在看板上", async () => {
+  it("AC-5: 今天已有 10 张待确认卡时,不紧急的也当天出现在看板上", async () => {
     const live = bootWatchCheck({
       real: NOW,
       runCheck: async () => relevant("2027-06-02", "11:00", "明年才改[s1]"),
@@ -214,32 +203,13 @@ describe("worker suggestions", () => {
     live.store.write("suggestions", suggestionsFileSchema, { version: 1, items: many("time_change", 10) });
     await finishWatch(live, watch.id);
     const created = suggestionsOf(live).find((item) => item.todoId === todo.id);
-    const tomorrow = dayAfter(localDate(NOW));
-    expect(created).toMatchObject({ status: "queued", queuedFor: tomorrow });
-    expect(visibleSuggestions(suggestionsOf(live), [todo], USER, localDate(NOW)).some((item) => item.id === created?.id)).toBe(false);
-    const later = new Date(2026, 11, 17, 9, 0, 0, 0);
-    const html = renderSuggestionSection({
-      suggestions: suggestionsOf(live),
-      todos: [todo],
-      runs: [],
-      userId: USER,
-      now: later,
-      csrf: "csrf",
-    });
-    expect(html).toContain("Lumi 的建议");
+    expect(created).toMatchObject({ status: "shown", queuedFor: null, shownAt: NOW.toISOString() });
+    expect(visibleSuggestions(suggestionsOf(live), [todo], USER, localDate(NOW)).some((item) => item.id === created?.id)).toBe(true);
+    const html = renderSuggestionSection({ suggestions: suggestionsOf(live), todos: [todo], runs: [], userId: USER, now: NOW, csrf: "csrf" });
     expect(html).toContain("明年才改");
-    const todayHtml = renderSuggestionSection({
-      suggestions: suggestionsOf(live),
-      todos: [todo],
-      runs: [],
-      userId: USER,
-      now: NOW,
-      csrf: "csrf",
-    });
-    expect(todayHtml).not.toContain("明年才改");
   });
 
-  it("AC-6: 名额已满时,影响 30 小时内安排的直接 shown", async () => {
+  it("AC-6: 已有很多张时,影响 30 小时内安排的直接 shown", async () => {
     const soon = new Date(NOW.getTime() + 30 * 3_600_000);
     const date = localDate(soon);
     const time = `${String(soon.getHours()).padStart(2, "0")}:${String(soon.getMinutes()).padStart(2, "0")}`;
@@ -258,10 +228,12 @@ describe("worker suggestions", () => {
     expect(created?.queuedFor).toBeNull();
   });
 
-  it("AC-7: 工作循环里的 placeDecision 使用规则里的 dailyMax", async () => {
+  it("AC-7: 旧规则文件里还写着每天上限时,工作循环不理它", async () => {
+    const parsed = parseRules('{"decide":{"dailyMax":2,"urgentHours":48}}');
+    expect(parsed.invalidKeys).toEqual([]);
     const live = bootWatchCheck({
       real: NOW,
-      rules: { ...DEFAULT_RULES, decide: { dailyMax: 2, urgentHours: 48 } },
+      rules: parsed.rules,
       runCheck: async () => relevant("2027-06-02", "11:00", "超过两张[s1]"),
     });
     const todo = { ...makeLinkedTodo(), date: "2027-06-01", time: "10:00" };
@@ -270,10 +242,10 @@ describe("worker suggestions", () => {
     live.store.write("watches", watchesFileSchema, { version: 1, items: [watch] });
     live.store.write("suggestions", suggestionsFileSchema, { version: 1, items: many("time_change", 2) });
     await finishWatch(live, watch.id);
-    expect(suggestionsOf(live).find((item) => item.todoId === todo.id)?.status).toBe("queued");
+    expect(suggestionsOf(live).find((item) => item.todoId === todo.id)?.status).toBe("shown");
   });
 
-  it("AC-8: trim 卡不占名额,待确认已满时建议清理仍然 shown", async () => {
+  it("AC-8: 待确认很多时,建议清理照样 shown", async () => {
     const live = bootWatchCheck({
       real: NOW,
       runCheck: async () => relevant("2027-06-02", "11:00", "清理不占名额[s1]"),

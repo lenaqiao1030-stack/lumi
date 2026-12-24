@@ -13,7 +13,6 @@ export function renderAboutPage(
   input: Pick<PageInput, "dialog" | "toast" | "top"> & {
     text: string;
     loadLines: number;
-    dailyMax: number;
     csrf: string;
     /** 真实版：内容存在云端，不在你的电脑上 */
     hosted?: boolean;
@@ -21,7 +20,7 @@ export function renderAboutPage(
 ): string {
   const principles = [
     COPY.principle1,
-    COPY.principle2(input.dailyMax),
+    COPY.principle2,
     COPY.principle3,
     COPY.principle4,
     input.hosted === true ? COPY.principle5Hosted : COPY.principle5,

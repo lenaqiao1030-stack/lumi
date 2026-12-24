@@ -1020,7 +1020,6 @@ export function createHandler(ctx: HandlerContext): (req: AppRequest) => Promise
           ...frame,
           text,
           loadLines: ctx.rules.memory.loadLines,
-          dailyMax: ctx.rules.decide.dailyMax,
           csrf: ctx.csrfToken,
           hosted: ctx.hosted,
         }),

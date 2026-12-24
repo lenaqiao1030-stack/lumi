@@ -60,10 +60,10 @@ import {
 } from "../assistant/material.js";
 import {
   alreadyAskedTimeChange,
+  askNow,
   buildTimeChangeDraft,
   clipChars,
   nextMonday,
-  placeDecision,
   trimCandidates,
 } from "./attention.js";
 import type { Store } from "../store/index.js";
@@ -193,7 +193,6 @@ export interface BriefingJobState {
 }
 
 export interface WorkerRules {
-  decide: { dailyMax: number; urgentHours?: number };
   undo: { seconds: number };
   assistant?: Rules["assistant"];
   watch?: Rules["watch"];
@@ -1482,7 +1481,7 @@ export function createWorker(ctx: WorkerContext): Worker {
       if (item.status !== "queued" && item.status !== "shown") return item;
       return { ...item, status: "expired" as const };
     });
-    const placed = placeDecision(draft, items, todo, now, chatRules());
+    const placed = askNow(now);
     const parsed = suggestionSchema.safeParse({
       id: allocate("s", new Set(items.map((item) => item.id))),
       userId: ctx.userId,
@@ -1523,7 +1522,7 @@ export function createWorker(ctx: WorkerContext): Worker {
     const created: Suggestion[] = [];
     const asked = new Set<string>();
     for (const todo of candidates) {
-      const placed = placeDecision({ kind: "trim", proposedDate: monday, proposedTime: null }, file.items, todo, now, book);
+      const placed = askNow(now);
       const headline = clipChars(todo.title, 40);
       const id = allocate("s", taken);
       taken.add(id);
@@ -1930,7 +1929,6 @@ export function createWorker(ctx: WorkerContext): Worker {
   function chatRules(): Rules {
     return {
       ...DEFAULT_RULES,
-      decide: { ...DEFAULT_RULES.decide, ...rules.decide },
       undo: { ...DEFAULT_RULES.undo, ...rules.undo },
       assistant: rules.assistant ?? DEFAULT_RULES.assistant,
       watch: rules.watch ?? DEFAULT_RULES.watch,

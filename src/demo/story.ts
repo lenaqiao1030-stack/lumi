@@ -132,11 +132,18 @@ function facts(ctx: StoryContext): string {
   return `<ol class="demo-facts" hidden data-checks="${String(checks)}" data-asks="${String(asks)}" data-now="${localDate(ctx.now())}">${rows.join("")}</ol>`;
 }
 
+/** 演示的节奏是排好的:过期的那件放在改期的后面,第一个泡泡一直是报名 */
+function storyOrder(html: string): string {
+  const late = /<article class="suggestion"[^>]*data-kind="overdue"[\s\S]*?<\/article>/.exec(html)?.[0];
+  if (late === undefined) return html;
+  return html.replace(late, "").replace(/<section class="suggestions">[\s\S]*?(?=<\/section>)/, (section) => section + late);
+}
+
 function decorate(body: string, ctx: StoryContext, query: URLSearchParams): string {
   if (!body.includes('<body data-page="board">')) return body;
   const asked = /<article[^>]*data-kind="done" data-todo="(t_[a-z0-9]{12})"/.exec(body)?.[1];
   if (asked !== undefined && !ctx.story.asked.includes(asked)) ctx.story.asked.push(asked);
-  let html = body;
+  let html = storyOrder(body);
   const source = sourceArticle(ctx);
   if (source !== "") {
     html = html.includes('<section class="suggestions">')

@@ -258,6 +258,8 @@ details:not(.menu):not(.hint)[open] > summary::before { transform: rotate(90deg)
   padding: 0.6rem 0.75rem 0.6rem 1.1rem; margin-bottom: var(--space-sm);
 }
 .reminder p { margin: 0; flex: 1; }
+.more > summary { margin-bottom: var(--space-sm); }
+.suggest-count { margin: 0 0 var(--space-sm); color: var(--color-muted); font-size: var(--font-size-small); }
 
 /* suggestions */
 .suggestions { background: transparent !important; border: 0 !important; box-shadow: none !important; padding: 0 !important; -webkit-backdrop-filter: none !important; backdrop-filter: none !important; }

@@ -10,6 +10,18 @@ import { postForm } from "./parts.js";
 
 type Frame = Pick<PageInput, "dialog" | "toast" | "top">;
 
+/** 先摆出来几条提醒;其余的写明还有几条,点开看全 */
+const REMINDERS_SHOWN = 3;
+/** 最急的几件变成泡泡,和 public/lumi.js 的 SLOTS 一样多 */
+const BUBBLES = 3;
+/** 泡泡之外,列表里先摆出来几件 */
+const LISTED = 3;
+
+function folded(items: readonly string[], label: (count: number) => string): string {
+  if (items.length === 0) return "";
+  return `<details class="more"><summary>${escapeHtml(label(items.length))}</summary>${items.join("")}</details>`;
+}
+
 export interface ReminderView {
   id: string;
   kind: Notice["kind"];
@@ -25,12 +37,12 @@ export function boardReminders(notices: readonly Notice[], userId: string, now: 
       if (left.createdAt === right.createdAt) return left.id < right.id ? 1 : -1;
       return left.createdAt < right.createdAt ? 1 : -1;
     })
-    .slice(0, 3)
     .map((item) => ({ id: item.id, kind: item.kind, title: item.title, todoId: item.todoId }));
 }
 
 export function renderReminders(items: readonly ReminderView[] = [], csrf = ""): string {
   if (items.length === 0) return "";
+  const many = items.length > REMINDERS_SHOWN;
   const rows = items.map((item) => {
     const tick =
       item.kind === "repeat"
@@ -47,9 +59,11 @@ export function renderReminders(items: readonly ReminderView[] = [], csrf = ""):
       fields: { ret: "/" },
       buttons: [{ label: COPY.remindClose, role: "secondary", ariaLabel: COPY.remindCloseLabel }],
     });
-    return `<div class="reminder"><span class="muted">${escapeHtml(COPY.remindLabel)}</span><p>${escapeHtml(item.title)}</p>${tick}${close}</div>`;
+    // 条数多时一条条关,看板不整页刷新,展开的不会收回去
+    const buttons = many ? (tick + close).replaceAll("<form ", "<form data-live ") : tick + close;
+    return `<div class="reminder"><span class="muted">${escapeHtml(COPY.remindLabel)}</span><p>${escapeHtml(item.title)}</p>${buttons}</div>`;
   });
-  return `<section class="reminders">${rows.join("")}</section>`;
+  return `<section class="reminders">${rows.slice(0, REMINDERS_SHOWN).join("")}${folded(rows.slice(REMINDERS_SHOWN), COPY.remindMore)}</section>`;
 }
 
 export function renderGoals(section = ""): string {
@@ -104,15 +118,26 @@ function visibleCards(input: SuggestionInput): Suggestion[] {
 
 /** 要你定的：放在看板最上面，有脚本时变成泡泡。 */
 export function renderSuggestionSection(input: SuggestionInput, ask = ""): string {
-  const articles: string[] = ask.length > 0 ? [ask] : [];
+  const articles: string[] = [];
   for (const card of visibleCards(input)) {
     const todo = input.todos.find((item) => item.id === card.todoId && item.userId === input.userId);
     if (todo === undefined) continue;
     const html = renderDecideArticle(card, todo, input);
     if (html.length > 0) articles.push(html);
   }
-  if (articles.length === 0) return "";
-  return `<section class="suggestions"><h2>${escapeHtml(COPY.suggestTitle)}</h2>${articles.join("")}</section>`;
+  if (articles.length === 0 && ask.length === 0) return "";
+  // 泡泡放不下时写明一共几件;「怎么样了」让最急的几件先当泡泡,自己排在它们后面
+  const full = articles.length >= BUBBLES;
+  return [
+    `<section class="suggestions"><h2>${escapeHtml(COPY.suggestTitle)}</h2>`,
+    articles.length > BUBBLES ? `<p class="suggest-count">${escapeHtml(COPY.suggestCount(articles.length))}</p>` : "",
+    full ? "" : ask,
+    ...articles.slice(0, BUBBLES),
+    full ? ask : "",
+    ...articles.slice(BUBBLES, BUBBLES + LISTED),
+    folded(articles.slice(BUBBLES + LISTED), COPY.suggestMore),
+    "</section>",
+  ].join("");
 }
 
 /** 不急的：已备好与建议清理，按待办编号或目标编号挂在那一行下面。 */

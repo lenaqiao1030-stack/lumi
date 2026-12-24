@@ -56,7 +56,7 @@ export function actOnDecision(event: Event, ctx: DecideContext): boolean {
 }
 
 /** 到点扫一次过期的待办,出待确认;旧的待确认被新的替换 */
-export function askOverdue(ctx: Pick<DecideContext, "store" | "userId" | "now" | "random">, rules: Pick<Rules, "decide" | "overdue">): void {
+export function askOverdue(ctx: Pick<DecideContext, "store" | "userId" | "now" | "random">, rules: Pick<Rules, "overdue">): void {
   const file = ctx.store.read("suggestions", suggestionsFileSchema, EMPTY);
   const todos = ctx.store.read("todos", todosFileSchema, EMPTY).items;
   const drafts = overdueDrafts({ todos, suggestions: file.items, userId: ctx.userId, now: ctx.now, rules });

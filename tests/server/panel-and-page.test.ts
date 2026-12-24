@@ -170,7 +170,7 @@ describe("P-59 文案和显示", () => {
   });
 
   it("AC-11: 记忆输入框按内容定行数，最少 6 行，最多 16 行", () => {
-    const rows = (text: string) => /<textarea name="text" rows="(\d+)"/.exec(renderAboutPage({ text, loadLines: 100, dailyMax: 10, csrf: "x" }))?.[1];
+    const rows = (text: string) => /<textarea name="text" rows="(\d+)"/.exec(renderAboutPage({ text, loadLines: 100, csrf: "x" }))?.[1];
     expect(["", "# 关于你\n\n# 记忆", "一\n".repeat(9), "长".repeat(300), "一\n".repeat(80)].map(rows)).toEqual(["6", "6", "10", "10", "16"]);
   });
 

@@ -51,6 +51,14 @@ async function quiet(visitor: Visitor): Promise<string[]> {
   return boards;
 }
 
+describe("P-67 演示的先后不变", () => {
+  it("AC-10: 三件要定的仍是报名、线上分享、用户访谈,不多出件数那一行", async () => {
+    const board = main(await (await visit()).get("/"));
+    expect([...board.matchAll(/<article[^>]* data-title="([^"]*)"/g)].map((match) => match[1])).toEqual(["报名 AI 开发者大会", "看线上分享", "整理用户访谈"]);
+    expect(board).not.toMatch(/suggest-count|class="more"/);
+  });
+});
+
 describe("P-46 演示剧情和开场", () => {
   it("AC-1: 一打开就是满的看板,数字从数据里数出来", async () => {
     const visitor = await visit();

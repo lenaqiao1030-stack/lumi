@@ -175,8 +175,8 @@ A3 的一句话结论由 A2 的判断、A4 的写作顺带产出,不单独调模
 | headline | 文本 ≤40 字 | time\_change、ready 由模型写;其余由模板生成 |
 | proposedDate、proposedTime | 可空 | 改日期选择 T 的预填值 |
 | sourceIds | 数组 | 指向 Run 的来源 |
-| status | queued / shown / resolved / expired | queued = 超过当天上限,排到 queuedFor 那天 |
-| queuedFor | 日期,可空 |  |
+| status | queued / shown / resolved / expired | queued 是旧版本留下的「排到第二天」,现在不再写,读到就和 shown 一样显示 |
+| queuedFor | 日期,可空 | 只为读旧数据和回滚保留,新写的都是空 |
 | resolution | changed / kept / done / deleted / achieved / ended / viewed / retained,可空 | 你点了哪个按钮 |
 
 **消息 Message**:role(user / lumi)、text(≤500 字)、context({kind: todo / goal / news / material / watch, id},可空,来自气泡入口)、card(可空,见 7.1 的卡片种类)、createdAt。
@@ -193,7 +193,7 @@ A3 的一句话结论由 A2 的判断、A4 的写作顺带产出,不单独调模
 2. 研究员的请求类型只有 `{query, today}` 两个字段,类型上就放不进关于你、记忆和别的待办。
 3. 看板、目标详情、待办详情都不存,打开页面时从以上对象现算。
 4. 能由时间推出的状态不存:已过期、到期、时间标签、剩余天数。
-5. 每天待确认的条数、自动添加的条数、记忆条数这些上限,由 src/pa 在写入前检查,不靠页面。
+5. 自动添加的条数、记忆条数这些上限,由 src/pa 在写入前检查,不靠页面。
 
 ## 4 事件表与路由
 
@@ -303,9 +303,9 @@ P-02 已有的 /briefings 改名为 /news,旧地址 301 跳转。所有 POST 校
 
 ### 5.5 注意力规则(A3 的代码部分)
 
-src/pa/attention.ts 是纯函数:输入一条建议草稿、今天已经出现的待确认条数、规则和现在时间,输出「上看板」「排到某天」或「只记录」。
+src/pa/attention.ts 是纯函数:判断一条消息要不要问你、问过没有,并给看板上的卡排先后。打不打扰只看事情本身,没有每天的件数上限。
 
-1. 待确认(time\_change、overdue、goal\_due):当天已出满 decide.dailyMax(默认 10)条就排到第二天;影响 decide.urgentHours(默认 48)小时内安排的不受上限,直接上看板。
+1. 待确认(time\_change、overdue、goal\_due):当场上看板,有几件上几件。按现在的时间和建议的新时间里较早的那个,离现在越近越靠前;改期的事,原来的时间已经过去就只看新时间。只有日期的按一整天算。
 2. 已备好(ready):直接上看板;看过即消失,ready.autoHideHours(默认 24)小时没看也收起。
 3. 建议清理(trim):同一条待办只问一次(trimAsked)。
 4. 同一条待办同时只保留一张待确认卡,新的替换旧的。
@@ -534,8 +534,6 @@ type ListOutput = {
 | writer.timeoutSec | 180(暂定) | 写作超时 | P-08 跑出 trace 后调 |
 | writer.maxTokens | 100000(暂定) | 写作最多 token | P-08 跑出 trace 后调 |
 | model.repairRetries | 1 | 结构化输出不合格时重试次数 | 6.3 |
-| decide.dailyMax | 10 | 每天最多建议条数 | PRD 6 |
-| decide.urgentHours | 48 | 截止多近算紧急 | PRD 6 |
 | ready.autoHideHours | 24 | 「已准备好」多久后自动收起 | PRD 6 |
 | trim.idleDays | 7 | 多久没动的待办提示整理 | **12-10 用户定** |
 | overdue.askAfterDays | 1 | 过期多久后问一次 | PRD 4 |
@@ -578,7 +576,7 @@ type ListOutput = {
 - 依据从产品文档 v3 换成 Lumi PRD v1 和原型 v90。
 - 新增对象:目标 Goal、资料 Material、长任务 Job、建议 Suggestion;任务模型拆成待办 Todo 和追踪 Watch。
 - 新增 AI 底座(第 6 节):三个角色分开、结构化输出校验、来源检查、进度反馈、trace、失败降级。
-- 建议只剩三类,每天最多 10 条;日报不再给「建议待办」(suggestedTodo 删除)。
+- 建议只剩三类;会改变你安排的当场问,不限件数;日报不再给「建议待办」(suggestedTodo 删除)。
 - 不在线时错过的到点一律不补。
 - 撤销快照只在内存里,重启后不能撤销。
 - 所有数字移到 rules.json。

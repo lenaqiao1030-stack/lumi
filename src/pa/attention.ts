@@ -1,6 +1,6 @@
 import type { Goal, Run, Suggestion, Todo } from "../schemas/index.js";
 import { localDate } from "./clock.js";
-import { DEFAULT_RULES, type Rules } from "./rules.js";
+import { DEFAULT_RULES } from "./rules.js";
 
 const DAY_MS = 86_400_000;
 const DATE = /^(\d{4})-(\d{2})-(\d{2})$/;
@@ -20,16 +20,10 @@ export interface TimeChangeDraft {
   proposedTime: string | null;
 }
 
-export interface DecisionDraft {
-  kind: Suggestion["kind"];
-  proposedDate: string | null;
-  proposedTime: string | null;
-}
-
 export interface Placement {
-  status: "shown" | "queued";
-  shownAt: string | null;
-  queuedFor: string | null;
+  status: "shown";
+  shownAt: string;
+  queuedFor: null;
 }
 
 export function clipChars(text: string, max: number): string {
@@ -137,47 +131,37 @@ function atLocal(date: string, time: string): number | null {
   ).getTime();
 }
 
-function scheduleInstant(date: string | null, time: string | null): number | null {
-  if (date === null) return null;
-  return atLocal(date, time ?? "00:00");
-}
-
-function earlierInstant(todo: Pick<Todo, "date" | "time">, draft: DecisionDraft): number | null {
-  const current = scheduleInstant(todo.date, todo.time);
-  const proposed = scheduleInstant(draft.proposedDate, draft.proposedTime);
-  if (current === null) return proposed;
-  if (proposed === null) return current;
-  return Math.min(current, proposed);
-}
-
-function shownToday(item: Suggestion, userId: string, today: string): boolean {
-  if (item.userId !== userId || !DECISION_KINDS.has(item.kind)) return false;
-  if (item.status === "shown" && item.shownAt !== null) {
-    const at = new Date(item.shownAt);
-    return !Number.isNaN(at.getTime()) && localDate(at) === today;
-  }
-  return item.status === "queued" && item.queuedFor === today;
-}
-
-function shownNow(now: Date): Placement {
+/** 该问的当场问。一天有几件都不拦,事情多时靠排先后 */
+export function askNow(now: Date): Placement {
   return { status: "shown", shownAt: now.toISOString(), queuedFor: null };
 }
 
-export function placeDecision(
-  draft: DecisionDraft,
-  suggestions: readonly Suggestion[],
-  todo: Pick<Todo, "userId" | "date" | "time">,
-  now: Date,
-  rules: Pick<Rules, "decide">,
-): Placement {
-  if (!DECISION_KINDS.has(draft.kind)) return shownNow(now);
-  const earlier = earlierInstant(todo, draft);
-  const limit = rules.decide.urgentHours * 3_600_000;
-  if (earlier !== null && Math.abs(earlier - now.getTime()) <= limit) return shownNow(now);
-  const today = localDate(now);
-  const used = suggestions.filter((item) => shownToday(item, todo.userId, today)).length;
-  if (used < rules.decide.dailyMax) return shownNow(now);
-  return { status: "queued", shownAt: null, queuedFor: shiftDate(today, 1) };
+interface Span {
+  start: number;
+  end: number;
+}
+
+/** 有具体时间的是一个时刻,只有日期的是一整天 */
+function spanOf(date: string | null, time: string | null): Span | null {
+  if (date === null) return null;
+  const start = atLocal(date, time ?? "00:00");
+  if (start === null) return null;
+  if (time !== null) return { start, end: start };
+  const next = shiftDate(date, 1);
+  return { start, end: next === null ? start : (startOfLocalDay(next) ?? start) };
+}
+
+/**
+ * 受影响的时间离现在多远,越近越急。
+ * 取现在的时间和建议的新时间里较早的那个;改期的事,原来的时间已经过去就只看新时间。
+ */
+function distance(card: Suggestion, todo: Pick<Todo, "date" | "time"> | undefined, nowMs: number): number {
+  const proposed = spanOf(card.proposedDate, card.proposedTime);
+  let current = todo === undefined ? null : spanOf(todo.date, todo.time);
+  if (card.kind === "time_change" && proposed !== null && current !== null && current.end < nowMs) current = null;
+  const span = current !== null && (proposed === null || current.start <= proposed.start) ? current : proposed;
+  if (span === null) return Number.POSITIVE_INFINITY;
+  return Math.max(0, span.start - nowMs, nowMs - span.end);
 }
 
 export function trimCandidates(todos: readonly Todo[], userId: string, now: Date, idleDays: number): Todo[] {
@@ -198,9 +182,9 @@ function kindRank(kind: Suggestion["kind"]): number {
   return 4;
 }
 
-function onBoard(item: Suggestion, today: string): boolean {
-  if (item.status === "shown") return true;
-  return item.status === "queued" && item.queuedFor !== null && item.queuedFor <= today;
+/** queued 是旧版本留下的「排到第二天」:现在不排了,打开就显示 */
+function onBoard(item: Suggestion): boolean {
+  return item.status === "shown" || item.status === "queued";
 }
 
 function startOfLocalDay(isoDate: string): number | null {
@@ -234,6 +218,9 @@ export function visibleSuggestions(
   const activeGoals = new Set(
     (goals ?? []).filter((goal) => goal.userId === userId && goal.status === "active").map((goal) => goal.id),
   );
+  const nowMs = now?.getTime() ?? startOfLocalDay(today) ?? 0;
+  const own = new Map(todos.filter((todo) => todo.userId === userId).map((todo) => [todo.id, todo]));
+  const far = (item: Suggestion): number => (DECISION_KINDS.has(item.kind) ? distance(item, own.get(item.todoId ?? ""), nowMs) : 0);
   return suggestions
     .filter((item) => {
       if (item.userId !== userId) return false;
@@ -245,9 +232,14 @@ export function visibleSuggestions(
       if (item.kind === "ready") return readyVisible(item, today, now);
       if (item.kind === "time_change" && item.proposedDate !== null && (now === undefined ? item.proposedDate < today : isPastProposal({ date: item.proposedDate, time: item.proposedTime }, now))) return false;
       if (item.kind === "overdue" && !past.has(item.todoId)) return false;
-      return onBoard(item, today);
+      return onBoard(item);
     })
     .sort((left, right) => {
+      // 要你定的在前,越急越前;一样急时时间变更在过期前面,再看谁新
+      const decision = Number(DECISION_KINDS.has(right.kind)) - Number(DECISION_KINDS.has(left.kind));
+      if (decision !== 0) return decision;
+      const [a, b] = [far(left), far(right)];
+      if (a !== b) return a < b ? -1 : 1;
       const rank = kindRank(left.kind) - kindRank(right.kind);
       if (rank !== 0) return rank;
       if (left.createdAt !== right.createdAt) return left.createdAt < right.createdAt ? 1 : -1;

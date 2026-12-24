@@ -150,7 +150,7 @@ describe("P-04 页面骨架", () => {
     expect(detail.body).toContain('<a href="/" aria-current="page">看板</a>');
   });
 
-  it("AC-4: /about 为单块记忆文本框与原则;dailyMax 与记忆正文来自规则与 memory.md", async () => {
+  it("AC-4: /about 为单块记忆文本框与原则;记忆正文来自 memory.md,旧规则里的每天上限不起作用", async () => {
     const harness = createHarness();
     const page = await harness.handler(getRequest("/about", {}, harness.port));
     expect(page.body).toContain("<textarea");
@@ -160,7 +160,8 @@ describe("P-04 页面骨架", () => {
     expect(page.body).not.toContain(COPY.memoryEmpty);
     expect(page.body).not.toContain("更新 · 来自对话");
     expect(page.body).toContain(COPY.principle1);
-    expect(page.body).toContain("每天最多 10 件");
+    expect(page.body).toContain("没有新消息不打扰你；会改变你安排的，来了就问你");
+    expect(page.body).not.toContain("每天最多");
     expect(page.body).toContain(COPY.principle3);
     expect(page.body).toContain(COPY.principle4);
     expect(page.body).toContain(COPY.principle5);
@@ -175,8 +176,7 @@ describe("P-04 页面骨架", () => {
     );
     writeMemoryMd(tuned.store, md);
     const about = await tuned.handler(getRequest("/about", {}, tuned.port));
-    expect(about.body).toContain("每天最多 7 件");
-    expect(about.body).not.toContain("每天最多 10 件");
+    expect(about.body).not.toContain("每天最多");
     expect(about.body).toContain("20");
     expect(about.body).toContain("住在&lt;上海&gt;");
     expect(about.body).not.toContain("住在<上海>");

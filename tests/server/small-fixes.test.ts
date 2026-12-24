@@ -23,7 +23,7 @@ describe("P-58 小问题", () => {
       expect(page).not.toContain(LOCAL);
     });
     expect(invitePage()).toContain("别人看不到，开发者维护时可能看到。");
-    const local = renderAboutPage({ text: "", loadLines: 100, dailyMax: 3, csrf: "x" });
+    const local = renderAboutPage({ text: "", loadLines: 100, csrf: "x" });
     expect(local).toContain(LOCAL);
     expect(local).not.toContain(CLOUD);
   });

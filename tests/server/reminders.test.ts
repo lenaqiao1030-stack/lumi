@@ -66,7 +66,7 @@ function nonceFor(html: string, action: string): string {
 }
 
 describe("提醒条与演示按钮", () => {
-  it("AC-9: 看板提醒条只显示今天未关闭的提醒,最多 3 条;repeat 有完成这次,remind 没有;关闭后不再显示;没有提醒时不出现提醒条", async () => {
+  it("AC-9: 看板提醒条只显示今天未关闭的提醒,先摆 3 条,其余的写明还有几条;repeat 有完成这次,remind 没有;关闭后不再显示;没有提醒时不出现提醒条", async () => {
     const empty = createHarness();
     const bare = await empty.handler(getRequest("/", {}, empty.port));
     expect(bare.body).not.toContain('class="reminders"');
@@ -92,7 +92,7 @@ describe("提醒条与演示按钮", () => {
     expect(page.body).toContain("最新的一条");
     expect(page.body).toContain("该做「起来活动、喝水」了");
     expect(page.body).toContain("面试提醒");
-    expect(page.body).not.toContain("最早的一条");
+    expect(page.body).toMatch(/<summary>还有 1 条<\/summary><div class="reminder">.*最早的一条/);
     expect(page.body).not.toContain("已经关掉");
     expect(page.body).not.toContain("昨天的提醒");
     expect(page.body).not.toContain("别人的提醒");

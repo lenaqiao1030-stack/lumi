@@ -2,6 +2,7 @@ import { defaultSettings, type Goal, type Material, type SettingsFile, type Todo
 import type { TimerKind } from "../schemas/pa.js";
 import { localDate } from "./clock.js";
 import { isScheduledBriefTodo, isScheduledListGoal } from "./material.js";
+import { todoRemindMs } from "./remind.js";
 import { repeatSlots } from "./repeat.js";
 import type { Rules } from "./rules.js";
 
@@ -64,18 +65,6 @@ export function slotToday(now: Date, time: string): number | null {
   return atLocal(localDate(now), time);
 }
 
-function remindInstant(todo: Todo): number | null {
-  if (todo.status !== "open" || todo.kind !== "once" || todo.date === null || todo.remind === "none") return null;
-  if (todo.remind === "same_day_0800") return atLocal(todo.date, "08:00");
-  if (todo.remind === "prev_day_2000") {
-    const prev = shiftDays(todo.date, -1);
-    return prev === null ? null : atLocal(prev, "20:00");
-  }
-  if (todo.time === null) return atLocal(todo.date, "08:00");
-  const at = atLocal(todo.date, todo.time);
-  return at === null ? null : at - 60 * 60 * 1000;
-}
-
 function datesBetween(fromMs: number, toMs: number): string[] {
   if (toMs < fromMs) return [];
   const dates: string[] = [];
@@ -106,7 +95,7 @@ export const remindSource: TimerSource = {
   kind: "remind",
   due(data, fromMs, toMs) {
     return data.todos
-      .flatMap((todo) => pointsInWindow(todo, fromMs, toMs, remindInstant(todo), "remind"))
+      .flatMap((todo) => pointsInWindow(todo, fromMs, toMs, todoRemindMs(todo), "remind"))
       .sort(byTime);
   },
 };

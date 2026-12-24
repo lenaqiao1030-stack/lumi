@@ -30,11 +30,17 @@ import {
 import { localDate } from "./clock.js";
 import { GoalTransitionError, createGoal, editGoal } from "./goals.js";
 import { newId } from "./ids.js";
+import { pickListed } from "./match.js";
+import { knownRemind, pickRemind, remindMs, settleRemind, type RemindPick } from "./remind.js";
+import { draftOf, isAnytime, repeatOf, repeatSummary } from "./repeat.js";
+import { nearLabel } from "./decide.js";
 import type { Rules } from "./rules.js";
 import { TodoTransitionError, createTodo, editTodo, type TodoEditFields } from "./todos.js";
 
 const WEEK = ["日", "一", "二", "三", "四", "五", "六"] as const;
 const CLOCK = /^([01]\d|2[0-3]):([0-5]\d)$/;
+/** 给模型看的待办、追踪各最多几条；多的由代码挑 */
+const LISTED = 50;
 const DAY = /^(\d{4})-(\d{2})-(\d{2})$/;
 
 export interface ChatEntry {
@@ -64,7 +70,11 @@ export interface ChatJobInput {
   memory: { line: number; text: string }[];
   history: { role: "user" | "lumi"; text: string }[];
   goals: { id: string; title: string; deadline: string | null; context: { id: string; label: string; text: string }[] }[];
-  todos: { id: string; title: string; date: string | null; time: string | null; goalId: string | null }[];
+  todos: { id: string; title: string; date: string | null; time: string | null; goalId: string | null; repeat?: string; remind?: string }[];
+  /** 进行中的待办一共几条，清单里不一定都有 */
+  todoTotal?: number;
+  watches?: { id: string; query: string; todoId: string | null; goalId: string | null }[];
+  watchTotal?: number;
   entry: ChatEntry | null;
 }
 
@@ -90,9 +100,54 @@ function cardStatusLabel(status: "pending" | "confirmed" | "declined"): string {
   return "待确认";
 }
 
+const actedSchema = z.object({
+  undoId: z.string().optional(),
+  items: z.array(z.object({ do: z.enum(["done", "tick", "stop"]), id: z.string(), title: z.string(), goalId: z.string().nullable() })),
+});
+export type ActedData = z.infer<typeof actedSchema>;
+
+export function readActedCard(data: unknown): ActedData | null {
+  const parsed = actedSchema.safeParse(data);
+  return parsed.success ? parsed.data : null;
+}
+
+const deleteCardSchema = z.object({
+  undoId: z.string().optional(),
+  items: z.array(z.object({ id: z.string(), title: z.string(), watches: z.number(), materials: z.array(z.string()) })).min(1),
+});
+export type DeleteData = z.infer<typeof deleteCardSchema>;
+
+export function readDeleteCard(data: unknown): DeleteData | null {
+  const parsed = deleteCardSchema.safeParse(data);
+  return parsed.success ? parsed.data : null;
+}
+
+const allTodosSchema = z.object({ messageIds: z.array(z.string()).min(1) });
+
+export function readAllTodosCard(data: unknown): string[] {
+  const parsed = allTodosSchema.safeParse(data);
+  return parsed.success ? parsed.data.messageIds : [];
+}
+
+const ACT_LABEL = { done: "已标完成", tick: "已完成这次", stop: "已停止追踪" } as const;
+
+/** 做完的那件已经不在待办列表里，带上所属目标，用户接着说结果时才对得上 */
+function actedNote(card: NonNullable<Message["card"]>): string | null {
+  if (card.kind === "acted") {
+    const items = readActedCard(card.data)?.items ?? [];
+    const names = items.map((item) => `${ACT_LABEL[item.do]}「${item.title}」${item.goalId === null ? "" : `目标 ${item.goalId}`}`);
+    return `(${names.join("；")}${card.status === "declined" ? "，后来撤销了" : ""})`;
+  }
+  if (card.kind !== "delete") return null;
+  const names = (readDeleteCard(card.data)?.items ?? []).map((item) => `「${item.title}」`).join("");
+  return `(卡片:删除${names}${card.status === "pending" ? "待确认" : card.status === "confirmed" ? "已删除" : "没有删"})`;
+}
+
 function historyText(message: Message): string {
   const card = message.card;
   if (card === null) return message.text;
+  const acted = actedNote(card);
+  if (acted !== null) return message.text + acted;
   const title = cardTitle(card.data);
   if (title === null) return message.text;
   const note = `(卡片:${cardKindLabel(card.kind)}「${title}」${cardStatusLabel(card.status)})`;
@@ -112,6 +167,28 @@ function compareTodo(left: Todo, right: Todo): number {
   if (left.id < right.id) return -1;
   if (left.id > right.id) return 1;
   return 0;
+}
+
+/** 离今天越近越靠前；没写日期的（包括重复的）按你排的顺序放在后面 */
+function byNearest(today: string): (left: Todo, right: Todo) => number {
+  const day = (iso: string): number => {
+    const match = DAY.exec(iso);
+    return Date.UTC(Number(match?.[1]), Number(match?.[2]) - 1, Number(match?.[3]));
+  };
+  const from = day(today);
+  const far = (todo: Todo): number => (todo.date === null ? Number.POSITIVE_INFINITY : Math.abs(day(todo.date) - from));
+  return (left, right) => {
+    const gap = far(left) === far(right) ? 0 : far(left) - far(right);
+    return gap !== 0 ? gap : compareTodo(left, right);
+  };
+}
+
+export function remindLabel(when: { date: string | null; time: string | null }, remind: string, now: Date): string {
+  const ms = remindMs(when, remind);
+  if (ms === null) return "不提醒";
+  const at = new Date(ms);
+  const pad = (value: number): string => String(value).padStart(2, "0");
+  return nearLabel(localDate(at), `${pad(at.getHours())}:${pad(at.getMinutes())}`, now);
 }
 
 export function buildChatInput(
@@ -142,20 +219,31 @@ export function buildChatInput(
       deadline: goal.deadline,
       context: goal.context.map((item) => ({ id: item.id, label: item.label, text: item.text })),
     }));
-  const todos = data.todos
-    .filter((todo) => todo.userId === data.userId && todo.status === "open")
-    .sort(compareTodo)
-    .slice(0, 50)
-    .map((todo) => ({
-      id: todo.id,
-      title: todo.title,
-      date: todo.date,
-      time: todo.time,
-      goalId: todo.goalId,
-    }));
+  const today = localDate(now);
+  const said = newMessage.text;
+  const open = data.todos.filter((todo) => todo.userId === data.userId && todo.status === "open");
+  const listed = open.length <= LISTED
+    ? open.sort(compareTodo)
+    : pickListed(open.sort(byNearest(today)), (todo) => todo.title, said, LISTED);
+  const todos = listed.map((todo) => ({
+    id: todo.id,
+    title: todo.title,
+    date: todo.date,
+    time: todo.time,
+    goalId: todo.goalId,
+    ...(todo.repeat === null ? {} : { repeat: repeatSummary(todo.repeat) }),
+    ...(todo.date === null ? {} : { remind: remindLabel(todo, todo.remind, now) }),
+  }));
+  const active = (data.watches ?? []).filter((watch) => watch.userId === data.userId && watch.status === "active");
+  const watches = pickListed(active, (watch) => watch.query, said, LISTED).map((watch) => ({
+    id: watch.id,
+    query: watch.query,
+    todoId: watch.todoId,
+    goalId: watch.goalId,
+  }));
   return {
     jobId,
-    today: localDate(now),
+    today,
     weekday: weekdayName(now),
     text: newMessage.text,
     aboutYou: data.aboutYou,
@@ -166,6 +254,9 @@ export function buildChatInput(
     history,
     goals,
     todos,
+    todoTotal: open.length,
+    watches,
+    watchTotal: active.length,
     entry: buildEntry(data, newMessage.context),
   };
 }
@@ -286,10 +377,48 @@ export function correctSchedule(
   if (date === null) {
     nextTime = null;
     nextRemind = "none";
-  } else if (nextTime === null && nextRemind === "hour_before") {
+  } else if (nextTime === null && nextRemind !== "prev_day_2000" && nextRemind !== "none") {
     nextRemind = "same_day_0800";
   }
   return { date, time: nextTime, remind: nextRemind };
+}
+
+/** 确认前看到的提醒，就是真正会存的那一档 */
+function schedule(
+  item: { date: string | null; time: string | null; remind: Remind | null; remindBefore?: number | null },
+  now: Date,
+): { date: string | null; time: string | null; remind: Remind; note: string | null } {
+  const time = item.date === null ? null : item.time;
+  const pick: RemindPick = pickRemind({ date: item.date, time }, item, now);
+  const note = pick.note === null ? null : pick.note(remindLabel({ date: item.date, time }, pick.remind, now));
+  return { date: item.date, time, remind: pick.remind, note };
+}
+
+/** 重复的事只在到点时提醒：和用户要的不一样时说清楚 */
+function repeatNote(card: DraftTodo, guessed: boolean, anytime: boolean): string | null {
+  if (guessed) return `没说全几点到几点，先按 ${card.time ?? ""} 到 ${card.repeat?.to ?? ""}，要改跟我说。`;
+  if (anytime) return card.remindBefore != null || (card.remind !== null && card.remind !== "none") ? "没说几点，先不提醒。告诉我几点，我再改。" : null;
+  if (card.remind === "none") return "重复的事到点都会提醒，现在还不能单独关掉。";
+  return (card.remindBefore ?? 0) > 0 || (card.remind !== null && card.remind !== "at_time") ? "重复的事只能准时提醒，不能提前。" : null;
+}
+
+/** 模型给的复述卡 → 真正会存的那张，加上要跟用户说明的话 */
+export function planTodoCard(card: DraftTodo, goals: readonly Goal[], userId: string, now: Date): { card: DraftTodo; note: string | null } {
+  const base = correctTodoCard(card, goals, userId);
+  const { repeat, ...plain } = base;
+  delete plain.remindBefore;
+  if (repeat != null) {
+    const planned = repeatOf(repeat, card.time);
+    const shown = draftOf(planned.repeat);
+    const late = card.time !== null && card.time > "23:58" && repeat.everyMinutes === null;
+    const next: DraftTodo = { ...plain, date: null, time: shown.time, remind: "none", repeat: shown.draft };
+    return {
+      card: next,
+      note: late ? "每天一次最晚只能设到 23:58。" : repeatNote({ ...card, time: shown.time, repeat: shown.draft }, planned.guessed, isAnytime(planned.repeat)),
+    };
+  }
+  const { note, ...when } = schedule(card, now);
+  return { card: { ...plain, ...when }, note };
 }
 
 export function correctTodoCard(card: DraftTodo, goals: readonly Goal[], userId: string): DraftTodo {
@@ -298,8 +427,9 @@ export function correctTodoCard(card: DraftTodo, goals: readonly Goal[], userId:
   );
   let goalId = card.goalId;
   if (goalId !== null && !active.has(goalId)) goalId = null;
-  const schedule = correctSchedule(card.date, card.time, card.remind);
-  return { ...card, goalId, time: schedule.time, remind: schedule.remind };
+  if (card.repeat != null) return { ...card, goalId };
+  const fixed = correctSchedule(card.date, card.time, card.remind ?? "none");
+  return { ...card, goalId, time: fixed.time, remind: card.remind === null ? null : fixed.remind };
 }
 
 export function parseGoalCard(data: unknown): DraftGoal | null {
@@ -444,17 +574,18 @@ export function confirmTodoCard(
   random: () => number,
   watchRules: { checkAt: string; defaultDays: number },
 ): { todos: TodosFile; watches: WatchesFile; resultIds: string[]; card: DraftTodo } {
-  const corrected = correctTodoCard(card, goals, userId);
+  const corrected = planTodoCard(card, goals, userId, now).card;
+  const repeat = corrected.repeat ?? null;
   const created = createTodo(
     todos,
     {
       userId,
       title: corrected.title,
-      kind: "once",
+      kind: repeat === null ? "once" : "repeat",
       date: corrected.date,
-      time: corrected.time,
-      remind: corrected.remind,
-      repeat: null,
+      time: repeat === null ? corrected.time : null,
+      remind: corrected.remind ?? "none",
+      repeat: repeat === null ? null : repeatOf(repeat, corrected.time).repeat,
       goalId: corrected.goalId,
       sourceMessageId: messageId,
     },
@@ -489,7 +620,7 @@ export function confirmTodoCard(
 
 const ONCE_EDIT = new Set(["title", "date", "time", "remind", "goalId"]);
 const REPEAT_EVENT_EDIT = new Set(["title", "repeat", "goalId"]);
-const REPEAT_CARD_EDIT = new Set(["title", "goalId"]);
+const REPEAT_CARD_EDIT = new Set(["title", "goalId", "time", "repeat"]);
 const GOAL_EDIT = new Set(["title", "deadline"]);
 const WATCH_EDIT = new Set(["query", "until"]);
 
@@ -510,7 +641,16 @@ export function commitTodoEdit(
     const active = goals.some((goal) => goal.id === fields.goalId && goal.userId === userId && goal.status === "active");
     if (!active) throw new TodoTransitionError("只能关联进行中的目标");
   }
-  return editTodo(file, todo.id, fields, now);
+  return settleTodo(editTodo(file, todo.id, fields, now), todo, now);
+}
+
+/** 改了日期、时间或提醒以后，提醒的时间已经过了就换成还没到的一档 */
+export function settleTodo(file: TodosFile, before: Todo, now: Date): TodosFile {
+  const todo = file.items.find((item) => item.id === before.id);
+  if (todo === undefined || todo.kind !== "once" || todo.status !== "open") return file;
+  if (todo.date === before.date && todo.time === before.time && todo.remind === before.remind) return file;
+  const remind = settleRemind(todo, todo.remind, now);
+  return remind === todo.remind ? file : editTodo(file, todo.id, { remind }, now);
 }
 
 function codePoints(text: string): number {
@@ -533,39 +673,101 @@ function withFrom(
   return { ...card, from };
 }
 
+/** 修改卡上除了改前改后，还写出改完以后几点提醒 */
+export interface EditSchedule {
+  date: string | null;
+  time: string | null;
+  remind: string;
+}
+type PreparedEdit = EditConfirm & {
+  from: Record<string, string | null>;
+  before?: EditSchedule;
+  after?: EditSchedule;
+  /** 重复的改前改后 */
+  repeats?: { before: string; after: string };
+};
+
+export type EditPlan = { ok: true; card: PreparedEdit; note: string | null } | { ok: false; text: string };
+
+const EDIT_MISSING = "没找到要改的那一条，所以没有改。告诉我是哪一条就行。";
+const EDIT_ONCE_ONLY = "这条是一次性的，现在还不能直接改成重复。跟我说「每天…」重新记一条，再把原来的删掉就行。";
+const EDIT_REPEAT_DATE = "这条是重复的，不能改到某一天；几点做、星期几做都可以改。";
+
+function planTodoEdit(card: EditConfirm, todo: Todo, now: Date): EditPlan {
+  const { remindBefore, repeat, ...changes } = card.changes;
+  if (todo.kind === "repeat" && todo.repeat !== null) {
+    const { date, remind, ...rest } = changes;
+    const asksRemind = remind !== undefined || remindBefore !== undefined;
+    if (date !== undefined && date !== null) return { ok: false, text: EDIT_REPEAT_DATE };
+    const old = draftOf(todo.repeat);
+    const moved = rest.time !== undefined || repeat !== undefined;
+    if (!moved && Object.keys(rest).length === 0) return { ok: false, text: asksRemind ? "重复的事只在到点时提醒，提醒没有改。" : EDIT_MISSING };
+    if (!moved) return { ok: true, card: { ...withFrom({ ...card, changes: rest }, todo) }, note: null };
+    const next = repeatOf(repeat ?? old.draft, rest.time === undefined ? old.time : rest.time).repeat;
+    const shown = draftOf(next);
+    const full: EditConfirm = { ...card, changes: { ...rest, time: shown.time, repeat: shown.draft } };
+    return {
+      ok: true,
+      card: { ...withFrom(full, todo), repeats: { before: repeatSummary(todo.repeat), after: repeatSummary(next) } },
+      note: asksRemind ? "重复的事只在到点时提醒。" : null,
+    };
+  }
+  if (repeat !== undefined) return { ok: false, text: EDIT_ONCE_ONLY };
+  const asked = changes.remind !== undefined || remindBefore !== undefined;
+  if (!asked && changes.date === undefined && changes.time === undefined) return { ok: true, card: withFrom({ ...card, changes }, todo), note: null };
+  const planned = schedule({
+    date: changes.date === undefined ? todo.date : changes.date,
+    time: changes.time === undefined ? todo.time : changes.time,
+    remind: changes.remind ?? (remindBefore === undefined ? knownRemind(todo.remind) : null),
+    ...(remindBefore === undefined ? {} : { remindBefore }),
+  }, now);
+  const after: EditSchedule = { date: planned.date, time: planned.time, remind: planned.remind };
+  const next = { ...changes };
+  if (asked || planned.remind !== todo.remind) next.remind = planned.remind;
+  // 去掉日期时，钟点也一起去掉
+  if (planned.date === null && todo.time !== null) next.time = null;
+  return {
+    ok: true,
+    card: { ...withFrom({ ...card, changes: next }, todo), before: { date: todo.date, time: todo.time, remind: todo.remind }, after },
+    note: asked ? planned.note : null,
+  };
+}
+
 export function prepareEditCard(
   card: EditConfirm,
   data: { userId: string; todos: readonly Todo[]; goals: readonly Goal[]; watches: readonly Watch[] },
-): (EditConfirm & { from: Record<string, string | null> }) | null {
+  now: Date,
+): EditPlan {
   if (card.target === "todo") {
     const todo = owned(data.todos, data.userId, card.id);
-    if (todo === null || todo.status !== "open") return null;
-    return withFrom(card, todo);
+    if (todo === null || todo.status !== "open") return { ok: false, text: EDIT_MISSING };
+    return planTodoEdit(card, todo, now);
   }
   if (card.target === "goal") {
     const goal = owned(data.goals, data.userId, card.id);
-    if (goal === null || goal.status !== "active") return null;
-    return withFrom(card, goal);
+    if (goal === null || goal.status !== "active") return { ok: false, text: EDIT_MISSING };
+    return { ok: true, card: withFrom(card, goal), note: null };
   }
   const watch = owned(data.watches, data.userId, card.id);
-  if (watch === null || watch.status !== "active") return null;
-  return withFrom(card, watch);
+  if (watch === null || watch.status !== "active") return { ok: false, text: EDIT_MISSING };
+  return { ok: true, card: withFrom(card, watch), note: null };
 }
 
 export function prepareProgressCard(
   card: ProgressConfirm,
   goals: readonly Goal[],
   userId: string,
-): ProgressConfirm | null {
+  now: Date,
+): { card: ProgressConfirm; notes: string[] } | null {
   const goal = owned(goals, userId, card.goalId);
   if (goal === null || goal.status !== "active") return null;
-  return {
-    ...card,
-    youDo: card.youDo.map((item) => {
-      const schedule = correctSchedule(item.date, item.time, item.remind);
-      return { ...item, date: schedule.date, time: schedule.time, remind: schedule.remind };
-    }),
-  };
+  const notes: string[] = [];
+  const youDo = card.youDo.map(({ remindBefore, ...item }) => {
+    const { note, ...when } = schedule({ ...item, ...(remindBefore === undefined ? {} : { remindBefore }) }, now);
+    if (note !== null) notes.push(note);
+    return { ...item, ...when };
+  });
+  return { card: { ...card, youDo }, notes };
 }
 
 export type AutoWatchBlock = "auto_max" | "blocked_category" | "duplicate_query";
@@ -695,13 +897,17 @@ export function confirmEditCard(
     const fields: TodoEditFields = {};
     if (card.changes.title !== undefined) fields.title = card.changes.title;
     if (card.changes.date !== undefined) fields.date = card.changes.date;
-    if (card.changes.time !== undefined) fields.time = card.changes.time;
+    if (todo.kind === "repeat" && todo.repeat !== null) {
+      const old = draftOf(todo.repeat);
+      const { time, repeat } = card.changes;
+      if (time !== undefined || repeat !== undefined) fields.repeat = repeatOf(repeat ?? old.draft, time === undefined ? old.time : time).repeat;
+    } else if (card.changes.time !== undefined) fields.time = card.changes.time;
     if (card.changes.remind !== undefined) fields.remind = card.changes.remind;
     if (card.changes.goalId !== undefined) fields.goalId = card.changes.goalId;
     try {
       return {
         ok: true,
-        todos: commitTodoEdit(todos, todo, fields, goals.items, userId, now, allow),
+        todos: commitTodoEdit(todos, todo, fields, goals.items, userId, now),
         goals,
         watches,
         resultIds: [todo.id],
@@ -793,16 +999,16 @@ export function confirmProgressCard(
   const resultIds: string[] = [];
   try {
     for (const item of card.youDo) {
-      const schedule = correctSchedule(item.date, item.time, item.remind);
+      const planned = schedule(item, now);
       const created = createTodo(
         file,
         {
           userId,
           title: item.title,
           kind: "once",
-          date: schedule.date,
-          time: schedule.time,
-          remind: schedule.remind,
+          date: planned.date,
+          time: planned.time,
+          remind: planned.remind,
           repeat: null,
           goalId: goal.id,
           sourceMessageId: messageId,

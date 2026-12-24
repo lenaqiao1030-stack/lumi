@@ -1,6 +1,8 @@
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { ZodError, ZodType } from "zod";
+import { extrasFileSchema, type ExtrasFile } from "../schemas/index.js";
+import { EXTRAS_OF, mergeExtras, splitExtras } from "./extras.js";
 
 export type StoreName =
   | "goals"
@@ -79,7 +81,19 @@ function serialize(value: unknown): string {
   return `${JSON.stringify(value, null, 2)}\n`;
 }
 
-function parseStored<T>(fileName: string, text: string, schema: ZodType<T>): T {
+/** 另存的那份读不懂就当没有：待办照常能看，提醒按旧版本认识的算 */
+function parseExtras(text: string | undefined): ExtrasFile {
+  if (text === undefined) return { version: 1, items: [] };
+  try {
+    const parsed = extrasFileSchema.safeParse(JSON.parse(text));
+    if (parsed.success) return parsed.data;
+  } catch {
+    // 同上
+  }
+  return { version: 1, items: [] };
+}
+
+function parseStored<T>(fileName: string, text: string, schema: ZodType<T>, extras?: string): T {
   let json: unknown;
   try {
     json = JSON.parse(text) as unknown;
@@ -87,7 +101,7 @@ function parseStored<T>(fileName: string, text: string, schema: ZodType<T>): T {
     const message = error instanceof Error ? error.message : "无法解析";
     throw new StoreCorruptError(fileName, `JSON 无法解析: ${message}`);
   }
-  const parsed = schema.safeParse(json);
+  const parsed = schema.safeParse(extras === undefined ? json : mergeExtras(json, parseExtras(extras)));
   if (!parsed.success) {
     throw new StoreCorruptError(fileName, formatZodError(parsed.error));
   }
@@ -117,15 +131,27 @@ export function createFileStore(dataDir: string, fs: FsLike = nodeFs): Store {
       const fileName = `${name}.json`;
       const text = readUtf8(fs, join(dataDir, fileName));
       if (text === undefined) return empty;
-      return parseStored(fileName, text, schema);
+      const more = EXTRAS_OF[name];
+      return parseStored(fileName, text, schema, more === undefined ? undefined : readUtf8(fs, join(dataDir, `${more}.json`)));
     },
     write<T>(name: StoreName, schema: ZodType<T>, value: T): void {
       const parsed = schema.parse(value);
-      const fileName = `${name}.json`;
-      const target = join(dataDir, fileName);
       fs.mkdirSync(dataDir, { recursive: true });
-      fs.writeFileSync(`${target}.tmp`, serialize(parsed));
-      fs.renameSync(`${target}.tmp`, target);
+      const save = (file: string, text: string): void => {
+        const target = join(dataDir, `${file}.json`);
+        fs.writeFileSync(`${target}.tmp`, text);
+        fs.renameSync(`${target}.tmp`, target);
+      };
+      const more = EXTRAS_OF[name];
+      if (more === undefined) {
+        save(name, serialize(parsed));
+        return;
+      }
+      const { file, extras } = splitExtras(parsed);
+      const text = serialize(extras);
+      const before = readUtf8(fs, join(dataDir, `${more}.json`));
+      if (before === undefined ? extras.items.length > 0 : before !== text) save(more, text);
+      save(name, serialize(file));
     },
     readText(name, empty) {
       const text = readUtf8(fs, textPath(dataDir, name));
@@ -141,17 +167,24 @@ export function createFileStore(dataDir: string, fs: FsLike = nodeFs): Store {
 }
 
 export function createMemoryStore(): Store {
-  const files = new Map<StoreName, string>();
+  const files = new Map<string, string>();
   const texts = new Map<TextName, string>();
   return {
     read<T>(name: StoreName, schema: ZodType<T>, empty: T): T {
       const text = files.get(name);
       if (text === undefined) return empty;
-      return parseStored(`${name}.json`, text, schema);
+      return parseStored(`${name}.json`, text, schema, files.get(EXTRAS_OF[name] ?? ""));
     },
     write<T>(name: StoreName, schema: ZodType<T>, value: T): void {
       const parsed = schema.parse(value);
-      files.set(name, serialize(parsed));
+      const more = EXTRAS_OF[name];
+      if (more === undefined) {
+        files.set(name, serialize(parsed));
+        return;
+      }
+      const { file, extras } = splitExtras(parsed);
+      if (extras.items.length > 0 || files.has(more)) files.set(more, serialize(extras));
+      files.set(name, serialize(file));
     },
     readText(name, empty) {
       return texts.get(name) ?? empty;

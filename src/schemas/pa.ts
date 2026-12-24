@@ -30,13 +30,15 @@ const undoIdSchema = z.string().regex(/^u_[a-z0-9]{12}$/);
 const eventIdSchema = z.string().regex(/^e_[a-z0-9]{12}$/);
 const memoryFactIdSchema = z.string().regex(/^m[1-9]\d*$/);
 
-const remindSchema = z.enum(["same_day_0800", "hour_before", "prev_day_2000", "none"]);
+/** 认得哪些见 chat.ts 的 REMINDS。读到不认识的不报错、原样留着，显示和到点都按「不提醒」 */
+const remindSchema = z.string().min(1).max(40);
 const repeatSchema = z
   .strictObject({
     everyMinutes: z.union([z.literal(30), z.literal(60), z.literal(120)]),
     from: clockTimeSchema,
     to: clockTimeSchema,
-    days: z.enum(["weekdays", "everyday", "weekends"]),
+    /** 数组是指定的星期几，1 是周一，7 是周日 */
+    days: z.union([z.enum(["weekdays", "everyday", "weekends"]), z.array(z.number().int().min(1).max(7)).min(1).max(7)]),
   })
   .refine((repeat) => repeat.from < repeat.to, "from 必须早于 to");
 
@@ -659,11 +661,20 @@ export const undoFileSchema = collectionOf(
     expiresAt: z.number(),
     restore: z.array(
       z.strictObject({
-        store: z.enum(["todos", "watches", "materials", "suggestions", "goals", "memory", "memory_md"]),
+        store: z.enum(["todos", "watches", "materials", "suggestions", "goals", "memory", "memory_md", "notices"]),
         id: textOf(1, 80),
         before: z.unknown(),
       }),
     ),
+  }),
+);
+
+/** 旧版本读不懂的提醒和星期几放在这里，原文件里写旧版本认识的（store/extras.ts） */
+export const extrasFileSchema = collectionOf(
+  z.strictObject({
+    id: textOf(1, 80),
+    remind: remindSchema.optional(),
+    days: z.array(z.number().int().min(1).max(7)).min(1).max(7).optional(),
   }),
 );
 
@@ -696,4 +707,5 @@ export type MessagesFile = z.infer<typeof messagesFileSchema>;
 export type JobsFile = z.infer<typeof jobsFileSchema>;
 export type BriefingsFile = z.infer<typeof briefingsFileSchema>;
 export type EventsFile = z.infer<typeof eventsFileSchema>;
+export type ExtrasFile = z.infer<typeof extrasFileSchema>;
 export type UndoFile = z.infer<typeof undoFileSchema>;

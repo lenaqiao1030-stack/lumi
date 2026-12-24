@@ -5,6 +5,7 @@ import {
   briefingsFileSchema,
   clockFileSchema,
   eventsFileSchema,
+  extrasFileSchema,
   goalsFileSchema,
   jobsFileSchema,
   materialsFileSchema,
@@ -39,6 +40,7 @@ const KEEP_FORM_EVENTS = 6;
 const DATA = {
   goals: goalsFileSchema,
   todos: todosFileSchema,
+  todo_extras: extrasFileSchema,
   watches: watchesFileSchema,
   runs: runsFileSchema,
   materials: materialsFileSchema,

@@ -2,7 +2,16 @@ import { z } from "zod";
 import { dateSchema } from "./report.js";
 
 const clockTimeSchema = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/);
-const remindEnum = z.enum(["same_day_0800", "hour_before", "prev_day_2000", "none"]);
+export const REMINDS = ["at_time", "before_10", "before_30", "hour_before", "same_day_0800", "prev_day_2000", "none"] as const;
+const remindEnum = z.enum(REMINDS);
+/** 用户说「提前 N」时的 N，按分钟；有没有这一档由代码看 */
+const remindBeforeSchema = z.number().int().min(0).max(60 * 24 * 60);
+/** 1 是周一，7 是周日。everyMinutes 为 null 是一天一次；一天几次时 time 是开始，to 是结束 */
+const draftRepeatSchema = z.strictObject({
+  days: z.array(z.number().int().min(1).max(7)).min(1).max(7),
+  everyMinutes: z.union([z.literal(30), z.literal(60), z.literal(120)]).nullable(),
+  to: clockTimeSchema.nullable(),
+});
 
 export const draftGoalSchema = z.strictObject({
   kind: z.literal("goal"),
@@ -24,7 +33,10 @@ export const draftTodoSchema = z.strictObject({
   title: z.string().min(1).max(60),
   date: dateSchema.nullable(),
   time: clockTimeSchema.nullable(),
-  remind: remindEnum,
+  /** null 是用户没提到提醒 */
+  remind: remindEnum.nullable(),
+  remindBefore: remindBeforeSchema.nullable().optional(),
+  repeat: draftRepeatSchema.nullable().optional(),
   goalId: z.string().nullable(),
   watchQuery: z.string().min(1).max(80).nullable(),
 });
@@ -41,6 +53,8 @@ const editChangesSchema = z
     date: dateSchema.nullable().optional(),
     time: clockTimeSchema.nullable().optional(),
     remind: remindEnum.optional(),
+    remindBefore: remindBeforeSchema.optional(),
+    repeat: draftRepeatSchema.optional(),
     goalId: z.string().nullable().optional(),
     deadline: dateSchema.nullable().optional(),
     query: z.string().min(1).max(80).optional(),
@@ -59,7 +73,8 @@ const progressItemSchema = z.strictObject({
   title: z.string().min(1).max(60),
   date: dateSchema.nullable(),
   time: clockTimeSchema.nullable(),
-  remind: remindEnum,
+  remind: remindEnum.nullable(),
+  remindBefore: remindBeforeSchema.nullable().optional(),
 });
 
 export const progressConfirmSchema = z.strictObject({
@@ -96,6 +111,13 @@ export const forgetSchema = z.strictObject({
   contextIds: z.array(z.string()).max(20),
 });
 
+/** 用户说做完了、不用盯了、要删掉。ids 是对得上的编号，对上几条由代码决定做、问，还是说没找到 */
+export const actSchema = z.strictObject({
+  do: z.enum(["done", "stop", "delete"]),
+  name: z.string().min(1).max(60),
+  ids: z.array(z.string()).max(10),
+});
+
 const draftCardSchema = z.discriminatedUnion("kind", [
   draftGoalSchema,
   draftTodoSchema,
@@ -108,8 +130,11 @@ const draftCardSchema = z.discriminatedUnion("kind", [
 export const chatOutputSchema = z
   .strictObject({
     reply: z.string().min(1).max(300),
-    intent: z.enum(["goal", "todo", "watch", "edit", "progress", "note", "answer", "refuse", "remember", "forget"]),
+    intent: z.enum(["goal", "todo", "watch", "edit", "progress", "note", "answer", "refuse", "remember", "forget", "done", "stop", "delete"]),
     card: draftCardSchema.nullable(),
+    /** 一句话里的第二件起；一次先列前 5 件，多出来的由代码说清楚 */
+    more: z.array(draftTodoSchema).max(14).nullable().optional(),
+    acts: z.array(actSchema).max(5).nullable().optional(),
     autoWatch: autoWatchSchema.nullable().optional(),
     memory: memoryWriteSchema.nullable().optional(),
     forget: forgetSchema.nullable().optional(),
@@ -117,6 +142,9 @@ export const chatOutputSchema = z
   .refine((output) => {
     const memory = output.memory ?? null;
     const forget = output.forget ?? null;
+    if (output.intent === "done" || output.intent === "stop" || output.intent === "delete") {
+      return forget === null && output.card === null && (output.acts ?? []).length > 0;
+    }
     if (output.intent === "remember") return memory !== null && forget === null && output.card === null;
     if (output.intent === "forget") return forget !== null && memory === null && output.card === null;
     if (forget !== null) return false;
@@ -134,6 +162,8 @@ export type DraftTodo = z.infer<typeof draftTodoSchema>;
 export type DraftWatch = z.infer<typeof draftWatchSchema>;
 export type EditConfirm = z.infer<typeof editConfirmSchema>;
 export type ProgressConfirm = z.infer<typeof progressConfirmSchema>;
+export type DraftRepeat = z.infer<typeof draftRepeatSchema>;
+export type ChatAct = z.infer<typeof actSchema>;
 export type AutoWatch = z.infer<typeof autoWatchSchema>;
 export type ChatOutput = z.infer<typeof chatOutputSchema>;
 export type Remind = z.infer<typeof remindEnum>;

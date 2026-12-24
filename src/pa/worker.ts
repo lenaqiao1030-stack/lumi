@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import type { Limits, ModelClient } from "../agent/index.js";
 import type { CliDeps } from "../cli/run.js";
-import { chatOutputSchema, type ChatOutput } from "../schemas/chat.js";
+import { chatOutputSchema, type ChatAct, type ChatOutput, type DraftTodo } from "../schemas/chat.js";
 import {
   briefingsFileSchema,
   clockFileSchema,
@@ -79,20 +79,24 @@ import {
   confirmProgressCard,
   confirmTodoCard,
   confirmWatchCard,
-  correctTodoCard,
   createAutoWatch,
   gateAutoWatch,
   linkAutoWatch,
   nextWatchCheck,
   parseGoalCard,
   parseTodoCard,
+  planTodoCard,
   prepareEditCard,
   prepareProgressCard,
+  readAllTodosCard,
+  readDeleteCard,
   readEditCard,
   readNewsCard,
   readProgressCard,
   readStoredNote,
   readWatchCard,
+  settleTodo,
+  type ActedData,
   type ChatBuildData,
   type ChatJobInput,
 } from "./chat.js";
@@ -104,6 +108,9 @@ import {
 } from "./check.js";
 import { localDate } from "./clock.js";
 import { newBriefingId, newId } from "./ids.js";
+import { resolveTodo, resolveWatch } from "./acts.js";
+import { honestReply, type Claim } from "./honest.js";
+import { sharedWords } from "./match.js";
 import {
   EMPTY_MEMORY_MD,
   deleteLines,
@@ -125,7 +132,7 @@ import {
   writeListMaterial,
 } from "./material.js";
 import { enqueue, markDone, markFailed, type EnqueueInput } from "./inbox.js";
-import { repeatToday } from "./repeat.js";
+import { repeatTimes, repeatToday } from "./repeat.js";
 import { DEFAULT_RULES, type Rules } from "./rules.js";
 import { duePoints, type DuePoint, type TimerData, type TimerSource } from "./timers.js";
 import {
@@ -155,6 +162,12 @@ const ERROR_CHARS = 500;
 const REPORT_ID = /^\d{4}-\d{2}-\d{2}-ai$/;
 const DATE_KINDS = new Set(["time_change", "overdue", "trim"]);
 const AUTO_INFORM = "我会顺便追踪这件事。";
+/** 一句话里最多先列几件待办 */
+const TODOS_AT_ONCE = 5;
+/** 和看板上完成后问的那句一样 */
+const ASK_HOW = "怎么样了？";
+const PROGRESS_MISSING = "没找到对应的目标，所以没有记进展。告诉我是哪个目标就行。";
+const NO_REPEAT_YET = /每(?:个)?(?:月|季度|年)|隔(?:一)?[天周日]|每隔|每(?:两|二|三|四|五|六|\d+)(?:天|周|个月)|双周|单双周/;
 
 const EMPTY_MEMORY: MemoryFile = {
   version: 1,
@@ -645,6 +658,11 @@ export function createWorker(ctx: WorkerContext): Worker {
       });
       return;
     }
+    if (item.store === "notices") {
+      const file = readNotices();
+      ctx.store.write("notices", noticesFileSchema, { version: file.version, items: mergeById(file.items, item, noticeSchema) });
+      return;
+    }
     if (item.store === "goals") {
       const file = ctx.store.read("goals", goalsFileSchema, { version: 1, items: [] });
       ctx.store.write("goals", goalsFileSchema, { version: 1, items: mergeById(file.items, item, goalSchema) });
@@ -663,20 +681,75 @@ export function createWorker(ctx: WorkerContext): Worker {
     return watches.map((watch) => ({ store: "watches", id: watch.id, before: watch }));
   }
 
+  function suggestionRestore(suggestions: readonly Suggestion[]): RestoreItem[] {
+    return suggestions.map((suggestion) => ({ store: "suggestions", id: suggestion.id, before: suggestion }));
+  }
+
+  /** 标完成，连同它的追踪和建议；返回撤销要放回去的 */
+  function finishTodo(todo: Todo, now: Date): RestoreItem[] {
+    const before = structuredClone(todo);
+    ctx.store.write("todos", todosFileSchema, completeTodo(readTodos(), todo.id, now));
+    const watches = endWatches(todo.id, "todo_done", now.toISOString());
+    return [{ store: "todos", id: todo.id, before }, ...watchRestore(watches), ...suggestionRestore(expireSuggestions(todo.id))];
+  }
+
+  function removeTodo(todo: Todo, now: Date): RestoreItem[] {
+    const before = structuredClone(todo);
+    ctx.store.write("todos", todosFileSchema, deleteTodo(readTodos(), todo.id, now));
+    const watches = endWatches(todo.id, "todo_deleted", now.toISOString());
+    const materials = removeMaterials(todo.id);
+    return [
+      { store: "todos", id: todo.id, before },
+      ...watchRestore(watches),
+      ...materials.map((material) => ({ store: "materials" as const, id: material.id, before: material })),
+      ...suggestionRestore(expireSuggestions(todo.id)),
+    ];
+  }
+
+  /** 重复的事完成一次，还挂着的提醒一起收起 */
+  function tickTodo(todo: Todo, now: Date): RestoreItem[] {
+    const before = structuredClone(todo);
+    const today = localDate(now);
+    const count = todo.repeatLog !== null && todo.repeatLog.date === today ? todo.repeatLog.count + 1 : 1;
+    const next: Todo = { ...todo, repeatLog: { date: today, count }, lastTouchedAt: now.toISOString() };
+    const file = readTodos();
+    ctx.store.write("todos", todosFileSchema, { version: file.version, items: file.items.map((item) => (item.id === todo.id ? next : item)) });
+    const notices = readNotices();
+    const open = notices.items.filter((item) => item.userId === ctx.userId && item.todoId === todo.id && item.kind === "repeat" && item.dismissedAt === null);
+    if (open.length > 0) {
+      ctx.store.write("notices", noticesFileSchema, {
+        version: notices.version,
+        items: notices.items.map((item) => (open.includes(item) ? { ...item, dismissedAt: now.toISOString() } : item)),
+      });
+    }
+    return [{ store: "todos", id: todo.id, before }, ...open.map((item) => ({ store: "notices" as const, id: item.id, before: item }))];
+  }
+
+  /** 停一条追踪；正在查的也一起停 */
+  function endWatch(watch: Watch, endReason: "stopped" | "removed", now: Date): RestoreItem[] {
+    const before = structuredClone(watch);
+    const next = watchSchema.safeParse({ ...watch, status: "ended", endReason, endedAt: now.toISOString() });
+    if (!next.success) throw new Error("追踪未通过校验");
+    writeWatch(next.data);
+    stopChecking(watch.id);
+    return watchRestore([before]);
+  }
+
+  /** 在对话里撤销的，那条消息也要写明 */
+  function markUndone(undoId: string): void {
+    const message = readMessages().items.find(
+      (item) => item.userId === ctx.userId && (item.card?.kind === "acted" || item.card?.kind === "delete") && isRecord(item.card.data) && item.card.data.undoId === undoId,
+    );
+    if (message === undefined || message.card === null) return;
+    replaceMessage({ ...message, card: { ...message.card, status: "declined" } });
+  }
+
   function handleTodo(event: Event): boolean {
     const now = ctx.clock.now();
     const iso = now.toISOString();
     if (event.type === "todo_done") {
-      const { file, todo } = ownTodo(event.payload.todoId);
-      const beforeTodo = structuredClone(todo);
-      ctx.store.write("todos", todosFileSchema, completeTodo(file, todo.id, now));
-      const watches = endWatches(todo.id, "todo_done", iso);
-      const suggestions = expireSuggestions(todo.id);
-      remember(event.payload.undoId, `已完成「${beforeTodo.title}」`, [
-        { store: "todos", id: todo.id, before: beforeTodo },
-        ...watchRestore(watches),
-        ...suggestions.map((suggestion) => ({ store: "suggestions" as const, id: suggestion.id, before: suggestion })),
-      ], now);
+      const { todo } = ownTodo(event.payload.todoId);
+      remember(event.payload.undoId, `已完成「${todo.title}」`, finishTodo(todo, now), now);
       succeed(event.id);
       return true;
     }
@@ -700,18 +773,8 @@ export function createWorker(ctx: WorkerContext): Worker {
       return true;
     }
     if (event.type === "todo_delete") {
-      const { file, todo } = ownTodo(event.payload.todoId);
-      const beforeTodo = structuredClone(todo);
-      ctx.store.write("todos", todosFileSchema, deleteTodo(file, todo.id, now));
-      const watches = endWatches(todo.id, "todo_deleted", iso);
-      const materials = removeMaterials(todo.id);
-      const suggestions = expireSuggestions(todo.id);
-      remember(event.payload.undoId, `已删除「${beforeTodo.title}」`, [
-        { store: "todos", id: todo.id, before: beforeTodo },
-        ...watchRestore(watches),
-        ...materials.map((material) => ({ store: "materials" as const, id: material.id, before: material })),
-        ...suggestions.map((suggestion) => ({ store: "suggestions" as const, id: suggestion.id, before: suggestion })),
-      ], now);
+      const { todo } = ownTodo(event.payload.todoId);
+      remember(event.payload.undoId, `已删除「${todo.title}」`, removeTodo(todo, now), now);
       succeed(event.id);
       return true;
     }
@@ -720,7 +783,7 @@ export function createWorker(ctx: WorkerContext): Worker {
       const { date, time, undoId = null } = event.payload;
       const { file, todo } = ownTodo(event.payload.target.id);
       const beforeTodo = structuredClone(todo);
-      ctx.store.write("todos", todosFileSchema, setTodoDate(file, todo.id, date, time, now));
+      ctx.store.write("todos", todosFileSchema, settleTodo(setTodoDate(file, todo.id, date, time, now), beforeTodo, now));
       const cards = resolveDateSuggestions(todo.id, iso);
       if (undoId !== null) remember(undoId, `「${todo.title}」改到${nearLabel(date, time, now)}`, [
         { store: "todos", id: todo.id, before: beforeTodo },
@@ -734,6 +797,7 @@ export function createWorker(ctx: WorkerContext): Worker {
       if (entry !== null) {
         try {
           for (const item of entry.restore) applyRestore(item);
+          markUndone(entry.id);
         } catch (error) {
           undo.record(entry);
           throw error;
@@ -1830,18 +1894,13 @@ export function createWorker(ctx: WorkerContext): Worker {
       return true;
     }
     if (event.type === "repeat_tick") {
-      const { file, todo } = ownTodo(event.payload.todoId);
+      const { todo } = ownTodo(event.payload.todoId);
       if (todo.kind !== "repeat" || todo.status !== "open" || todo.repeat === null) {
         throw new TodoTransitionError("这条待办不能计次");
       }
-      const today = localDate(ctx.clock.now());
-      const count = todo.repeatLog !== null && todo.repeatLog.date === today ? todo.repeatLog.count + 1 : 1;
-      const next: Todo = { ...todo, repeatLog: { date: today, count }, lastTouchedAt: ctx.clock.now().toISOString() };
-      ctx.store.write("todos", todosFileSchema, {
-        version: file.version,
-        items: file.items.map((item) => (item.id === todo.id ? next : item)),
-      });
-      if (event.payload.noticeId !== null) dismissNotice(event.payload.noticeId, ctx.clock.now().toISOString());
+      const now = ctx.clock.now();
+      tickTodo(todo, now);
+      if (event.payload.noticeId !== null) dismissNotice(event.payload.noticeId, now.toISOString());
       succeed(event.id);
       return true;
     }
@@ -2134,9 +2193,9 @@ export function createWorker(ctx: WorkerContext): Worker {
     jobId: string,
     iso: string,
     now: Date,
-  ): void {
+  ): boolean {
     const body = memoryBody(memory.text);
-    if (body.length === 0) return;
+    if (body.length === 0) return false;
     const before = readMemoryText();
     const loaded = loadForModel(before, chatRules().memory.loadLines);
     const replaceNo = memory.replaceLine;
@@ -2144,7 +2203,7 @@ export function createWorker(ctx: WorkerContext): Worker {
     const next = canReplace && replaceNo !== null
       ? replaceLine(before, replaceNo, memory.text, now)
       : insertMemory(before, memory.text, now);
-    if (next === before) return;
+    if (next === before) return true;
     writeMemoryText(next);
     const undoId = newId("u", ctx.random);
     remember(undoId, "已记下", [{ store: "memory_md", id: "memory_md", before }], now);
@@ -2156,6 +2215,7 @@ export function createWorker(ctx: WorkerContext): Worker {
       data: { undoId },
       resultIds: [],
     }, iso));
+    return true;
   }
 
   function applyForget(
@@ -2240,42 +2300,185 @@ export function createWorker(ctx: WorkerContext): Worker {
       return;
     }
     const source = readMessages().items.find((item) => item.id === job.messageId);
-    const card = replyCard(output, source?.context ?? null);
-    appendMessage(lumiMessage(messageId, output.reply, job.id, card, iso));
+    const said = source?.text ?? "";
+    const progress = output.card?.kind === "progress" ? output.card.goalId : null;
+    const post = postman(job.id, now);
+    const did = runActs(output.acts ?? [], progress, post, now);
+    let answered: { message: Message; pending: boolean } | null = null;
+    // 只说了做完、不用盯、删掉的，结果由上面说，模型写的那句不用
+    if (output.intent !== "done" && output.intent !== "stop" && output.intent !== "delete") answered = postAnswer(output, source?.context ?? null, said, post, now);
     const kind = source?.context?.kind;
     const memory = output.memory ?? null;
-    if (memory !== null && kind !== "news" && kind !== "material") {
-      applyMemory(memory, job.id, iso, now);
-    }
-    if (auto !== null) applyAutoWatch(auto, job.id, iso, now);
+    if (memory !== null && kind !== "news" && kind !== "material" && applyMemory(memory, job.id, iso, now)) did.add("save");
+    if (auto !== null && applyAutoWatch(auto, job.id, iso, now)) did.add("watch");
+    if (answered !== null) keepHonest(answered.message, answered.pending, said, did);
     succeed(event.id);
   }
 
-  function replyCard(output: ChatOutput, context: Message["context"]): Message["card"] {
-    const card = output.card;
-    if (card === null) return null;
-    const goals = ctx.store.read("goals", goalsFileSchema, { version: 1, items: [] }).items;
-    const todos = readTodos().items;
-    const watches = ctx.store.read("watches", watchesFileSchema, { version: 1, items: [] }).items;
+  type Post = (text: string, card: Message["card"]) => Message;
+
+  /** 一次回复里的几条消息：先后按时间排，所以每条晚 1 毫秒 */
+  function postman(jobId: string, now: Date): Post {
+    let step = 0;
+    return (text, card) => {
+      const id = allocate("c", new Set(readMessages().items.map((item) => item.id)));
+      const message = lumiMessage(id, clip(text, 500), jobId, card, new Date(now.getTime() + step).toISOString());
+      step += 1;
+      appendMessage(message);
+      return message;
+    };
+  }
+
+  /** 做完了、不用盯了：对上一条就当场做，带撤销；删除先出确认卡。返回真的做了哪些 */
+  function runActs(acts: readonly ChatAct[], progressGoal: string | null, post: Post, now: Date): Set<Claim> {
+    const did = new Set<Claim>();
+    const done: ActedData["items"] = [];
+    const restore: RestoreItem[] = [];
+    const extra: string[] = [];
+    const removing: Todo[] = [];
+    let ask = false;
+    for (const act of acts) {
+      if (act.ids.some((id) => done.some((item) => item.id === id))) continue;
+      if (act.do === "stop") {
+        const found = resolveWatch(act, readWatchesFile().items, ctx.userId);
+        if ("text" in found) {
+          extra.push(found.text);
+          continue;
+        }
+        restore.push(...endWatch(found.hit, found.hit.source === "auto" ? "removed" : "stopped", now));
+        done.push({ do: "stop", id: found.hit.id, title: found.hit.query, goalId: null });
+        did.add("stop");
+        continue;
+      }
+      const found = resolveTodo(act, readTodos().items, ctx.userId, now);
+      if ("text" in found) {
+        // 刚在这一句里做完的又说了一遍，不用再说没找到
+        if (!done.some((item) => sharedWords(act.name, item.title) > 0)) extra.push(found.text);
+        continue;
+      }
+      const todo = found.hit;
+      if (act.do === "delete") {
+        if (!removing.some((item) => item.id === todo.id)) removing.push(todo);
+        continue;
+      }
+      did.add("done");
+      if (todo.kind === "repeat" && todo.repeat !== null) {
+        const today = localDate(now);
+        if (repeatTimes(todo.repeat, today) === 0) {
+          extra.push(`「${todo.title}」今天不用做，没有改动。`);
+          continue;
+        }
+        if (repeatToday(todo, today).state === "achieved") {
+          extra.push(`「${todo.title}」今天已经达成了。`);
+          continue;
+        }
+        restore.push(...tickTodo(todo, now));
+        done.push({ do: "tick", id: todo.id, title: todo.title, goalId: null });
+        continue;
+      }
+      restore.push(...finishTodo(todo, now));
+      const goal = findOwnGoal(todo.goalId);
+      const goalId = goal !== null && goal.status === "active" ? goal.id : null;
+      done.push({ do: "done", id: todo.id, title: todo.title, goalId });
+      if (goalId !== null && goalId !== progressGoal) ask = true;
+    }
+    if (done.length > 0) {
+      const undoId = newId("u", ctx.random);
+      const names = (kind: ActedData["items"][number]["do"]): string => done.filter((item) => item.do === kind).map((item) => item.title).join("、");
+      const lines = [["已完成", names("done")], ["已完成这次", names("tick")], ["已停止追踪", names("stop")]]
+        .filter(([, list]) => list !== "")
+        .map(([label, list]) => `${label ?? ""}：${list ?? ""}`);
+      remember(undoId, clip(lines.join("；"), 200), restore, now);
+      const text = [...lines, ...(ask ? [ASK_HOW] : [])].join("\n");
+      post(text, { kind: "acted", status: "confirmed", data: { undoId, items: done }, resultIds: done.map((item) => item.id) });
+    }
+    if (extra.length > 0) post(extra.join("\n"), null);
+    if (removing.length > 0) {
+      const watches = readWatchesFile().items;
+      const materials = readMaterials();
+      const items = removing.map((todo) => ({
+        id: todo.id,
+        title: todo.title,
+        watches: watches.filter((watch) => watch.userId === ctx.userId && watch.todoId === todo.id && watch.status === "active").length,
+        materials: materials.filter((item) => item.userId === ctx.userId && item.todoId === todo.id).map((item) => item.title),
+      }));
+      post(removing.length === 1 ? "要删掉这条待办吗？" : `要删掉这 ${String(removing.length)} 条待办吗？`, { kind: "delete", status: "pending", data: { items }, resultIds: [] });
+    }
+    return did;
+  }
+
+  /** 模型的回复和卡片。几件待办各出一张卡，再加一条「全部加入」 */
+  function postAnswer(output: ChatOutput, context: Message["context"], said: string, post: Post, now: Date): { message: Message; pending: boolean } {
+    const drafts: DraftTodo[] = [...(output.card?.kind === "todo" ? [output.card] : []), ...(output.more ?? [])];
+    const taken = drafts.slice(0, TODOS_AT_ONCE);
+    const left = drafts.slice(TODOS_AT_ONCE);
+    const goals = readGoals().items;
+    const cards = taken.map((draft) => {
+      const plan = planTodoCard(draft, goals, ctx.userId, now);
+      // 还不会的重复只记下一次，模型没说清楚时由这里补上
+      const once = NO_REPEAT_YET.test(said) && plan.card.repeat === undefined && drafts.length === 1 && !/重复|下一次|这一次|先记/.test(output.reply);
+      return { data: plan.card, notes: [...(plan.note === null ? [] : [plan.note]), ...(once ? ["现在还不能按这个频率重复，先记下一次的。"] : [])] };
+    });
+    const other = output.card !== null && output.card.kind !== "todo" ? replyCard(output, context, now) : null;
+    const tail = left.length === 0 ? "" : `一次先列 ${String(TODOS_AT_ONCE)} 件，还有${left.map((item) => `「${item.title}」`).join("")}没有列，等这几件定了再跟我说一遍。`;
+    if (other !== null || cards.length !== 1) {
+      const message = post((other?.text ?? output.reply) + (other?.notes ?? []).join("") + tail, other?.card ?? null);
+      const ids = cards.map((card) => post(cardLead(card.data.title, card.notes), { kind: "todo", status: "pending", data: card.data, resultIds: [] }).id);
+      if (ids.length > 1) post(`一共 ${String(ids.length)} 件，可以一次都加入，也可以一件一件选。`, { kind: "todo_all", status: "pending", data: { messageIds: ids }, resultIds: [] });
+      return { message, pending: ids.length > 0 || (other?.card ?? null) !== null };
+    }
+    const only = cards[0];
+    return { message: post(output.reply + (only?.notes ?? []).join(""), only === undefined ? null : { kind: "todo", status: "pending", data: only.data, resultIds: [] }), pending: only !== undefined };
+  }
+
+  function cardLead(title: string, notes: readonly string[]): string {
+    return notes.length === 0 ? `「${title}」` : `「${title}」：${notes.join("")}`;
+  }
+
+  /** 说做了却没做的，换成老实话 */
+  function keepHonest(message: Message, pendingCard: boolean, said: string, did: ReadonlySet<Claim>): void {
+    const own = <T extends { userId: string }>(items: readonly T[]): T[] => items.filter((item) => item.userId === ctx.userId);
+    const todos = own(readTodos().items);
+    const watches = own(readWatchesFile().items);
+    const goals = own(readGoals().items);
+    const earlier = own(readMessages().items).filter((item) => item.id !== message.id && item.card !== null && item.card.status === "confirmed").slice(-3);
+    const about = `${said} ${message.text}`;
+    const near = (title: string): boolean => sharedWords(about, title) > 0;
+    const backed = (claim: Claim): boolean => {
+      if (did.has(claim)) return true;
+      if (pendingCard) return false;
+      if (claim === "done") return todos.some((todo) => todo.status === "done" && near(todo.title));
+      if (claim === "delete") return todos.some((todo) => todo.status === "deleted" && near(todo.title));
+      if (claim === "stop") return watches.some((watch) => watch.status === "ended" && near(watch.query));
+      if (claim === "watch") return watches.some((watch) => watch.status === "active" && near(watch.query));
+      if (claim === "change") return earlier.some((item) => item.card?.kind === "edit");
+      return todos.some((todo) => todo.status === "open" && near(todo.title))
+        || goals.some((goal) => near(goal.title))
+        || earlier.some((item) => item.card?.kind === "todo" || item.card?.kind === "goal" || item.card?.kind === "progress" || item.card?.kind === "memory_saved");
+    };
+    const titles = [...todos.filter((todo) => todo.status === "open").map((todo) => todo.title), ...watches.filter((watch) => watch.status === "active").map((watch) => watch.query)];
+    const text = honestReply({ reply: message.text, said, titles, backed, pendingCard });
+    if (text !== message.text) replaceMessage({ ...message, text: clip(text, 500) });
+  }
+
+  /** 待办以外的卡片。卡片对不上任何东西时没有卡，也不照着模型说「确认后就改」 */
+  function replyCard(output: ChatOutput, context: Message["context"], now: Date): { card: Message["card"]; text: string; notes: string[] } {
+    const { card, reply } = output;
+    const pending = (kind: string, data: unknown, notes: string[] = []) => ({ card: { kind, status: "pending" as const, data, resultIds: [] }, text: reply, notes });
+    if (card === null) return { card: null, text: reply, notes: [] };
     if (card.kind === "note") {
       const data = acceptNoteCard(card, context, findOwnTodo(card.todoId), ctx.readReport);
-      if (data === null) return null;
-      return { kind: "note", status: "pending", data, resultIds: [] };
-    }
-    if (card.kind === "todo") {
-      return { kind: card.kind, status: "pending", data: correctTodoCard(card, goals, ctx.userId), resultIds: [] };
+      return data === null ? { card: null, text: reply, notes: [] } : pending("note", data);
     }
     if (card.kind === "edit") {
-      const prepared = prepareEditCard(card, { userId: ctx.userId, todos, goals, watches });
-      if (prepared === null) return null;
-      return { kind: card.kind, status: "pending", data: prepared, resultIds: [] };
+      const plan = prepareEditCard(card, { userId: ctx.userId, todos: readTodos().items, goals: readGoals().items, watches: readWatchesFile().items }, now);
+      return plan.ok ? pending("edit", plan.card, plan.note === null ? [] : [plan.note]) : { card: null, text: plan.text, notes: [] };
     }
     if (card.kind === "progress") {
-      const prepared = prepareProgressCard(card, goals, ctx.userId);
-      if (prepared === null) return null;
-      return { kind: card.kind, status: "pending", data: prepared, resultIds: [] };
+      const plan = prepareProgressCard(card, readGoals().items, ctx.userId, now);
+      return plan === null ? { card: null, text: PROGRESS_MISSING, notes: [] } : pending("progress", plan.card, plan.notes);
     }
-    return { kind: card.kind, status: "pending", data: card, resultIds: [] };
+    return pending(card.kind, card);
   }
 
   function logAutoBlock(jobId: string, reason: string): void {
@@ -2293,14 +2496,14 @@ export function createWorker(ctx: WorkerContext): Worker {
     }
   }
 
-  function applyAutoWatch(auto: NonNullable<ChatOutput["autoWatch"]>, jobId: string, iso: string, now: Date): void {
+  function applyAutoWatch(auto: NonNullable<ChatOutput["autoWatch"]>, jobId: string, iso: string, now: Date): boolean {
     const book = chatRules();
     const watchesFile = ctx.store.read("watches", watchesFileSchema, { version: 1, items: [] });
     const mine = watchesFile.items.filter((watch) => watch.userId === ctx.userId);
     const gate = gateAutoWatch(auto, mine, book.watch);
     if (!gate.ok) {
       logAutoBlock(jobId, gate.reason);
-      return;
+      return gate.reason === "duplicate_query";
     }
     const goals = ctx.store.read("goals", goalsFileSchema, { version: 1, items: [] }).items;
     const link = linkAutoWatch(auto, readTodos().items, goals, ctx.userId);
@@ -2314,6 +2517,7 @@ export function createWorker(ctx: WorkerContext): Worker {
       resultIds: [created.watch.id],
     }, iso));
     enqueueConfirmedWatch(watchesFile.items, created.watches.items, now);
+    return true;
   }
 
   function pendingCard(messageId: string): Message | null {
@@ -2338,6 +2542,18 @@ export function createWorker(ctx: WorkerContext): Worker {
     const source = readMessages().items.find((item) => item.id === job.messageId);
     if (source === undefined || source.context === null || source.context.kind !== "todo") return null;
     return findOwnTodo(source.context.id);
+  }
+
+  function addTodoFrom(message: Message, now: Date): void {
+    if (message.card === null) return;
+    const card = parseTodoCard(message.card.data);
+    if (card === null) return;
+    const watchesFile = readWatchesFile();
+    const planned = confirmTodoCard(readTodos(), watchesFile, readGoals().items, card, message.id, ctx.userId, now, ctx.random, chatRules().watch);
+    ctx.store.write("todos", todosFileSchema, planned.todos);
+    ctx.store.write("watches", watchesFileSchema, planned.watches);
+    replaceMessage({ ...message, card: { ...message.card, status: "confirmed", data: planned.card, resultIds: planned.resultIds } });
+    enqueueConfirmedWatch(watchesFile.items, planned.watches.items, now);
   }
 
   function handleCardConfirm(event: Event): void {
@@ -2375,29 +2591,29 @@ export function createWorker(ctx: WorkerContext): Worker {
       return;
     }
     if (message.card.kind === "todo") {
-      const card = parseTodoCard(message.card.data);
-      if (card === null) {
-        succeed(event.id);
-        return;
+      addTodoFrom(message, now);
+      succeed(event.id);
+      return;
+    }
+    if (message.card.kind === "todo_all") {
+      for (const id of readAllTodosCard(message.card.data)) {
+        const one = pendingCard(id);
+        if (one?.card?.kind === "todo") addTodoFrom(one, now);
       }
-      const planned = confirmTodoCard(
-        readTodos(),
-        watchesFile,
-        goalsFile.items,
-        card,
-        message.id,
-        ctx.userId,
-        now,
-        ctx.random,
-        book.watch,
-      );
-      ctx.store.write("todos", todosFileSchema, planned.todos);
-      ctx.store.write("watches", watchesFileSchema, planned.watches);
-      replaceMessage({
-        ...message,
-        card: { ...message.card, status: "confirmed", data: planned.card, resultIds: planned.resultIds },
-      });
-      enqueueConfirmedWatch(watchesFile.items, planned.watches.items, now);
+      replaceMessage({ ...message, card: { ...message.card, status: "confirmed" } });
+      succeed(event.id);
+      return;
+    }
+    if (message.card.kind === "delete") {
+      const data = readDeleteCard(message.card.data);
+      const restore: RestoreItem[] = [];
+      for (const item of data?.items ?? []) {
+        const todo = findOwnTodo(item.id);
+        if (todo !== null && todo.status !== "deleted") restore.push(...removeTodo(todo, now));
+      }
+      const undoId = newId("u", ctx.random);
+      if (restore.length > 0) remember(undoId, clip(`已删除${(data?.items ?? []).map((item) => `「${item.title}」`).join("")}`, 200), restore, now);
+      replaceMessage({ ...message, card: { ...message.card, status: "confirmed", data: { ...data, undoId } } });
       succeed(event.id);
       return;
     }
@@ -2499,22 +2715,8 @@ export function createWorker(ctx: WorkerContext): Worker {
       succeed(event.id);
       return true;
     }
-    const before = structuredClone(watch);
-    const endReason = event.type === "watch_stop" ? "stopped" : "removed";
     const text = event.type === "watch_stop" ? stoppedNotice(watch.query) : `已移除「${watch.query}」`;
-    const next = watchSchema.safeParse({
-      ...watch,
-      status: "ended",
-      endReason,
-      endedAt: now.toISOString(),
-    });
-    if (!next.success) throw new Error("追踪未通过校验");
-    ctx.store.write("watches", watchesFileSchema, {
-      version: file.version,
-      items: file.items.map((item) => (item.id === next.data.id ? next.data : item)),
-    });
-    remember(event.payload.undoId, text, [{ store: "watches", id: watch.id, before }], now);
-    stopChecking(watch.id);
+    remember(event.payload.undoId, text, endWatch(watch, event.type === "watch_stop" ? "stopped" : "removed", now), now);
     succeed(event.id);
     return true;
   }
@@ -2525,6 +2727,12 @@ export function createWorker(ctx: WorkerContext): Worker {
     if (message === null || message.card === null) {
       succeed(event.id);
       return;
+    }
+    if (message.card.kind === "todo_all") {
+      for (const id of readAllTodosCard(message.card.data)) {
+        const one = pendingCard(id);
+        if (one !== null && one.card !== null) replaceMessage({ ...one, card: { ...one.card, status: "declined" } });
+      }
     }
     replaceMessage({ ...message, card: { ...message.card, status: "declined" } });
     succeed(event.id);

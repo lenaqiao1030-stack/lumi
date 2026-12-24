@@ -305,15 +305,10 @@ describe("pa worker chat more", () => {
     await boot.worker.runOnce();
     await flushMicrotasks();
     await boot.worker.runOnce();
-    const lumi = lumiMessage(boot)!;
-    enqueueEvent(
-      boot.store,
-      { userId: CHAT_USER, type: "card_confirm", payload: { messageId: lumi.id, edits: null } },
-      boot.clock.now(),
-    );
-    await boot.worker.runOnce();
+    // P-69：重复的不能改到某一天，直接说明，不给一张点了没反应的卡
+    expect(lumiMessage(boot)?.card).toBeNull();
+    expect(lumiMessage(boot)?.text).toContain("不能改到某一天");
     expect(boot.store.read("todos", todosFileSchema, { version: 1, items: [] }).items[0]?.date).toBeNull();
-    expect(lumiMessage(boot)?.card?.status).toBe("pending");
 
     const openId = "t_onceopen0001";
     const open = makeTodo({ id: openId, title: "还能改", date: "2026-12-10", time: "09:00" });

@@ -1,5 +1,8 @@
 import { localDate } from "../../pa/clock.js";
-import { defaultUntil } from "../../pa/chat.js";
+import { defaultUntil, readActedCard, readAllTodosCard, readDeleteCard, remindLabel } from "../../pa/chat.js";
+import { nearLabel } from "../../pa/decide.js";
+import { nextRepeatRemind, repeatOf, repeatSummary } from "../../pa/repeat.js";
+import { draftTodoSchema } from "../../schemas/chat.js";
 import { firstCheckSteps, type CheckStepsView } from "../../pa/check-steps.js";
 import type { ShownStop } from "../../pa/watch-view.js";
 import { timeLabel } from "../../pa/todos.js";
@@ -8,6 +11,7 @@ import type { Goal, Job, Message, Run, Todo, Watch } from "../../schemas/index.j
 import { clock, COPY, dayLabel } from "../copy.js";
 import { postForm } from "./parts.js";
 import { renderPage, type PageInput } from "./layout.js";
+import { deleteNote } from "./todos.js";
 
 export interface ChatPageInput {
   dialog?: string;
@@ -99,12 +103,12 @@ function viewLink(href: string): string {
   return `<a href="${escapeHtml(href)}">${escapeHtml(COPY.chatView)}</a>`;
 }
 
-function cardActions(messageId: string, csrf: string, primary: string, secondary: string): string {
+function cardActions(messageId: string, csrf: string, primary: string, secondary: string, role: "primary" | "danger" = "primary"): string {
   const confirm = postForm({
     action: `/cards/${messageId}/confirm`,
     csrf,
     fields: {},
-    buttons: [{ label: primary, role: "primary" }],
+    buttons: [{ label: primary, role }],
   });
   const decline = postForm({
     action: `/cards/${messageId}/decline`,
@@ -113,6 +117,21 @@ function cardActions(messageId: string, csrf: string, primary: string, secondary
     buttons: [{ label: secondary, role: "secondary" }],
   });
   return confirm + decline;
+}
+
+/** 「提醒 周日 10:00」；重复的写「重复 每天 22:00」和下一次提醒 */
+function scheduleRows(data: Record<string, unknown>, now: Date): string[] {
+  const repeat = draftTodoSchema.shape.repeat.safeParse(data.repeat);
+  if (repeat.success && repeat.data != null) {
+    const rule = repeatOf(repeat.data, nullableText(data, "time")).repeat;
+    const next = nextRepeatRemind(rule, localDate(now), clock(now));
+    return [
+      line(COPY.chatRepeat, repeatSummary(rule)),
+      line(COPY.todoFieldRemind, next === null ? COPY.todoRemindNone : COPY.todoRemindFrom(nearLabel(next.date, next.time, now))),
+    ];
+  }
+  const when = { date: nullableText(data, "date"), time: nullableText(data, "time") };
+  return [line(COPY.todoFieldRemind, remindLabel(when, textOf(data, "remind") ?? "none", now))];
 }
 
 function goalCard(message: Message, data: Record<string, unknown>, now: Date, csrf: string): string {
@@ -158,7 +177,7 @@ function todoCard(
   const goalId = nullableText(data, "goalId");
   const goal = goalId === null ? undefined : goals.find((item) => item.id === goalId);
   const watch = nullableText(data, "watchQuery");
-  const parts = [line(COPY.chatYouDo, titleText)];
+  const parts = [line(COPY.chatYouDo, titleText), ...scheduleRows(data, now)];
   if (goal !== undefined) parts.push(line(COPY.chatLinkedGoal, goal.title));
   if (watch !== null && watch.length > 0) {
     parts.push(`<p>${escapeHtml(COPY.chatGiveLumi)}</p>`);
@@ -178,10 +197,6 @@ function shown(value: string | null, goals: readonly Goal[]): string {
   if (value === null || value.length === 0) return COPY.chatEmpty;
   const goal = goals.find((item) => item.id === value);
   if (goal !== undefined) return goal.title;
-  if (value === "same_day_0800") return COPY.todoRemindSameDay;
-  if (value === "hour_before") return COPY.todoRemindHour;
-  if (value === "prev_day_2000") return COPY.todoRemindPrevDay;
-  if (value === "none") return COPY.todoRemindNone;
   return value;
 }
 
@@ -210,13 +225,22 @@ function editRows(data: Record<string, unknown>, goals: readonly Goal[], now: Da
   const changes = isRecord(data.changes) ? data.changes : {};
   const from = isRecord(data.from) ? data.from : {};
   const rows: string[] = [];
+  const moment = (value: unknown): string | null =>
+    isRecord(value) ? remindLabel({ date: nullableText(value, "date"), time: nullableText(value, "time") }, textOf(value, "remind") ?? "none", now) : null;
+  const before = moment(data.before);
+  const after = moment(data.after);
+  const repeats = isRecord(data.repeats) ? data.repeats : null;
+  if (repeats !== null) rows.push(`<p>${escapeHtml(COPY.chatChanged(COPY.chatRepeat, textOf(repeats, "before") ?? "", textOf(repeats, "after") ?? ""))}</p>`);
   for (const key of Object.keys(changes)) {
+    // 提醒写算出来的时刻，在最后；重复的钟点已经在上面那一行里
+    if (key === "remind" || key === "repeat" || (key === "time" && repeats !== null)) continue;
     const show = (value: string | null): string => ((key === "until" || key === "deadline" || key === "date") && value !== null ? dayLabel(value, now) : shown(value, goals));
-    const before = show(nullableText(from, key));
+    const was = show(nullableText(from, key));
     const afterValue = changes[key];
-    const after = show(afterValue === null || typeof afterValue === "string" ? afterValue : null);
-    rows.push(`<p>${escapeHtml(COPY.chatChanged(fieldLabel(key), before, after))}</p>`);
+    const will = show(afterValue === null || typeof afterValue === "string" ? afterValue : null);
+    rows.push(`<p>${escapeHtml(COPY.chatChanged(fieldLabel(key), was, will))}</p>`);
   }
+  if (after !== null) rows.push(before === after || before === null ? line(COPY.todoFieldRemind, after) : `<p>${escapeHtml(COPY.chatChanged(COPY.todoFieldRemind, before, after))}</p>`);
   return rows;
 }
 
@@ -268,7 +292,7 @@ function progressCard(message: Message, data: Record<string, unknown>, now: Date
       if (!isRecord(item)) continue;
       const title = textOf(item, "title") ?? "";
       const when = whenLabel(nullableText(item, "date"), nullableText(item, "time"), now);
-      parts.push(`<p>${escapeHtml(when === null ? title : `${title} ${when}`)}</p>`);
+      parts.push(`<p>${escapeHtml(when === null ? title : `${title} ${when}`)}</p>`, ...scheduleRows(item, now));
     }
   }
   if (card.status === "pending") parts.push(cardActions(message.id, csrf, COPY.chatNote, COPY.chatSkip));
@@ -323,6 +347,40 @@ function autoWatchCard(message: Message, data: Record<string, unknown>, watches:
     parts.push(`<p>${escapeHtml(COPY.chatRemoved)}</p>`);
   }
   return parts.join("");
+}
+
+function undoButton(undoId: string | undefined, csrf: string, undoActive: (undoId: string) => boolean): string {
+  if (undoId === undefined || !undoActive(undoId)) return "";
+  return postForm({ action: `/undo/${undoId}`, csrf, fields: { ret: "/chat" }, buttons: [{ label: COPY.undo, role: "secondary" }] });
+}
+
+/** 已经做了的：做了什么在上面那句里，这里只放「撤销」 */
+function actedCard(message: Message, csrf: string, undoActive: (undoId: string) => boolean): string {
+  if (message.card?.status === "declined") return `<p>${escapeHtml(COPY.chatUndone)}</p>`;
+  return undoButton(readActedCard(message.card?.data)?.undoId, csrf, undoActive);
+}
+
+function deleteCard(message: Message, csrf: string, undoActive: (undoId: string) => boolean): string {
+  const card = message.card;
+  const data = readDeleteCard(card?.data);
+  if (card === null || data === null) return "";
+  const parts = data.items.flatMap((item) => {
+    const note = deleteNote({ activeWatches: item.watches, materialTitles: item.materials });
+    return [line(COPY.todoDelete, item.title), ...(note === null ? [] : [`<p class="muted">${escapeHtml(note)}</p>`])];
+  });
+  if (card.status === "pending") parts.push(cardActions(message.id, csrf, COPY.todoDelete, COPY.chatKeep, "danger"));
+  if (card.status === "confirmed") parts.push(`<p>${escapeHtml(COPY.chatDeleted)}</p>`, undoButton(data.undoId, csrf, undoActive));
+  if (card.status === "declined") parts.push(`<p>${escapeHtml(data.undoId === undefined ? COPY.chatKeep : COPY.chatUndone)}</p>`);
+  return parts.join("");
+}
+
+/** 几件一起记时最下面那条：还有没选的才有按钮 */
+function allTodosCard(message: Message, messages: readonly Message[], csrf: string): string {
+  const ids = new Set(readAllTodosCard(message.card?.data));
+  const states = messages.flatMap((item) => (ids.has(item.id) && item.card !== null ? [item.card.status] : []));
+  if (states.includes("pending")) return cardActions(message.id, csrf, COPY.chatAddAll, COPY.chatAddNone);
+  const added = states.filter((status) => status === "confirmed").length;
+  return `<p>${escapeHtml(added === 0 ? COPY.chatNotAdded : COPY.chatAddedSome(added, states.length - added))}</p>`;
 }
 
 function memoryCard(kind: string, data: unknown, csrf: string, undoActive: (undoId: string) => boolean): string {
@@ -389,10 +447,14 @@ function renderCard(
   undoActive: (undoId: string) => boolean,
   steps: StepSource,
   newsTitle: (newsId: string) => string | null,
+  messages: readonly Message[],
 ): string {
   const card = message.card;
   if (card === null) return "";
   let body = "";
+  if (card.kind === "acted") return actedCard(message, csrf, undoActive);
+  if (card.kind === "delete") return deleteCard(message, csrf, undoActive);
+  if (card.kind === "todo_all") return allTodosCard(message, messages, csrf);
   if (card.kind === "memory_saved" || card.kind === "forgotten") body = memoryCard(card.kind, card.data, csrf, undoActive);
   else if (!isRecord(card.data)) body = "";
   else if (card.kind === "goal") body = goalCard(message, card.data, now, csrf);
@@ -463,6 +525,7 @@ export function renderChatPage(input: ChatPageInput): string {
       undoActive,
       steps,
       newsTitle,
+      input.messages,
     );
     blocks.push(`<article class="${kind}"><p>${escapeHtml(message.text)}</p>${card}</article>`);
   }

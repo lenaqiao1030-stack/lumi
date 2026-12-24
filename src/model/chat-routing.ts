@@ -48,7 +48,7 @@ export function decideChatTask(input: ChatJobInput, enabled: boolean): ChatRoute
   if (!enabled) return complex("disabled");
   if (input.aboutYou.trim().length > 0 || input.memory.length > 0) return complex("private_context");
   if (input.history.length > 0) return complex("conversation_context");
-  if (input.goals.length > 0 || input.todos.length > 0) return complex("structured_state");
+  if (input.goals.length > 0 || input.todos.length > 0 || (input.watches ?? []).length > 0) return complex("structured_state");
   if (input.entry !== null) return complex("entry_context");
 
   const text = input.text.trim();

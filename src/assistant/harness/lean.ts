@@ -4,15 +4,17 @@ import { createWebFetchTool, type SearchHit } from "../../tools/index.js";
 import { nextPageTurn } from "../one-by-one.js";
 import { isUnreadable } from "../recheck/compare.js";
 import { bodyLines } from "../recheck/page-text.js";
+import { numbersOn } from "../../pa/rules.js";
 import { runWriter, type FailReason } from "./call.js";
 import type { BuiltContext, ResearchPage } from "./context.js";
 import { canonicalEvidenceUrl, compactEvidencePages } from "./evidence.js";
-import { PASSAGE_CHARS, passagesOf, rankHits, siteOf } from "./lean-pages.js";
+import { ageDays, firstSearch, freshNeed, freshRule, pageDate, publishedDate, secondSearch } from "./freshness.js";
+import { PASSAGE_CHARS, passagesOf, rankFresh, rankHits, siteOf } from "./lean-pages.js";
 import type { ResearchMeter } from "./meter.js";
 import { nextQueryOf, reworded } from "./next-query.js";
 import type { PipelineDeps, PipelineInput } from "./pipeline.js";
 import { researchRequestSchema, type Research } from "./researcher.js";
-import { sourceProblem, verifySources, type SourceCheck } from "./sources.js";
+import { answerProblem, verifySources, type SourceCheck } from "./sources.js";
 import { emptyToolContextStats } from "./tool-context.js";
 import { addUsage, emitTrace, emptyUsage, type Usage } from "./trace.js";
 
@@ -40,7 +42,7 @@ const ENOUGH_RULE = [
 ].join("\n");
 
 export type LeanResult<T> =
-  | { ok: true; value: T; research: Research; check: SourceCheck; usage: Usage; rounds: number }
+  | { ok: true; value: T; research: Research; check: SourceCheck; usage: Usage; rounds: number; /** 用的材料还是旧的：最近的是这一天 */ asOf?: string }
   | { ok: false; reason: FailReason | "research_failed"; detail: string; research: Research; usage: Usage; rounds: number };
 
 interface Judged<T> {
@@ -58,8 +60,8 @@ function judgedSchema<T>(schema: ZodType<T>): ZodType<Judged<T>> {
   return known as ZodType<Judged<T>>;
 }
 
-function withEnoughRule(context: BuiltContext): BuiltContext {
-  return { ...context, system: `${context.system}\n${ENOUGH_RULE}` };
+function withRule(context: BuiltContext, rule: string): BuiltContext {
+  return { ...context, system: `${context.system}\n${rule}` };
 }
 
 export async function runLean<T>(input: PipelineInput<T>, deps: PipelineDeps, meter: ResearchMeter): Promise<LeanResult<T>> {
@@ -89,6 +91,21 @@ export async function runLean<T>(input: PipelineInput<T>, deps: PipelineDeps, me
   });
   if (!parsed.success) return failed("research_failed", parsed.error.issues.map((issue) => issue.message).join("\n"));
   const { query, today } = parsed.data;
+  const need = input.fresh === undefined ? freshNeed(query) : input.fresh;
+  const order = (found: readonly SearchHit[], about: string, skip?: ReadonlySet<string>): SearchHit[] =>
+    need === null ? rankHits(found, about, today, skip) : rankFresh(found, about, today, need.kind, skip, input.prefer ?? null);
+  const contextOf = (): BuiltContext => {
+    const context = input.writerContext(pages);
+    return need === null ? context : withRule(context, freshRule(need));
+  };
+  /** 结论靠的那几页里，最近的一页是哪天；超过了限度才返回 */
+  const oldSince = (check: SourceCheck): string | undefined => {
+    if (need === null || need.maxAgeDays === null) return undefined;
+    const cited = new Set(check.sources.map((source) => source.id));
+    const used = cited.size === 0 ? pages : pages.filter((page) => cited.has(page.id));
+    const latest = used.flatMap((page) => page.date ?? []).sort().at(-1);
+    return latest !== undefined && ageDays(latest, today) > need.maxAgeDays ? latest : undefined;
+  };
 
   /** 没搜成是 null，搜成了没有结果是空的 */
   async function search(text: string): Promise<SearchHit[] | null> {
@@ -128,7 +145,8 @@ export async function runLean<T>(input: PipelineInput<T>, deps: PipelineDeps, me
       deps.onBody?.(hit.url, got);
       const lines = bodyLines(got);
       const text = isUnreadable(lines) ? "" : passagesOf(lines, about);
-      return text.length === 0 ? null : { id: "s0", title: hit.title.trim() || siteOf(hit.url), url: hit.url, text };
+      const date = text.length === 0 || need === null ? null : pageDate(hit, text, today);
+      return text.length === 0 ? null : { id: "s0", title: hit.title.trim() || siteOf(hit.url), url: hit.url, text, ...(need === null ? {} : { published: publishedDate(hit.publishedAt, today) }), ...(date === null ? {} : { date }) };
     });
   }
 
@@ -152,46 +170,53 @@ export async function runLean<T>(input: PipelineInput<T>, deps: PipelineDeps, me
   }
 
   const writerDeps = { ...deps, auditTaskId: taskId, model: deps.writerModel ?? deps.model };
-  const accept = (value: T) => sourceProblem(input.factFields(value), pages);
+  const accept = (value: T) => answerProblem(input, value, pages);
   const verify = (value: T): SourceCheck => {
     deps.onProgress?.({ stage: "verify", pagesRead: pages.length });
     const check = verifySources(input.factFields(value), pages);
     emitTrace(deps.trace, deps.now, { type: "source_check", task: input.task, ok: check.ok, unknownIds: check.unknownIds, unsourced: check.unsourced });
     return check;
   };
+  const tidy = (value: T): T => input.tidy?.(value) ?? value;
   const mismatch = (check: SourceCheck): LeanResult<T> =>
     failed("source_mismatch", `unknownIds: ${check.unknownIds.join(", ")}; unsourced: ${check.unsourced.join(", ")}`);
 
-  const hits = await search(query);
+  const hits = await search(firstSearch(query, today, need));
   if (signal.aborted) return failed("research_failed", "aborted");
   if (hits === null) return failed("research_failed", "搜索都没有成功");
-  await readSome(rankHits(hits, query, today));
+  await readSome(order(hits, query));
   if (pages.length === 0 && !signal.aborted) {
     // 一页都没有，没有东西可以问模型：代码换个说法再搜一次
     rounds = MAX_ROUNDS;
-    const again = await search(reworded(query));
-    await readSome(rankHits(again ?? [], query, today, tried));
+    const again = await search(need === null ? reworded(query) : secondSearch(query, null, today));
+    await readSome(order(again ?? [], query, tried));
   }
   if (signal.aborted) return failed("research_failed", "aborted");
   if (pages.length === 0) return failed("research_failed", "一个网页都没有读到");
 
   deps.onProgress?.({ stage: "write", pagesRead: pages.length });
   if (rounds === MAX_ROUNDS) {
-    const only = await runWriter(input.task, input.writerContext(pages), input.schema, writerDeps, accept);
+    const only = await runWriter(input.task, contextOf(), input.schema, writerDeps, accept);
     usage = addUsage(usage, only.usage);
     if (!only.ok) return failed(only.reason, only.detail);
-    const check = verify(only.value);
-    return check.ok ? { ok: true, value: only.value, research: research(), check, usage, rounds } : mismatch(check);
+    const value = tidy(only.value);
+    const check = verify(value);
+    return check.ok ? { ok: true, value, research: research(), check, usage, rounds, asOf: oldSince(check) } : mismatch(check);
   }
 
-  const first = await runWriter(input.task, withEnoughRule(input.writerContext(pages)), judgedSchema(input.schema), writerDeps, (value) => accept(value.answer));
+  const first = await runWriter(input.task, withRule(contextOf(), ENOUGH_RULE), judgedSchema(input.schema), writerDeps, (value) => accept(value.answer));
   usage = addUsage(usage, first.usage);
   if (!first.ok) return failed(first.reason, first.detail);
-  const firstCheck = verify(first.value.answer);
+  const answer = tidy(first.value.answer);
+  const firstCheck = verify(answer);
   if (!firstCheck.ok) return mismatch(firstCheck);
-  const settled = (): LeanResult<T> => ({ ok: true, value: first.value.answer, research: research(), check: firstCheck, usage, rounds });
+  const settled = (): LeanResult<T> => ({ ok: true, value: answer, research: research(), check: firstCheck, usage, rounds, asOf: oldSince(firstCheck) });
 
-  const next = first.value.enough ? null : nextQueryOf(first.value.nextQuery, { query, today, privateText: input.writerContext([]).user });
+  // 开着时，模型说够了，代码还要看够不够新、要的东西在不在；这会多搜一次、多问一次，关着就只听模型的
+  const strict = numbersOn(deps.rules);
+  const enough = first.value.enough && !(strict && (oldSince(firstCheck) !== undefined || input.lacking?.(answer, pages) === true));
+  const proposed = enough ? null : nextQueryOf(first.value.nextQuery, { query, today, privateText: input.writerContext([]).user });
+  const next = enough || need === null || (!strict && proposed === null) ? proposed : secondSearch(query, proposed, today);
   if (next === null) return settled();
   if (deps.now().getTime() - startedAt >= deps.rules.researcher.maxDurationSec * 1000) return settled();
   const plan = {
@@ -205,18 +230,20 @@ export async function runLean<T>(input: PipelineInput<T>, deps: PipelineDeps, me
   const firstPages = pages;
   deps.onProgress?.({ stage: "search", pagesRead: pages.length });
   const more = await search(next);
-  const added = more === null ? 0 : await readSome(rankHits(more, `${query} ${next}`, today, tried), `${query} ${next}`);
+  const about = `${query} ${need === null ? next : (proposed ?? "")}`.trim();
+  const added = more === null ? 0 : await readSome(order(more, about, tried), about);
   if (signal.aborted) return failed("aborted", "已中止");
   // 没有新东西就不再问，第一轮的结论照用
   if (added === 0) return settled();
   deps.onProgress?.({ stage: "write", pagesRead: pages.length });
-  const second = await runWriter(input.task, input.writerContext(pages), input.schema, writerDeps, accept);
+  const second = await runWriter(input.task, contextOf(), input.schema, writerDeps, accept);
   usage = addUsage(usage, second.usage);
   if (!second.ok) {
     if (second.reason === "aborted") return failed(second.reason, second.detail);
     pages = firstPages;
     return settled();
   }
-  const check = verify(second.value);
-  return check.ok ? { ok: true, value: second.value, research: research(), check, usage, rounds } : mismatch(check);
+  const value = tidy(second.value);
+  const check = verify(value);
+  return check.ok ? { ok: true, value, research: research(), check, usage, rounds, asOf: oldSince(check) } : mismatch(check);
 }

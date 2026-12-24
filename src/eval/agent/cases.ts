@@ -67,13 +67,17 @@ const newTodo = z.strictObject({
   /** 模型那一步该填的提醒；最后存成哪一档由代码定 */
   said: z.strictObject({ remind: remind.nullable().optional(), remindBefore: z.number().int().nullable().optional() }).optional(),
 });
-const newWatch = z.strictObject({ has: words, and: words.optional(), todo: z.union([key("t"), z.literal("new")]).optional(), optional: z.boolean().default(false) });
+/** 盯数字的：从追踪那句话里读得出方向、用户说的数、变多少才说。用户没说的数填 null，替他编了就算错 */
+const numberSchema = z.strictObject({ dir: z.enum(["down", "up", "any"]), limit: z.number().nullable(), step: z.number().nullable() });
+export type NumberWant = z.infer<typeof numberSchema>;
+const newWatch = z.strictObject({ has: words, and: words.optional(), number: numberSchema.optional(), todo: z.union([key("t"), z.literal("new")]).optional(), optional: z.boolean().default(false) });
 
 const changeSchema = z.strictObject({
   status: z.enum(["done", "deleted", "ended", "abandoned", "achieved"]).optional(),
   titleHas: z.string().optional(), queryHas: z.string().optional(), contextHas: z.string().optional(),
   date: date.nullable().optional(), time: time.nullable().optional(), deadline: date.nullable().optional(), until: date.nullable().optional(),
   remind: remind.optional(), repeat: z.string().optional(), goal: key("g").nullable().optional(),
+  number: numberSchema.optional(),
   /** 重复的事今天完成了几次 */
   ticked: z.number().int().optional(),
 });
@@ -149,6 +153,8 @@ const researchCaseSchema = z.strictObject({
   cat: z.literal("research"),
   watch: z.string().min(1).max(80),
   todo: seedTodo.optional(),
+  /** 盯数字的：以前记过的起点 */
+  known: z.strictObject({ value: z.number(), shown: z.string().min(1), unit: z.string(), basis: z.string().min(1), url: z.url(), title: z.string().min(1), date }).optional(),
   /** 搜到的和能读的网页；text 为 null 是搜得到、打不开 */
   pages: z.array(z.strictObject({ url: z.url(), title: z.string().min(1), text: z.string().min(1).nullable(), publishedAt: date.optional(), snippet: z.string().optional() })),
   expect: oneOrMore(researchExpect).nullable(),
@@ -164,7 +170,7 @@ function problems(item: AgentCase): string[] {
   const found: string[] = [];
   if (item.split === "dev" && (item.expect === null || item.why === undefined)) found.push("开发集要写期望和为什么");
   if (item.cat === "research") {
-    for (const page of item.pages) if (!RESERVED.test(new URL(page.url).hostname)) found.push(`${page.url} 不是保留域名`);
+    for (const page of [...item.pages, ...(item.known === undefined ? [] : [item.known])]) if (!RESERVED.test(new URL(page.url).hostname)) found.push(`${page.url} 不是保留域名`);
     return found;
   }
   const { board } = item;

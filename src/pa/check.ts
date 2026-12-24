@@ -1,4 +1,5 @@
 import { checkOutputSchema, type CheckJobInput } from "../assistant/check.js";
+import { numberRuleOf } from "./number-rule.js";
 import { sourceSchema, type Goal, type Run, type Todo, type Watch } from "../schemas/index.js";
 
 export function buildCheckInput(
@@ -6,8 +7,16 @@ export function buildCheckInput(
   todos: readonly Todo[],
   goals: readonly Goal[],
   today: string,
-): Pick<CheckJobInput, "query" | "today" | "target"> {
-  return { query: watch.query, today, target: linkedTarget(watch, todos, goals) };
+  /** 开着才认盯数字的 */
+  numbers: boolean,
+): Pick<CheckJobInput, "query" | "today" | "target" | "number"> {
+  const rule = numbers ? numberRuleOf(watch.query) : null;
+  return {
+    query: watch.query,
+    today,
+    target: linkedTarget(watch, todos, goals),
+    ...(rule === null ? {} : { number: { rule, known: watch.number?.from ?? [] } }),
+  };
 }
 
 function linkedTarget(

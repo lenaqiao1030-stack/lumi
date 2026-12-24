@@ -136,6 +136,8 @@ export async function withCloud(
     researchContextCompaction?: ToolContextCompactionPolicy;
     /** 代码先查、模型一次写出结论 */
     leanResearch?: boolean;
+    /** 盯数字的隔几天查一次 */
+    numberEveryDays?: number;
     onResearchDone?: (stats: ResearchStats) => void;
     now?: () => Date;
     maxSessions?: number;
@@ -218,6 +220,7 @@ export async function withCloud(
         evidenceStore: options.evidenceStore,
         researchContextCompaction: options.researchContextCompaction,
         leanResearch: options.leanResearch,
+        numberEveryDays: options.numberEveryDays,
         onResearchDone: options.onResearchDone,
         reports: options.reports ?? NO_REPORTS,
         fetchImpl: options.fetchImpl ?? createDemoFetch(),
@@ -231,7 +234,7 @@ export async function withCloud(
       });
     },
   });
-  const round = createDailyRound({ db, lookAfter: (id, work) => handler.lookAfter(id, work), count: (id) => signals.tally(id), now, log: options.log ?? (() => {}), pollMs: 5, paused: options.paused, crowded: options.crowded });
+  const round = createDailyRound({ db, lookAfter: (id, work) => handler.lookAfter(id, work), count: (id) => signals.tally(id), now, log: options.log ?? (() => {}), pollMs: 5, paused: options.paused, crowded: options.crowded, numberEveryDays: options.numberEveryDays });
   const server = createServer((req, res) => void handler(req, res));
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const port = (server.address() as AddressInfo).port;

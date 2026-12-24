@@ -3,6 +3,8 @@ import { nextRepeatRemind, repeatOf, repeatSummary } from "../../pa/repeat.js";
 import { draftTodoSchema } from "../../schemas/chat.js";
 import { firstCheckSteps, type CheckStepsView } from "../../pa/check-steps.js";
 import { localDate } from "../../pa/clock.js";
+import { everyText } from "../../pa/number-schedule.js";
+import { isMarket, numberRuleOf, ruleText, stepOffer } from "../../pa/number-rule.js";
 import type { ShownStop } from "../../pa/watch-view.js";
 import { nearLabel } from "../../pa/when.js";
 import { escapeHtml } from "../../page/render.js";
@@ -26,6 +28,8 @@ export interface ChatPageInput {
   stops?: readonly ShownStop[];
   context: { title: string; value: string } | null;
   defaultDays: number;
+  /** 盯数字的几天查一次；不传或 0 是不做 */
+  numberEveryDays?: number;
   /** ahead：排队等着回答时，前面还有几位 */
   running: { startedAt: string; ahead?: number | null } | null;
   now: Date;
@@ -83,7 +87,7 @@ function viewLink(href: string): string {
   return `<a href="${escapeHtml(href)}">${escapeHtml(COPY.chatView)}</a>`;
 }
 
-function cardActions(messageId: string, csrf: string, primary: string, secondary: string, role: "primary" | "danger" = "primary"): string {
+function cardActions(messageId: string, csrf: string, primary: string, secondary: string, role: "primary" | "danger" = "primary", between = ""): string {
   const confirm = postForm({
     action: `/cards/${messageId}/confirm`,
     csrf,
@@ -96,7 +100,7 @@ function cardActions(messageId: string, csrf: string, primary: string, secondary
     fields: {},
     buttons: [{ label: secondary, role: "secondary" }],
   });
-  return confirm + decline;
+  return confirm + between + decline;
 }
 
 /** 「提醒 周日 10:00」；重复的写「重复 每天 22:00」和下一次提醒 */
@@ -229,14 +233,20 @@ function editRows(data: Record<string, unknown>, goals: readonly Goal[], now: Da
   return rows;
 }
 
-function watchCard(message: Message, data: Record<string, unknown>, now: Date, defaultDays: number, csrf: string): string {
+function watchCard(message: Message, data: Record<string, unknown>, now: Date, defaultDays: number, everyDays: number, csrf: string, active: boolean): string {
   const card = message.card;
   if (card === null || card.kind !== "watch") return "";
   const query = textOf(data, "query") ?? "";
   const until = nullableText(data, "until") ?? defaultUntil(now, defaultDays);
-  const parts = [line(COPY.chatTrack, query), line(COPY.chatUntil, nearLabel(until, null, now))];
-  if (card.status === "pending") parts.push(cardActions(message.id, csrf, COPY.chatStartWatch, COPY.chatSkip));
-  if (card.status === "confirmed") parts.push(`<p>${escapeHtml(COPY.chatWatchStarted)} ${viewLink("/watches")}</p>`);
+  const rule = everyDays > 0 ? numberRuleOf(query) : null;
+  const parts = [line(COPY.chatTrack, rule === null ? query : rule.subject)];
+  if (rule !== null) parts.push(line(COPY.numberWhen, ruleText(rule)));
+  parts.push(line(COPY.chatUntil, nearLabel(until, null, now)));
+  if (rule !== null) parts.push(`<p class="muted">${escapeHtml((isMarket(rule) ? COPY.numberMarket : COPY.numberDaily)(everyText(everyDays)))}</p>`);
+  const offer = rule === null ? null : stepOffer(rule);
+  const step = offer === null ? "" : postForm({ action: `/cards/${message.id}/confirm`, csrf, fields: { step: "1" }, buttons: [{ label: offer, role: "secondary" }] });
+  if (card.status === "pending") parts.push(cardActions(message.id, csrf, COPY.chatStartWatch, COPY.chatSkip, "primary", step));
+  if (card.status === "confirmed") parts.push(`<p>${escapeHtml(COPY.chatWatchStarted)} ${viewLink("/watches")}</p>${active ? step : ""}`);
   if (card.status === "declined") parts.push(`<p>${escapeHtml(COPY.chatWatchSkipped)}</p>`);
   return parts.join("");
 }
@@ -422,6 +432,7 @@ function renderCard(
   watches: readonly Watch[],
   now: Date,
   defaultDays: number,
+  everyDays: number,
   csrf: string,
   undoActive: (undoId: string) => boolean,
   steps: StepSource,
@@ -438,7 +449,7 @@ function renderCard(
   else if (!isRecord(card.data)) body = "";
   else if (card.kind === "goal") body = goalCard(message, card.data, now, csrf);
   else if (card.kind === "todo") body = todoCard(message, card.data, goals, now, csrf);
-  else if (card.kind === "watch") body = watchCard(message, card.data, now, defaultDays, csrf);
+  else if (card.kind === "watch") body = watchCard(message, card.data, now, defaultDays, everyDays, csrf, watches.some((watch) => watch.id === card.resultIds[0] && watch.status === "active"));
   else if (card.kind === "edit") body = editCard(message, card.data, goals, todos, watches, now, csrf);
   else if (card.kind === "progress") body = progressCard(message, card.data, now, csrf);
   else if (card.kind === "note") body = noteCard(message, card.data, todos, newsTitle, csrf);
@@ -503,6 +514,7 @@ export function renderChatPage(input: ChatPageInput): string {
       input.watches,
       input.now,
       input.defaultDays,
+      input.numberEveryDays ?? 0,
       input.csrf,
       undoActive,
       steps,

@@ -2,11 +2,11 @@ import { visibleSuggestions } from "../pa/attention.js";
 import { localDate } from "../pa/clock.js";
 import { feedbackFor, markTold, unmarkTold, wasTold, type FeedbackBox } from "../pa/feedback.js";
 import { EMPTY_MEMORY_MD } from "../pa/memory-md.js";
-import { readNewsCard } from "../pa/chat.js";
+import { readNewsCard, readWatchCard } from "../pa/chat.js";
 import { enqueue, isLiveBriefTodo, latestListMaterial, newId, type EnqueueInput } from "../pa/index.js";
 import type { LiveWork, ShownStop } from "../pa/watch-view.js";
 import { relateNews, type NewsRelation } from "../pa/news-related.js";
-import type { Rules } from "../pa/rules.js";
+import { numbersOn, type Rules } from "../pa/rules.js";
 import {
   briefingsFileSchema,
   eventsFileSchema,
@@ -28,6 +28,8 @@ import type { Store } from "../store/index.js";
 import { COPY, dateLabel } from "./copy.js";
 import { renderAboutPage } from "./pages/about.js";
 import { boardReminders, keptReminders, renderAttachedCards, renderBoardPage, renderReminders, renderSuggestionSection, type SuggestionInput } from "./pages/board.js";
+import { numberHits } from "../pa/watch-view.js";
+import { withStep } from "../pa/number-rule.js";
 import { renderChatPage } from "./pages/chat.js";
 import { renderAskArticle } from "./pages/decide.js";
 import { renderDemoPage } from "./pages/demo.js";
@@ -483,7 +485,9 @@ export function createHandler(ctx: HandlerContext): (req: AppRequest) => Promise
     const rows = ctx.hosted === true
       ? keptReminders(file.items, ctx.store.read("todos", todosFileSchema, { version: 1, items: [] }).items, ctx.userId, now)
       : boardReminders(file.items, ctx.userId, now);
-    return renderReminders(rows, ctx.csrfToken);
+    const none = { version: 1 as const, items: [] };
+    const hits = numberHits(ctx.store.read("watches", watchesFileSchema, none).items, ctx.store.read("runs", runsFileSchema, none).items, ctx.userId, now);
+    return renderReminders(rows, ctx.csrfToken, hits);
   }
 
   function suggestionInput(now: Date): SuggestionInput {
@@ -808,6 +812,7 @@ export function createHandler(ctx: HandlerContext): (req: AppRequest) => Promise
       context: resolved === null ? null : { title: resolved.title, value: `${resolved.kind}:${resolved.id}` },
       newsTitle: (newsId) => readNewsCard(newsId, (reportId) => loadReport(reportId))?.card.title ?? null,
       defaultDays: ctx.rules.watch.defaultDays,
+      numberEveryDays: ctx.rules.watch.numberEveryDays,
       running: running === undefined ? null : { startedAt: running.startedAt, ahead: ctx.turns?.chatAhead() },
       lining: ctx.turns?.lining(),
       now,
@@ -876,10 +881,19 @@ export function createHandler(ctx: HandlerContext): (req: AppRequest) => Promise
     }
   }
 
+  /** 点了「跌 1% 才说」：把条件写进追踪那句话里 */
+  function stepEdit(messageId: string): { query: string } | null {
+    if (!numbersOn(ctx.rules)) return null;
+    const card = ctx.store.read("messages", messagesFileSchema, { version: 1, items: [] }).items.find((item) => item.id === messageId && item.userId === ctx.userId)?.card;
+    const watch = card?.kind === "watch" ? readWatchCard(card.data) : null;
+    const query = watch === null ? null : withStep(watch.query);
+    return query === null ? null : { query };
+  }
+
   async function postCard(messageId: string, action: "confirm" | "decline", fields: URLSearchParams): Promise<AppResponse> {
     const key = "form:" + (fields.get("nonce") ?? "");
     if (action === "confirm") {
-      return submit({ type: "card_confirm", payload: { messageId, edits: null }, dedupeKey: key }, "/chat", false);
+      return submit({ type: "card_confirm", payload: { messageId, edits: fields.get("step") === "1" ? stepEdit(messageId) : null }, dedupeKey: key }, "/chat", false);
     }
     return submit({ type: "card_decline", payload: { messageId }, dedupeKey: key }, "/chat", false);
   }
@@ -1058,6 +1072,7 @@ export function createHandler(ctx: HandlerContext): (req: AppRequest) => Promise
         goals: ctx.store.read("goals", goalsFileSchema, { version: 1, items: [] }).items,
         runs: ctx.store.read("runs", runsFileSchema, { version: 1, items: [] }).items,
         live: liveWork(),
+        every: ctx.rules.watch,
         userId: ctx.userId,
         now: ctx.clock.now(),
         csrf: ctx.csrfToken,

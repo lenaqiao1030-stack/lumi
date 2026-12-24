@@ -1,13 +1,13 @@
 import { createHash } from "node:crypto";
 import type { ModelClient } from "../../agent/index.js";
 import { createWebFetchTool, type SearchHit } from "../../tools/index.js";
-import { CHECK_ROLE, checkFacts, checkOutputSchema, checkTask, runCheck, type CheckJobInput, type CheckRun } from "../check.js";
+import { CHECK_ROLE, checkFacts, checkOutputSchema, checkTask, runCheck, tidyCheck, type CheckJobInput, type CheckRun } from "../check.js";
 import { formatInstruction, runWriter } from "../harness/call.js";
 import { buildContext, type BuiltContext, type ResearchPage } from "../harness/context.js";
 import { canonicalEvidenceUrl } from "../harness/evidence.js";
 import { createResearchMeter } from "../harness/meter.js";
 import { reportResearchDone, type PipelineDeps } from "../harness/pipeline.js";
-import { sourceProblem, verifySources } from "../harness/sources.js";
+import { answerProblem, verifySources } from "../harness/sources.js";
 import { nextPageTurn } from "../one-by-one.js";
 import { comparePage, isRelated, isUnreadable, markPage, watchTerms, type PageChange } from "./compare.js";
 import { MAX_PAGES, type PageNote, type RecheckNotes, type WatchNote } from "./notes.js";
@@ -211,7 +211,7 @@ export async function runRecheck(input: CheckJobInput, deps: PipelineDeps, notes
     },
   };
   deps.onProgress?.({ stage: "write", pagesRead });
-  const written = await runWriter("recheck", context, checkOutputSchema, { ...deps, model }, (value) => sourceProblem(checkFacts(value), real));
+  const written = await runWriter("recheck", context, checkOutputSchema, { ...deps, model }, (value) => answerProblem({ factFields: checkFacts, tidy: tidyCheck }, value, real));
   const tokens = written.usage.inputTokens + written.usage.outputTokens;
 
   if (!written.ok && unpaid) {
@@ -223,7 +223,8 @@ export async function runRecheck(input: CheckJobInput, deps: PipelineDeps, notes
   // 没问成就不更新记录，下次重试时这些变化还在
   if (!written.ok) return report("changed", { ok: false, error: written.detail || written.reason, tokens });
   deps.onProgress?.({ stage: "verify", pagesRead });
-  const check = verifySources(checkFacts(written.value), real);
+  const output = tidyCheck(written.value);
+  const check = verifySources(checkFacts(output), real);
   if (!check.ok) return report("changed", { ok: false, error: "source_mismatch", tokens });
 
   // 新网页说到了这件事，以后也一起看；满了就换掉这次没读到的，再换最后一页
@@ -236,5 +237,5 @@ export async function runRecheck(input: CheckJobInput, deps: PipelineDeps, notes
     next.pages = [item.added, ...next.pages];
   }
   notes.put(next);
-  return report("changed", { ok: true, output: written.value, sources: check.sources, tokens });
+  return report("changed", { ok: true, output, sources: check.sources, tokens });
 }

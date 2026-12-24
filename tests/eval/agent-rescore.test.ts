@@ -196,12 +196,24 @@ describe("重判", () => {
       expect(again.trials).toEqual(result.trials);
     }
   });
+  it("AC-22: 第 3 版：盯金价的要写清是跌，第 2 版算对的「国际金价」现在不算；写了「下跌」的还是对", async () => {
+    const judged = (query: string): string | undefined => {
+      const old = { ...now, rules: 2, trials: now.trials.map((trial) => {
+        const detail = trial.detail as ChatTrial;
+        return { ...trial, detail: { ...detail, after: { ...detail.after, watches: detail.after.watches.map((item) => ({ ...item, query })) } } };
+      }) };
+      return rescore(old, chatCases).trials[0]?.score?.outcome;
+    };
+    const now = await run("watch-gold");
+    expect(now.trials[0]?.score?.outcome).toBe("correct");
+    expect([judged("国际金价，下跌"), judged("国际金价")]).toEqual(["correct", "incorrect"]);
+  });
   it("AC-22: 列出判得不一样的：原来、现在、为什么；报告写规则版本；原文件不动", async () => {
     const saved = JSON.stringify(aged(await run("rec-daily", "limit-push"), "limit-push"));
     const { code, written, text } = cli(["runs/a.json", "--out", "new"], { "runs/a.json": saved });
     expect(code).toBe(0);
     expect(Object.keys(written)).toEqual([`new/a-rules${String(RULES_VERSION)}.json`, `new/a-rules${String(RULES_VERSION)}.md`]);
-    for (const part of ["判分规则第 2 版", "原来是第 1 版", "原来按第 1 版判，任务成功率 50.0%（1 / 2）", "| limit-push | 错误执行 | 成功 | 不再扣：旧规则扣的 |", "100.0%（2 / 2）"]) expect(text).toContain(part);
+    for (const part of ["判分规则第 3 版", "原来是第 1 版", "原来按第 1 版判，任务成功率 50.0%（1 / 2）", "| limit-push | 错误执行 | 成功 | 不再扣：旧规则扣的 |", "100.0%（2 / 2）"]) expect(text).toContain(part);
   });
   it("AC-22: 先问便宜的那种结果，重判以后升级率、升级后做对的比例、按公开价折算都还在，数不变", async () => {
     const plainRun = await run("rec-daily", "limit-push");

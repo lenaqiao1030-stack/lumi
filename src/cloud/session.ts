@@ -46,6 +46,10 @@ const NOT_SAVED = /^data\/traces\//;
 
 /** 真实模型比代码默认值慢，按本机实测放宽 */
 export const SESSION_RULES = JSON.stringify({ researcher: { maxTurns: 6, maxToolCalls: 10, maxDurationSec: 300 }, assistant: { timeoutSec: 90 } });
+/** 盯数字的隔几天查一次，由部署时的设置定；其余和 SESSION_RULES 一样 */
+export function sessionRules(numberEveryDays = 0): string {
+  return numberEveryDays === 0 ? SESSION_RULES : JSON.stringify({ ...(JSON.parse(SESSION_RULES) as Record<string, unknown>), watch: { numberEveryDays } });
+}
 /** 一次研究最多搜几次、每个网页最多放多少字进上下文 */
 export const SESSION_RESEARCH_LIMITS: ResearchLimits = { maxSearches: 4, pageChars: 8_000 };
 
@@ -128,6 +132,8 @@ export interface SessionOptions {
   onResearchContextStats?: (stats: ResearchContextAggregate) => void;
   /** 代码先查、模型一次写出结论；不传就让模型一步步查 */
   leanResearch?: boolean;
+  /** 盯数字的，记到数以后隔几天再查；不传或 0 是不做 */
+  numberEveryDays?: number;
   onResearchDone?: (stats: ResearchStats) => void;
   /** 传入才先比对再问模型 */
   recheck?: RecheckOptions;
@@ -306,7 +312,8 @@ export async function openCloudSession(options: SessionOptions): Promise<CloudSe
     mkdirSync() {},
   };
   const store = createFileStore("data", fs);
-  const rules = parseRules(SESSION_RULES).rules;
+  const rulesText = sessionRules(options.numberEveryDays);
+  const rules = parseRules(rulesText).rules;
 
   function attach(report: SharedReport): string {
     const id = reportIdOf(report);
@@ -387,7 +394,7 @@ export async function openCloudSession(options: SessionOptions): Promise<CloudSe
     leanResearch: options.leanResearch,
     onResearchDone: options.onResearchDone,
     researchLimits: SESSION_RESEARCH_LIMITS,
-    readFile: (path) => (normalize(path) === "data/rules.json" ? SESSION_RULES : (files.get(normalize(path)) ?? null)),
+    readFile: (path) => (normalize(path) === "data/rules.json" ? rulesText : (files.get(normalize(path)) ?? null)),
     writeFile: put,
     listFiles: () => [],
     readAsset: options.readAsset,

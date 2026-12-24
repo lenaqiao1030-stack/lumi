@@ -3,6 +3,7 @@ import { buildContext } from "./harness/context.js";
 import type { EvidenceReusePolicy } from "./harness/evidence.js";
 import { runResearchPipeline, type PipelineDeps } from "./harness/pipeline.js";
 import type { QuotaStop } from "./quota.js";
+import { fitMarked, standardIds, standardMarkers } from "../schemas/citations.js";
 import { DATE_RULE, todayLine } from "./today.js";
 
 export const briefOutputSchema = z.strictObject({
@@ -64,7 +65,7 @@ export type ListRun =
 
 const LIST_ROLE_PROMPT = [
   "这是替用户整理的清单，只列和目标情况(方向、城市等)匹配的条目。",
-  "每条一个标题、一句简短说明、对应的来源编号。",
+  "每条一个标题、一句简短说明、对应的来源编号，编号照材料的写，例如 sourceId 填 s1。",
   "找不到匹配的就给空数组，不凑数。",
   DATE_RULE,
   "不建议用户去做什么。",
@@ -73,8 +74,8 @@ const LIST_ROLE_PROMPT = [
 
 const ROLE_PROMPT = [
   "这是给用户做准备用的速览。",
-  "recent 写最近两周和这件事有关的动态，每条一句、带来源编号，按时间新的在前。最近两周从今天往前数 14 天，更早的不放。",
-  "两周内一条都没有时，recent 只写一条「最近两周没有查到新动态」，来源编号填你看过的那一页，不拿旧的来凑。",
+  "recent 写最近两周和这件事有关的动态，每条一句，sourceIds 填来源编号，例如 [\"s1\"]，按时间新的在前。最近两周从今天往前数 14 天，更早的不放。",
+  "两周内一条都没有时，recent 只写一条「最近两周没有查到新动态」，sourceIds 填你看过的那一页，例如 [\"s1\"]，不拿旧的来凑。",
   DATE_RULE,
   "只有会影响这件待办时间或要求的那条，needsDecision 填 true。",
   "questions 按这件事的性质写值得提前准备的点，面试就写可能被问到的问题，考试就写要注意的规则或题型，只根据查到的内容，不编造。",
@@ -126,6 +127,7 @@ export async function runBrief(input: BriefJobInput, deps: PipelineDeps): Promis
         facts: value.recent.map((item) => `${item.text}${item.sourceIds.map((id) => `[${id}]`).join("")}`),
         others: [],
       }),
+      tidy: (value) => ({ ...value, recent: value.recent.map((item) => ({ ...item, text: fitMarked(standardMarkers(item.text), 60), sourceIds: [...new Set(item.sourceIds.flatMap(standardIds))] })) }),
       reuse: input.reuse,
     },
     deps,
@@ -168,6 +170,8 @@ export async function runList(input: ListJobInput, deps: PipelineDeps): Promise<
         facts: value.items.map((item) => `${item.title} [${item.sourceId}]`),
         others: [],
       }),
+      // 一条只能记一个来源：写了两个的用第一个
+      tidy: (value) => ({ items: value.items.map((item) => ({ ...item, sourceId: standardIds(item.sourceId)[0] ?? item.sourceId })) }),
       reuse: input.reuse,
     },
     deps,

@@ -27,14 +27,14 @@ describe("pa check", () => {
   it("AC-3: buildCheckInput 带上关联待办标题和日期;无关联时 target 为 null", () => {
     const todo = makeLinkedTodo();
     const watch = makeActiveWatch({ todoId: todo.id, goalId: null });
-    const withTodo = buildCheckInput(watch, [todo], [], "2026-12-16");
+    const withTodo = buildCheckInput(watch, [todo], [], "2026-12-16", false);
     expect(withTodo.target).toEqual({
       kind: "todo",
       title: "Northwind 面试",
       date: "2026-12-20",
       time: "10:00",
     });
-    const alone = buildCheckInput(makeActiveWatch(), [], [], "2026-12-16");
+    const alone = buildCheckInput(makeActiveWatch(), [], [], "2026-12-16", false);
     expect(alone.target).toBeNull();
     expect(alone.query).toBe(watch.query);
     expect(alone.today).toBe("2026-12-16");

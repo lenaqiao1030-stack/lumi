@@ -33,6 +33,8 @@ const researchPageSchema = z.strictObject({
   title: z.string().min(1).max(500),
   url: z.string().min(1).max(4000),
   text: z.string().min(1).max(MAX_PAGE_CHARS),
+  published: z.string().max(10).nullable().optional(),
+  date: z.string().max(10).optional(),
 });
 
 const evidenceEntrySchema = z.strictObject({
@@ -170,6 +172,8 @@ export function compactEvidencePages(input: readonly ResearchPage[]): ResearchPa
       title: page.title.trim().slice(0, 500) || page.url,
       url: page.url,
       text: unique.length === 0 ? DUPLICATE_PAGE_TEXT : clip(unique.join("\n\n")),
+      ...(page.published === undefined ? {} : { published: page.published }),
+      ...(page.date === undefined ? {} : { date: page.date }),
     });
   }
   return compacted;

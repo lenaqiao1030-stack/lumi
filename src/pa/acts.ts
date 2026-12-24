@@ -2,6 +2,7 @@ import type { ChatAct } from "../schemas/chat.js";
 import type { Goal, Todo, Watch } from "../schemas/index.js";
 import { nearLabel } from "./when.js";
 import { findNamed } from "./match.js";
+import { numberRuleOf } from "./number-rule.js";
 import { repeatSummary } from "./repeat.js";
 import { namedApart, nameSaid, namesAnother, rivalsOf, saysAll, saysNotDone, type ActKind } from "./said.js";
 
@@ -24,6 +25,8 @@ export interface ActBoard {
   /** 从哪一条点进来说的 */
   entryId: string | null;
   now: Date;
+  /** 盯数字的开关打开了 */
+  numbers?: boolean;
 }
 
 export function whenOf(todo: Todo, now: Date): string {
@@ -132,6 +135,13 @@ function resolveKind<T extends { id: string }>(
   return out;
 }
 
+/** 「国际金价，跌 1% 才说」的名字是「国际金价」：不然「股票跌了，不用盯了」靠一个「跌」也对得上。用户说了条件里的数才连条件一起对 */
+function calledBy(query: string, said: string): string {
+  const spoken: readonly string[] = said.normalize("NFKC").match(/\d+/g) ?? [];
+  const byNumber = (query.normalize("NFKC").match(/\d+/g) ?? []).some((part) => spoken.includes(part));
+  return byNumber ? query : (numberRuleOf(query)?.subject ?? query);
+}
+
 export function resolveActs(acts: readonly ChatAct[], said: string, board: ActBoard): ActStep[] {
   const goalTitle = (id: string | null): string[] => board.goals.filter((goal) => goal.id === id && goal.userId === board.userId).map((goal) => goal.title);
   const todos = board.todos.filter((todo) => todo.userId === board.userId && todo.status === "open").map((todo): Line<Todo> => ({
@@ -139,7 +149,7 @@ export function resolveActs(acts: readonly ChatAct[], said: string, board: ActBo
   }));
   const watches = board.watches.filter((watch) => watch.userId === board.userId && watch.status === "active").map((watch): Line<Watch> => ({
     item: watch, title: watch.query, say: watch.query,
-    about: [watch.query, ...board.todos.filter((todo) => todo.id === watch.todoId && todo.userId === board.userId).map((todo) => todo.title), ...goalTitle(watch.goalId)],
+    about: [board.numbers === true ? calledBy(watch.query, said) : watch.query, ...board.todos.filter((todo) => todo.id === watch.todoId && todo.userId === board.userId).map((todo) => todo.title), ...goalTitle(watch.goalId)],
   }));
   const of = (kind: ActKind): ChatAct[] => acts.filter((act) => act.do === kind);
   const stops = resolveKind("stop", of("stop"), said, watches, board.entryId);

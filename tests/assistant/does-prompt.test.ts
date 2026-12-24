@@ -20,11 +20,11 @@ async function inputFor(count: number): Promise<ChatJobInput> {
   return input;
 }
 
-async function promptOf(input: ChatJobInput): Promise<string> {
+async function promptOf(input: ChatJobInput, numberEveryDays = 0): Promise<string> {
   let seen = "";
   await runChat(input, {
     model: { complete: async (request: unknown) => { seen = JSON.stringify(request); throw new Error("只看提示词"); } },
-    rules: DEFAULT_RULES,
+    rules: { ...DEFAULT_RULES, watch: { ...DEFAULT_RULES.watch, numberEveryDays } },
     now: () => new Date(2026, 11, 12, 8, 30),
   } as unknown as Parameters<typeof runChat>[1]);
   return seen;
@@ -41,6 +41,15 @@ describe("P-69 给模型的材料", () => {
 
   it("AC-10: 只列出一部分时写明总数", async () => {
     expect(await promptOf(await inputFor(120))).toContain("一共 120 条，这里只列出 50 条");
+  });
+
+  it("P-70 AC-13: 盯数字的，回复里说几天查一次跟着设置走，别的字不变", async () => {
+    const input = await inputFor(1);
+    const daily = await promptOf(input, 1);
+    const off = await promptOf(input);
+    expect(off).not.toContain("盯的是价格、汇率");
+    expect(daily).toContain("reply 里说每天查一次，不说实时。");
+    expect(await promptOf(input, 3)).toBe(daily.replace("reply 里说每天查一次", "reply 里说每三天查一次"));
   });
 
   it("AC-6: 提示词说清提醒只在页面上；AC-5: 没做就不说做了", () => {

@@ -2,6 +2,7 @@ import { validateFetchUrl, type SearchHit } from "../../tools/index.js";
 import { hasSignal, isRelated, watchTerms } from "../recheck/compare.js";
 import type { PageLine } from "../recheck/page-text.js";
 import { canonicalEvidenceUrl } from "./evidence.js";
+import { freshScore, hitDate, type FreshKind } from "./freshness.js";
 
 /** 不问模型的两步：从搜索结果里挑网页，从网页里挑段落。全是确定的规则。 */
 
@@ -67,6 +68,27 @@ export function rankHits(hits: readonly SearchHit[], query: string, today: strin
     sites.add(site);
   }
   return [...first, ...rest];
+}
+
+/**
+ * 问「现在怎么样」时：新的和原来排第一的轮着来。
+ * 新消息先看，官方原文也一定在前三个里，不会被转载的新闻挤掉。prefer 是上次那一页，先重读它。
+ */
+export function rankFresh(hits: readonly SearchHit[], query: string, today: string, kind: FreshKind, skip: ReadonlySet<string> = new Set(), prefer: SearchHit | null = null): SearchHit[] {
+  const usual = rankHits(hits, query, today, skip);
+  const home = prefer === null ? null : siteOf(prefer.url);
+  const byDate = usual
+    .map((hit, index) => ({ hit, score: freshScore(hitDate(hit, today), today, kind) - index * 0.6 + (siteOf(hit.url) === home ? 3 : 0) }))
+    .sort((left, right) => right.score - left.score)
+    .map((item) => item.hit);
+  const [newest, ...others] = byDate;
+  const order = [...(prefer === null || skip.has(canonicalEvidenceUrl(prefer.url)) ? [] : [prefer]), newest, usual[0], ...others];
+  const known = new Set<string>();
+  return order.filter((hit): hit is SearchHit => {
+    if (hit === undefined || known.has(canonicalEvidenceUrl(hit.url))) return false;
+    known.add(canonicalEvidenceUrl(hit.url));
+    return true;
+  });
 }
 
 /** 和查询、日期、改期有关的段落，前后各带一段，按原文顺序 */

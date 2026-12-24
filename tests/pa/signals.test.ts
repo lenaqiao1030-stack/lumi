@@ -139,6 +139,15 @@ describe("P-75 重说率", () => {
     expect(sameThing("周六去医院看牙", "周日去医院看牙")).toBe(true);
   });
 
+  it("AC-3: 离上一轮的回答不到两分钟才算重说，正好两分钟不算", () => {
+    for (const [minute, second, times] of [[1, 59, 1], [2, 0, 0]] as const) {
+      const t = talk();
+      t.say(at(9), "周六去医院看牙", "todo", [todo("看牙")]);
+      t.say(at(9, minute, second), "不对，周日去医院看牙", "todo", [todo("看牙")]);
+      expect(count(t.data)).toMatchObject({ turnsRephrased: times });
+    }
+  });
+
   it("AC-3: 闲聊不进分母，问句进", () => {
     const t = talk();
     t.say(at(9), "你好呀", "answer");

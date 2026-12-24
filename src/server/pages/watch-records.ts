@@ -16,6 +16,9 @@ export function sourceHtml(sources: WatchRecordView["sources"]): string {
 export function recordHtml(row: WatchRecordView): string {
   const tag = row.tag.length === 0 ? "" : ` <span>${escapeHtml(row.tag)}</span>`;
   const detail = row.detail === null ? "" : `<p>${escapeHtml(row.detail)}</p>`;
+  if (row.figure !== undefined) {
+    return `<li class="figure"><p><span class="muted">${escapeHtml(row.when)}</span> ${row.figure === null ? "" : `<strong>${escapeHtml(row.figure)}</strong>`}${tag}</p>${detail}${sourceHtml(row.sources)}</li>`;
+  }
   return `<li><p>${escapeHtml(COPY.watchLogWhen(row.when, row.query))}${tag}</p>${detail}${sourceHtml(row.sources)}</li>`;
 }
 

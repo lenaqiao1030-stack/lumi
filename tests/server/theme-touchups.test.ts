@@ -70,4 +70,9 @@ describe("P-29 视觉小修", () => {
       expect(source).toContain(title);
     }
   });
+
+  it("AC-11: 待办行给「···」留出的地方比别的行宽，日期标签不贴着它", () => {
+    expect(themeCss()).toContain("main section li.todo-row:has(> .menu) { padding-right: 3.25rem; }");
+    expect(braceBlock(themeCss(), ".todo-row, .reminder {")).toContain("flex-wrap: wrap");
+  });
 });

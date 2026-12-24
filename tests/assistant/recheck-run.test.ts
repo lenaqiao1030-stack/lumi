@@ -170,3 +170,19 @@ describe("P-52 先比对，变了才问", () => {
     expect(createRecheckNotes(broken).get(WATCH)).toBeNull();
   });
 });
+
+describe("P-70 复查的来源编号", () => {
+  it("AC-12: 复查时写成 [1] 的也改成 [s1]；没写的照旧不通过", async () => {
+    const good = kit();
+    await good.run(0);
+    good.pages.set(PAGE, MOVED);
+    good.answer = () => JSON.stringify({ outcome: "relevant", timeChange: { date: "2027-01-10", time: "19:30" }, body: "改到 1 月 10 日 19:30[1]" });
+    const run = await good.run(1);
+    expect(run.ok && run.output.body).toBe("改到 1 月 10 日 19:30[s1]");
+    const bare = kit();
+    await bare.run(0);
+    bare.pages.set(PAGE, MOVED);
+    bare.answer = () => JSON.stringify({ outcome: "relevant", timeChange: { date: "2027-01-10", time: "19:30" }, body: "改到 1 月 10 日 19:30" });
+    expect((await bare.run(1)).ok).toBe(false);
+  });
+});

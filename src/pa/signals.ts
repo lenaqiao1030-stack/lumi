@@ -87,16 +87,22 @@ function turnsOf(data: SignalData): Turn[] {
 }
 
 /** 每张卡是什么时候点的确认。「全部加入」点一次，里面每张都算 */
-function confirmTimes(data: SignalData): Map<string, number> {
+function confirmTimes(data: SignalData): { confirmed: Map<string, number>; changed: Set<string> } {
   const parts = new Map(data.messages.flatMap((message) => (message.card?.kind === "todo_all" ? [[message.id, readAllTodosCard(message.card.data)] as const] : [])));
-  const times = new Map<string, number>();
+  const confirmed = new Map<string, number>();
+  // 点「跌 1% 才说」开始的：条件是点的时候改的，不是没改就确认，也不是听错了。开始以后再点是另一件事
+  const changed = new Set<string>();
   for (const event of data.events) {
     if (event.type !== "card_confirm" || event.status !== "done") continue;
     for (const id of [event.payload.messageId, ...(parts.get(event.payload.messageId) ?? [])]) {
-      times.set(id, Math.min(times.get(id) ?? Infinity, ms(event.createdAt)));
+      const before = confirmed.get(id) ?? Infinity;
+      if (ms(event.createdAt) >= before) continue;
+      confirmed.set(id, ms(event.createdAt));
+      if (event.payload.edits === null) changed.delete(id);
+      else changed.add(id);
     }
   }
-  return times;
+  return { confirmed, changed };
 }
 
 const cardsOf = (turn: Turn): Message[] => turn.replies.filter((message) => message.card !== null && ASKING_CARDS.has(message.card.kind));
@@ -127,7 +133,7 @@ export function sameThing(before: string, after: string): boolean {
 function restates(turn: Turn, before: Turn | undefined, confirmed: ReadonlyMap<string, number>): boolean {
   if (before === undefined) return false;
   const last = before.replies.at(-1);
-  if (turn.at - (last === undefined ? before.at : ms(last.createdAt)) > RESTATE_MS) return false;
+  if (turn.at - (last === undefined ? before.at : ms(last.createdAt)) >= RESTATE_MS) return false;
   // 一字不差地再发一遍，多半是没连上，不是换个说法
   if (squash(turn.said) === squash(before.said)) return false;
   // Lumi 问你是哪一件，「不是」「第二个」都是在回答，不是换个说法
@@ -187,7 +193,7 @@ export function countDays(data: SignalData, now: Date): VisitorDay[] {
     return found;
   };
   const turns = turnsOf(data);
-  const confirmed = confirmTimes(data);
+  const { confirmed, changed } = confirmTimes(data);
   const restated = new Set(turns.filter((turn, index) => restates(turn, turns[index - 1], confirmed)));
   const corrected = correctedCards(turns, restated, confirmed);
 
@@ -201,7 +207,7 @@ export function countDays(data: SignalData, now: Date): VisitorDay[] {
       const day = on(dayOf(card.createdAt));
       day.cardsGiven += 1;
       const waited = (confirmed.get(card.id) ?? Infinity) - ms(card.createdAt);
-      if (card.card?.status === "confirmed" && waited <= DECIDE_MS && !corrected.has(card.id)) day.cardsAccepted += 1;
+      if (card.card?.status === "confirmed" && waited <= DECIDE_MS && !corrected.has(card.id) && !changed.has(card.id)) day.cardsAccepted += 1;
     }
   });
   for (const ask of data.suggestions) {

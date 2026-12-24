@@ -280,7 +280,7 @@ P-02 已有的 /briefings 改名为 /news,旧地址 301 跳转。所有 POST 校
 - **重复待办**:按 everyMinutes、from、to、days 算出今天的计划次数;repeatLog 记今天完成几次,第二天自动归零;做满就是「今天已达成」;不在 days 里就是「今天不提醒」。
 - **提醒时间**:at\_time = 待办时间;before\_10 / before\_30 / hour\_before = 前 10 / 30 / 60 分钟;same\_day\_0800 = 当天 08:00;prev\_day\_2000 = 前一天 20:00;只有日期没有时间的待办,按钟点算的几档都当作当天 08:00。
 - **选哪一档**(src/pa/remind.ts):模型只填用户说的(remind 或 remindBefore 分钟数,没提到是 null),档位、默认值、已经过了换哪一档都由代码定。
-- **退回旧版本**(src/store/extras.ts):旧版本不认识的提醒和星期几,在 todos.json、events.json 里写成它认识的、最接近的一个(准时和提前 10 / 30 分钟写成 hour\_before,指定星期几写成 weekdays / weekends / everyday),真正的值另存在 todo\_extras.json、event\_extras.json,读的时候合起来。旧版本照常能读;它改过的,以它改的为准。
+- **退回旧版本**(src/store/extras.ts):旧版本不认识的提醒和星期几,在 todos.json、events.json 里写成它认识的、最接近的一个(准时和提前 10 / 30 分钟写成 hour\_before,指定星期几写成 weekdays / weekends / everyday),真正的值另存在 todo\_extras.json、event\_extras.json,读的时候合起来。盯数字的起点和每次的数也一样,整个放在 watch\_extras.json、run\_extras.json。旧版本照常能读;它改过的,以它改的为准。
 - **对话里说做完了、不用盯了、删掉**(src/pa/acts.ts、match.ts):模型给编号和叫法,对上几条由代码看。一条就办,几条就问,没对上再在全部里按标题找一遍。给模型的待办和追踪各最多 50 条:这句话里提到的先进,其余按离今天的远近补满,写明总数。
 - **动手之前再看一眼用户那句话**(src/pa/said.ts):说「还没、晚点再」的不标完成;说出了名字、和模型给的那件没有一个字对得上的不动,问一句是不是它,答「是」就办;一个名字对上几件的列出来问,用户只答「第二个」时由代码按列的先后对。只说「那条」「它」的不拦。
 - **日期**(src/assistant/date-table.ts):今天、明天、后天,这周剩下的和下周每一天是几号,由代码算好放在材料最前面(同一天不变,能命中缓存),模型照着抄;00:00 到 04:59 才写现在几点。
@@ -376,6 +376,10 @@ src/pa/attention.ts 是纯函数:判断一条消息要不要问你、问过没�
 
 - 最多两轮,写死在代码里。第一轮一页都没读到时,由代码换个说法再搜一次。
 - 钱不够第二轮、第二轮没有新网页、第二轮没写成,都用第一轮核对过的结论。来源对不上仍然整次作废。
+- **够不够新**(`src/assistant/harness/freshness.ts`,P-70):`freshNeed(query)` 看问的是不是「现在怎么样」,不看属于哪一类。天天变的(价格、汇率、天气)最多 3 天,「有没有调整、最新」最多 30 天;问开幕日期、放假这类定了的事有没有变,不限天数;其余返回 null,走法和原来一样。
+- **来源编号**(src/schemas/citations.ts):核对以前,`standardMarkers` 把 `[1]`、`【s1】`、`[S1]`、`(s1)`、`[s1, s2]` 改成 `[sN]`;对不上真实编号的照旧作废,没写编号的不补。追踪、复查、速览、清单、盯数字都一样。
+- 要新的时候:天天变的第一轮查询就带今天的日期;`rankFresh` 把日期最近的排第一、原来排第一的(多半是官方原文)排第二;最近的也太旧,模型说够了也再查一轮(只在 `watch.numberEveryDays` 大于 0 时),仍不超过两轮;还是旧的,由代码在正文前写「最近能查到的是X月X日的」。
+- **发布日期**:`freshNeed` 不是 null 时,搜索结果的 `publishedAt` 写在每份材料第一行(`发布日期：2026-12-10` 或 `没写日期`),代码先查和一步步查都写;问的是定了的事就不写,提示词不变长。没给、看不懂、写在以后的都算没写。一页的内容是哪天的,先看正文里的日期,没有才看发布日期;提示词写明发布日期不是事情发生的日子,官方页面发得早、仍有效的不算过时。
 - nextQuery 由 `nextQueryOf` 把关:只在 `writerContext([])`(待办、目标)里出现、查询里没有的字不能发出去,碰到就换成代码自己的说法。
 - 每次查完记一行 `research_done`:哪种查法(lean、steps、reused、compare)、第几轮、搜索和网页和模型各几次、每段毫秒、输入输出和命中缓存的 token、多少钱。不含查询、网页和网址。
 
@@ -503,6 +507,19 @@ type CheckOutput = {
 
 代码处理:来源核对 → 存 Run → outcome = relevant 且有用的写进这件事的速览(触发 material 更新)→ 有 timeChange 就生成 time\_change 建议草稿交给注意力规则。timeChange 里的日期解析不出来就不出卡,只记 Run。
 
+**盯数字的**(P-70,默认不做,`watch.numberEveryDays` 大于 0 才有;关着时和别的追踪一样查):`numberRuleOf(query)`(src/pa/number-rule.ts)从追踪那句话里读出盯哪个数、往哪边、到多少或变多少,不另存规则,你在页面上看得到、改得了。认出来的走 `runNumberCheck`(src/assistant/number-check.ts):每次重新搜,不走「网页没变就不问模型」,通常一次搜索、一次模型。模型只抄 `{value, unit, basis, date, sourceId}`,每条都要在那一页原文里找得到(日期、钟点里的数字不算,币种也要对得上),找不到只作废那一条。`settleNumber`(src/pa/number-watch.ts,纯函数)比大小:
+- 隔几天查一次(src/pa/number-schedule.ts):`restUntil` 从最近一次记到数的那天算,补查(`owedToday`)、到点、重排下次时间都先问它;没记到数的不歇。真实版由 `LUMI_NUMBER_EVERY_DAYS` 定,经 `sessionRules` 写进会话的规则,不填就是 0,规则一个字不变
+
+| 结果 | 什么时候 | 做什么 |
+| --- | --- | --- |
+| base 起点 | 第一次查到 | 记起点,对话里写出来 |
+| hit 到了 | 到了你说的数,或比起点变得够多 | 看板提醒,可以点掉,7 天后收起;没给数的从新的数重新算起,给了数的说一次,回去再到再说 |
+| quiet 没到 | 没到 | 只记当天的数 |
+| moved 换了来源 | 网站、口径、单位有一样不同 | 写明,从新的数另算;原来的起点留着(最多 6 个) |
+| none 没查到数 | 没有能用的数 | 写明,起点不动 |
+
+起点存在 Watch 的 `number`,每次的数存在 Run 的 `number`。旧版本不认识,两个字段整个另存在 watch\_extras.json、run\_extras.json(见 5.2),原文件里没有它们,退回旧版本不用做任何事。
+
 ### 7.3 A3 建议
 
 不单独调模型。headline 来自 A2(time\_change)或 A4(ready 用资料标题);overdue、goal\_due、trim 的标题和正文都由模板生成。按钮按类型写死在 src/server/copy.ts(PRD 5.3 的按钮表)。
@@ -574,12 +591,12 @@ type ListOutput = {
 | 评什么 | 题在哪 | 怎么跑 |
 | --- | --- | --- |
 | 早报写作,固定材料 | evals/ 里的写作用例 | `pnpm lumi eval`;每天早上由 daily-eval 跑一遍 |
-| 对话和检索,端到端 | evals/agent/chat.json(128 条)、research.json(30 条) | `pnpm -s lumi eval-agent`;线上手动触发 agent-eval。`--model cascade` 照线上的「先便宜、不行就换」跑(P-76) |
+| 对话和检索,端到端 | evals/agent/chat.json(132 条)、research.json(36 条) | `pnpm -s lumi eval-agent`;线上手动触发 agent-eval。`--model cascade` 照线上的「先便宜、不行就换」跑(P-76) |
 
 端到端的意思:走真正的对话处理和代码规则,存储放在内存里,需要确认的替用户点一下,最后比的是数据变成了什么样,不是模型说了什么。检索的题走正式的检查入口,默认用线上的查法,`--method steps` 换回原来的,搜索结果和网页是录好的,除了模型不出网。
 
 - 三种结果:成功、错误执行、未执行。指标、公式和门槛见 `specs/P-74-agent-eval.md`。
-- 题分开发集(118 条)和留出集(40 条)。提示词和代码只对着开发集改;留出集的答案由主人定,不拿来调。
+- 题分开发集(128 条)和留出集(40 条)。提示词和代码只对着开发集改;留出集的答案由主人定,不拿来调。
 - 花费按 evals/agent/models.json 的价目表算,每次调用前先按最贵的情况留出钱,留不出就停。
 - 限流时等一等再问,不算产品的错;超时、断线记成请求失败,不混进成功率。
 - 换模型时用 `eval-compare` 比两份结果:大模型也过不了的是提示词或编排的问题,只有小模型过不了的是模型能力的问题。
@@ -604,6 +621,7 @@ type ListOutput = {
 | watch.defaultDays | 14 | 追踪默认持续天数 | PRD 5.2 |
 | watch.autoMax | 20 | 同时在跑的自动添加追踪上限 | PRD 5.2 |
 | watch.retryMinutes | 60 | 没查成后多久重试一次 | PRD 5.2 |
+| watch.numberEveryDays | 0 | 盯数字的,记到数以后隔几天再查(1 到 7);0 是不做,也不因为材料旧多查一轮;真实版用 `LUMI_NUMBER_EVERY_DAYS` | P-70 |
 | watch.blockedCategories | \["health","money","relationship"\] | 不自动添加追踪的类别 | PRD 5.6 |
 | researcher.maxTurns | 4 | 研究员单次最多轮数 | PRD 5.0.4 |
 | researcher.maxToolCalls | 8 | 单次最多工具调用 | PRD 5.0.4 |

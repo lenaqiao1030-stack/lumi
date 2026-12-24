@@ -136,6 +136,34 @@ export const todoSchema = z
     path: ["deletedAt"],
   });
 
+/** 盯数字的：某一天在某个网页上看到的数。口径是「上海黄金交易所 Au99.99 收盘价」这样的话 */
+const numberReadingSchema = z.strictObject({
+  value: z.number(),
+  /** 网页上怎么写的，带千分位 */
+  shown: textOf(1, 24),
+  unit: textOf(0, 12),
+  basis: textOf(1, 40),
+  site: textOf(1, 200),
+  url: z.string().min(1).max(4000),
+  title: textOf(1, 200),
+  /** 这个数是哪天的；网页没写就是 null */
+  date: dateSchema.nullable(),
+  at: isoSchema,
+});
+/** from 是起点，一个来源一个；told 是到了用户说的数、已经告诉过 */
+const watchNumberSchema = z.strictObject({
+  subject: textOf(1, 80),
+  from: z.array(numberReadingSchema).min(1).max(6),
+  told: z.boolean(),
+});
+/** base 记下起点，hit 到了，quiet 没到，moved 换了来源，none 没查到能用的数。seen 是看板上那条点掉了 */
+const runNumberSchema = z.strictObject({
+  state: z.enum(["base", "hit", "quiet", "moved", "none"]),
+  shown: textOf(1, 40).nullable(),
+  say: textOf(1, 160),
+  seen: z.literal(true).optional(),
+});
+
 export const watchSchema = z
   .strictObject({
     id: watchIdSchema,
@@ -147,6 +175,8 @@ export const watchSchema = z
     reason: textOf(1, 30).nullable(),
     until: dateSchema.nullable(),
     nextCheckAt: isoSchema.nullable(),
+    /** 旧版本不认识，另存一份（store/extras.ts） */
+    number: watchNumberSchema.optional(),
     status: z.enum(["active", "ended"]),
     endReason: z.enum(["todo_done", "todo_deleted", "goal_ended", "expired", "stopped", "removed"]).nullable(),
     endedAt: isoSchema.nullable(),
@@ -194,6 +224,8 @@ export const runSchema = z
     body: textOf(1, 80).nullable(),
     sources: z.array(sourceSchema),
     retryOf: runIdSchema.nullable(),
+    /** 旧版本不认识，另存一份（store/extras.ts） */
+    number: runNumberSchema.optional(),
     jobId: jobIdSchema.nullable(),
     createdAt: isoSchema,
   })
@@ -669,12 +701,13 @@ export const undoFileSchema = collectionOf(
   }),
 );
 
-/** 旧版本读不懂的提醒和星期几放在这里，原文件里写旧版本认识的（store/extras.ts） */
+/** 旧版本读不懂的提醒、星期几、盯的数字放在这里，原文件里写旧版本认识的（store/extras.ts） */
 export const extrasFileSchema = collectionOf(
   z.strictObject({
     id: textOf(1, 80),
     remind: remindSchema.optional(),
     days: z.array(z.number().int().min(1).max(7)).min(1).max(7).optional(),
+    number: z.union([runNumberSchema, watchNumberSchema]).optional(),
   }),
 );
 
@@ -682,6 +715,8 @@ export type CardRef = z.infer<typeof cardRefSchema>;
 export type Goal = z.infer<typeof goalSchema>;
 export type Todo = z.infer<typeof todoSchema>;
 export type Watch = z.infer<typeof watchSchema>;
+export type NumberReading = z.infer<typeof numberReadingSchema>;
+export type WatchNumber = z.infer<typeof watchNumberSchema>;
 export type Run = z.infer<typeof runSchema>;
 export type Material = z.infer<typeof materialSchema>;
 export type Suggestion = z.infer<typeof suggestionSchema>;

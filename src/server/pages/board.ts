@@ -1,5 +1,6 @@
 import { idleDayCount, visibleSuggestions } from "../../pa/attention.js";
 import { reminderText } from "../../pa/away.js";
+import type { NumberHit } from "../../pa/watch-view.js";
 import { localDate } from "../../pa/clock.js";
 import { escapeHtml } from "../../page/render.js";
 import type { Goal, Notice, Run, Suggestion, Todo } from "../../schemas/index.js";
@@ -53,10 +54,21 @@ export function boardReminders(notices: readonly Notice[], userId: string, now: 
     .map((item) => ({ id: item.id, kind: item.kind, title: item.title, todoId: item.todoId }));
 }
 
-export function renderReminders(items: readonly ReminderView[] = [], csrf = ""): string {
-  if (items.length === 0) return "";
-  const many = items.length > REMINDERS_SHOWN;
-  const rows = items.map((item) => {
+/** 盯的数到了：写清从多少到多少，能去看记录，能点掉 */
+function hitRow(hit: NumberHit, csrf: string): string {
+  const close = postForm({
+    action: "/notices/" + hit.noticeId + "/dismiss",
+    csrf,
+    fields: { ret: "/" },
+    buttons: [{ label: COPY.remindClose, role: "secondary", ariaLabel: COPY.remindCloseLabel }],
+  });
+  return `<div class="reminder"><span class="muted">${escapeHtml(COPY.numberHit)}</span><p>${escapeHtml(hit.text)} <a href="/watches">${escapeHtml(COPY.numberSee)}</a></p>${close}</div>`;
+}
+
+export function renderReminders(items: readonly ReminderView[] = [], csrf = "", hits: readonly NumberHit[] = []): string {
+  if (items.length + hits.length === 0) return "";
+  const many = items.length + hits.length > REMINDERS_SHOWN;
+  const reminders = items.map((item) => {
     const tick =
       item.kind === "repeat"
         ? postForm({
@@ -76,6 +88,8 @@ export function renderReminders(items: readonly ReminderView[] = [], csrf = ""):
     const buttons = many ? (tick + close).replaceAll("<form ", "<form data-live ") : tick + close;
     return `<div class="reminder"><span class="muted">${escapeHtml(COPY.remindLabel)}</span><p>${escapeHtml(item.title)}</p>${buttons}</div>`;
   });
+  const told = hits.map((hit) => (many ? hitRow(hit, csrf).replaceAll("<form ", "<form data-live ") : hitRow(hit, csrf)));
+  const rows = [...told, ...reminders];
   return `<section class="reminders">${rows.slice(0, REMINDERS_SHOWN).join("")}${folded(rows.slice(REMINDERS_SHOWN), COPY.remindMore)}</section>`;
 }
 

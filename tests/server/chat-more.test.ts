@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import {
   eventsFileSchema,
   goalsFileSchema,
+  jobsFileSchema,
   messagesFileSchema,
   todosFileSchema,
   watchesFileSchema,
@@ -227,6 +228,27 @@ describe("server chat more", () => {
     expect(sent.status).toBe(303);
     const event = boot.store.read("events", eventsFileSchema, { version: 1, items: [] }).items.find((row) => row.type === "chat_send");
     expect(event?.payload.context).toEqual({ kind: "goal", id: GOAL_A });
+  });
+
+  it("P-63 AC-11: 改待办的卡片，日期写成月日，不写 2026-12-31", async () => {
+    const boot = bootServer();
+    const data = { target: "todo", id: "t_cardcard0001", from: { date: "2026-12-30" }, changes: { date: "2026-12-31" } };
+    seedStore(boot.store, { messages: [makeMessage({ id: "c_editdate0001", role: "lumi", text: "请确认", card: { kind: "edit", status: "pending", data, resultIds: [] } })] });
+    const page = await boot.handler(getRequest("/chat", {}, boot.port));
+    expect(page.body).toContain("12月31日");
+    expect(page.body).toContain("12月30日");
+    expect(page.body).not.toContain("2026-12-31");
+  });
+
+  it("P-63 AC-10: 本地版的目标清单没查成，目标页写晚点再查", async () => {
+    const boot = bootServer();
+    const goal = makeGoal({ id: GOAL_A });
+    const at = new Date(2026, 11, 14, 8, 0).toISOString();
+    seedStore(boot.store, { goals: [goal] });
+    boot.store.write("jobs", jobsFileSchema, { version: 1, items: [{
+      id: "j_failed000001", userId: goal.userId, kind: "material", status: "failed", progress: { stage: "failed", pagesRead: 0 }, messageId: null, targetId: GOAL_A, attempt: 1, startedAt: at, endedAt: at, tokens: 0,
+    }] });
+    expect((await boot.handler(getRequest(`/goals/${GOAL_A}`, {}, boot.port))).body).toContain("<p>这次没查成，晚点再查。</p>");
   });
 
   it("AC-24: 四种新卡片 pending / confirmed / declined 文案与按钮", async () => {

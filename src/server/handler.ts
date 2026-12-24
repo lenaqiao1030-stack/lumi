@@ -2,7 +2,7 @@ import { visibleSuggestions } from "../pa/attention.js";
 import { localDate } from "../pa/clock.js";
 import { EMPTY_MEMORY_MD } from "../pa/memory-md.js";
 import { readNewsCard } from "../pa/chat.js";
-import { enqueue, latestListMaterial, newId, type EnqueueInput } from "../pa/index.js";
+import { enqueue, isLiveBriefTodo, latestListMaterial, newId, type EnqueueInput } from "../pa/index.js";
 import type { LiveWork } from "../pa/watch-view.js";
 import { relateNews, type NewsRelation } from "../pa/news-related.js";
 import type { Rules } from "../pa/rules.js";
@@ -498,7 +498,22 @@ export function createHandler(ctx: HandlerContext): (req: AppRequest) => Promise
       if (event.userId !== ctx.userId || event.status !== "pending" || event.type !== "timer_due" || event.payload.targetId === null) continue;
       if (event.payload.kind === "watch" || event.payload.kind === "brief" || event.payload.kind === "list") checking.add(event.payload.targetId);
     }
-    return { checking, stops: ownStops() };
+    return { checking, stops: ownStops(), missed: missedMaterials() };
+  }
+
+  /** 最近一次备资料没查成、之后还会再查的。真实版不补目标清单（P-53），所以那边不算目标 */
+  function missedMaterials(): Set<string> {
+    const none = { version: 1 as const, items: [] };
+    const last = new Map<string, boolean>();
+    for (const job of ctx.store.read("jobs", jobsFileSchema, none).items) {
+      if (job.userId === ctx.userId && job.kind === "material" && job.targetId !== null) last.set(job.targetId, job.status === "failed");
+    }
+    const watches = ctx.store.read("watches", watchesFileSchema, none).items;
+    const again = new Set([
+      ...ctx.store.read("todos", todosFileSchema, none).items.filter((item) => isLiveBriefTodo(item, watches) && (item.date ?? "") >= localDate(ctx.clock.now())).map((item) => item.id),
+      ...(ctx.hosted === true ? [] : ctx.store.read("goals", goalsFileSchema, none).items.filter((item) => item.status === "active").map((item) => item.id)),
+    ]);
+    return new Set([...last].filter(([id, failed]) => failed && again.has(id)).map(([id]) => id));
   }
 
   function ownStops(): Stop[] {

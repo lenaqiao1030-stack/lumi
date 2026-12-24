@@ -11,7 +11,7 @@ import { createHarness, getRequest } from "./helpers/harness.js";
 
 const NOW = new Date(2026, 11, 22, 10, 0);
 const LOCAL = "只在你的电脑上运行";
-const CLOUD = "内容存在云端，别的访客看不到，开发者维护时可能看到；你可以随时全部删除";
+const CLOUD = "内容存在云端，别人看不到，开发者维护时可能看到；你可以随时全部删除";
 
 describe("P-58 小问题", () => {
   it("AC-5: 真实版的「关于 Lumi」说内容存在云端，和邀请页一致；本地版和演示不变", async () => {
@@ -22,7 +22,7 @@ describe("P-58 小问题", () => {
       expect(page).toContain(CLOUD);
       expect(page).not.toContain(LOCAL);
     });
-    expect(invitePage()).toContain("别的访客看不到。开发者维护时可能看到。");
+    expect(invitePage()).toContain("别人看不到，开发者维护时可能看到。");
     const local = renderAboutPage({ text: "", loadLines: 100, dailyMax: 3, csrf: "x" });
     expect(local).toContain(LOCAL);
     expect(local).not.toContain(CLOUD);

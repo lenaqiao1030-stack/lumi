@@ -156,7 +156,7 @@ describe("first check steps", () => {
       startedAt: NOW.toISOString(),
       endedAt: NOW.toISOString(),
     });
-    const missed = `今天 ${clock(NOW)} 没查成，晚点我再去翻翻。`;
+    const missed = `今天 ${clock(NOW)} 没查成，晚点再查。`;
     const failedView = firstCheckSteps(watch, [failed], [], NOW, WAIT);
     const doneView = firstCheckSteps(watch, [done], [], NOW, WAIT);
     expect(failedView?.live).toBe(false);

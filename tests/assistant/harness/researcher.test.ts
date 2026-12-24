@@ -110,8 +110,11 @@ describe("harness researcher", () => {
   });
 
   it("AC-19: ok 判定符合 completed 与 max_tool_calls 分支", async () => {
-    const completedModel = new FakeModelClient([textStep("完成")]);
-    const completed = await runResearcher({ query: "x", today: FIXED_TODAY }, baseResearchDeps({ model: completedModel }));
+    const completedModel = new FakeModelClient([fetchTool("f0", "https://x.example/0"), textStep("完成")]);
+    const completed = await runResearcher({ query: "x", today: FIXED_TODAY }, baseResearchDeps({
+      model: completedModel,
+      fetchImpl: async () => new Response("正文", { status: 200, headers: { "content-type": "text/plain" } }),
+    }));
     expect(completed.ok).toBe(true);
 
     const withPageModel = new FakeModelClient([

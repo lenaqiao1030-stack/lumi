@@ -28,7 +28,7 @@ describe("watch view", () => {
     expect(latestLine([], now)).toBe("还没查过");
 
     const failed = run({ status: "failed", outcome: null, body: "不该出现", createdAt: today });
-    expect(latestLine([failed], now)).toBe("今天 09:00 没查成，晚点我再去翻翻。");
+    expect(latestLine([failed], now)).toBe("今天 09:00 没查成，晚点再查。");
     expect(latestLine([failed], now)).not.toContain("不该出现");
 
     const quiet = run({ outcome: "no_change", body: "不写正文", createdAt: today });

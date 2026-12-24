@@ -7,6 +7,7 @@ import {
   activeTodoWatches,
   latestLine,
   liveLine,
+  materialLine,
   NO_LIVE,
   latestPage,
   listWatchRecords,
@@ -623,7 +624,7 @@ export function renderTodoDetailPage(input: {
       todoId: row.id,
       userId: input.userId,
       materials: input.materials ?? [],
-      doing: live.checking.has(row.id) || !said ? liveLine(live, row.id, input.now) : null,
+      doing: live.checking.has(row.id) || !said ? materialLine(live, row.id, input.now) : null,
       now: input.now,
     }),
     renderTodoWatchSection({

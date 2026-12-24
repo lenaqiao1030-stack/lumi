@@ -33,11 +33,10 @@ describe("rules", () => {
     expect(parsed.rules.watch.autoMax).toBe(5);
     expect(parsed.rules.watch.checkAt).toBe("09:00");
     expect(parsed.rules.watch.defaultDays).toBe(14);
-    expect(parsed.rules.decide.dailyMax).toBe(10);
+    expect(parsed.rules).not.toHaveProperty("decide");
     expect(parsed.rules.timers.scanSeconds).toBe(30);
     expect(parsed.rules.cost.dailyTokenCap).toBeNull();
-    expect(parsed.invalidKeys).toHaveLength(2);
-    expect(parsed.invalidKeys).toEqual(expect.arrayContaining(["watch.checkAt", "decide.dailyMax"]));
+    expect(parsed.invalidKeys).toEqual(["watch.checkAt"]);
   });
 
   it("AC-11: cost.dailyTokenCap 接受 null 与正整数,0 回退默认并记入 invalidKeys", () => {

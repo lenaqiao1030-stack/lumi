@@ -1,8 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { CheckRun } from "../../src/assistant/check.js";
-import { alreadyAskedTimeChange, placeDecision, visibleSuggestions } from "../../src/pa/attention.js";
+import { alreadyAskedTimeChange, visibleSuggestions } from "../../src/pa/attention.js";
 import { localDate } from "../../src/pa/clock.js";
-import { DEFAULT_RULES } from "../../src/pa/rules.js";
 import {
   suggestionSchema,
   suggestionsFileSchema,
@@ -252,7 +251,7 @@ describe("worker time change once", () => {
     expect(items[0]?.createdAt).toBe(first?.createdAt);
   });
 
-  it("AC-6: 问过而不出卡时,当天待确认名额仍是 1 张", async () => {
+  it("AC-6: 问过而不出卡时,当天待确认仍是 1 张", async () => {
     const live = bootWatchCheck({
       real: NOW,
       runCheck: async () => relevant(DATE, TIME, "截止改到 12 月 16 日[s1]"),
@@ -262,15 +261,6 @@ describe("worker time change once", () => {
     expect(shownDecisionCount(suggestionsOf(live), USER, localDate(NOW))).toBe(1);
     await finishWatch(live, watchId);
     expect(shownDecisionCount(suggestionsOf(live), USER, localDate(NOW))).toBe(1);
-    const later = placeDecision(
-      { kind: "time_change", proposedDate: "2027-06-02", proposedTime: "11:00" },
-      suggestionsOf(live),
-      { userId: USER, date: "2027-06-01", time: "10:00" },
-      NOW,
-      { decide: { dailyMax: 1, urgentHours: 48 } },
-    );
-    expect(later.status).toBe("queued");
-    expect(DEFAULT_RULES.decide.dailyMax).toBe(10);
     expect(suggestionsOf(live).filter((item) => item.todoId === todo.id && item.kind === "time_change")).toHaveLength(1);
   });
 });

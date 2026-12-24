@@ -1,5 +1,5 @@
 import type { Run, Suggestion, Todo } from "../schemas/index.js";
-import { clipChars, isPastProposal, placeDecision, shiftDate } from "./attention.js";
+import { askNow, clipChars, isPastProposal, shiftDate } from "./attention.js";
 import { localDate } from "./clock.js";
 import type { Rules } from "./rules.js";
 
@@ -113,10 +113,9 @@ export function overdueDrafts(input: {
   suggestions: readonly Suggestion[];
   userId: string;
   now: Date;
-  rules: Pick<Rules, "decide" | "overdue">;
+  rules: Pick<Rules, "overdue">;
 }): OverdueDraft[] {
   const { todos, userId, now, rules } = input;
-  const placedSoFar = [...input.suggestions];
   const drafts: OverdueDraft[] = [];
   const own = todos.filter((todo) => todo.userId === userId && isOverdue(todo, now, rules.overdue.askAfterDays));
   own.sort((left, right) => localMs(left.date ?? "", left.time) - localMs(right.date ?? "", right.time) || left.order - right.order);
@@ -127,8 +126,7 @@ export function overdueDrafts(input: {
     if (mine.some((item) => item.kind === "time_change" && (item.status === "shown" || item.status === "queued") && !isPastProposal({ date: item.proposedDate, time: item.proposedTime }, now))) continue;
     if (mine.some((item) => item.kind === "overdue" && Date.parse(item.createdAt) >= from)) continue;
     const plan = overduePlan(todo, todos, now);
-    const placed = placeDecision({ kind: "overdue", proposedDate: plan.date, proposedTime: null }, placedSoFar, todo, now, rules);
-    const draft: OverdueDraft = {
+    drafts.push({
       userId,
       kind: "overdue",
       todoId: todo.id,
@@ -138,13 +136,11 @@ export function overdueDrafts(input: {
       headline: clipChars(todo.title, 40),
       proposedDate: plan.date,
       proposedTime: null,
-      ...placed,
+      ...askNow(now),
       resolution: null,
       createdAt: now.toISOString(),
       resolvedAt: null,
-    };
-    drafts.push(draft);
-    placedSoFar.push({ ...draft, id: `s_${String(drafts.length).padStart(12, "0")}` });
+    });
   }
   return drafts;
 }

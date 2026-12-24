@@ -94,11 +94,9 @@ export {
   isPastProposal,
   idleDayCount,
   nextMonday,
-  placeDecision,
   shiftDate,
   trimCandidates,
   visibleSuggestions,
-  type DecisionDraft,
   type Placement,
   type TimeChangeDraft,
 } from "./attention.js";

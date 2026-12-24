@@ -1465,8 +1465,12 @@ void main(){
   }
   // the first three become bubbles; any others stay as cards on the page
   const bubbles = () => B.filter((b) => b.kind === "decide" && !b.dead && b.state !== "pop");
+  // 泡泡放不下时（服务端写明了一共几件，或者还多一张「怎么样了」），越靠前越急，泡泡只留给最急的几件
+  const crowded = () => doc.querySelector(".suggest-count") !== null || (doc.querySelector('.suggestions [data-kind="done"]') !== null && doc.querySelectorAll(".suggestions .suggestion").length > SLOTS.length);
   function readCards() {
-    return Array.from(doc.querySelectorAll(".suggestions .suggestion[data-moved]")).map((art) => ({
+    const crowd = crowded();
+    return Array.from(doc.querySelectorAll(".suggestions .suggestion[data-moved]")).map((art, i) => ({
+      rank: crowd ? i : 0,
       id: art.dataset.id || "", title: art.dataset.title || "", moved: art.dataset.moved || "", note: art.dataset.note || "", todo: art.dataset.todo || "", art,
     }));
   }
@@ -1477,7 +1481,11 @@ void main(){
   }
   function addBubble(card, bud) {
     const si = freeSlot();
-    if (si === null || !card.art.isConnected) return;
+    if (!card.art.isConnected || bubbles().some((b) => b.card.id === card.id)) return;
+    if (si === null) {
+      card.art.classList.remove("in-bubble");
+      return;
+    }
     card.art.classList.add("in-bubble");
     const b = mk({ kind: "decide", card, si, film: 1, glow: 0.85, state: bud ? "bud" : "live", bt: 0, r: bud ? 0 : 26 });
     homes();
@@ -1580,7 +1588,7 @@ void main(){
     b.state = "pop";
     b.pt = 0;
     b.hole = 0.01;
-    const next = bubbles().sort((left, right) => left.si - right.si)[0];
+    const next = bubbles().sort((left, right) => left.card.rank - right.card.rank || left.si - right.si)[0];
     if (b.si === 0 && next && !mobile()) setTimeout(() => {
       if (!bubbles().some((item) => item.si === 0)) next.si = 0;
     }, 500);
@@ -1662,7 +1670,7 @@ void main(){
     for (const fresh of boardBlocks(main)) {
       const key = keyOf(fresh);
       // 你还没回答的「怎么样了」，不因为别的事刷新就不见
-      if (key === "suggestions" && asking && !fresh.querySelector('[data-kind="done"]')) fresh.querySelector("h2").after(asking);
+      if (key === "suggestions" && asking && !fresh.querySelector('[data-kind="done"]')) (fresh.querySelectorAll(".suggestion")[SLOTS.length - 1] || fresh.querySelector("h2")).after(asking);
       const have = old.get(key);
       for (const d of fresh.querySelectorAll("details")) if (have && have.querySelector("details[open]:not(.menu)") && !d.matches(".menu")) d.open = true;
       const keep = have && plain(have.outerHTML) === plain(fresh.outerHTML);
@@ -1703,14 +1711,23 @@ void main(){
   function syncBubbles() {
     if (phase !== "app") return;
     const cards = readCards();
-    const byId = new Map(cards.map((card) => [card.id, card]));
+    const all = new Map(cards.map((card) => [card.id, card]));
+    const byId = new Map((crowded() ? cards.slice(0, SLOTS.length) : cards).map((card) => [card.id, card]));
+    const late = [];
     for (const b of bubbles()) {
-      const card = byId.get(b.card.id);
+      const card = all.get(b.card.id);
       if (!card) popBubble(b);
-      else {
-        dress(b, card);
-        byId.delete(b.card.id);
-      }
+      else if (byId.delete(card.id)) dress(b, card);
+      else late.push(b);
+    }
+    // 来了更急的：泡泡换成它，原来那件回到列表里
+    for (const b of late) {
+      const [card] = byId.values();
+      if (!card) break;
+      byId.delete(card.id);
+      all.get(b.card.id).art.classList.remove("in-bubble");
+      dress(b, card);
+      if (!mobile() && bubbles().every((item) => item === b || item.card.rank > card.rank)) bringFront(b);
     }
     let delay = 500;
     for (const card of byId.values()) {

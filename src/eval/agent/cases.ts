@@ -118,6 +118,8 @@ const researchExpect = z.strictObject({
   outcome: z.array(z.enum(["relevant", "weak", "no_change", "nothing"])).min(1),
   /** 提议把待办改到什么时候；null 是不提议 */
   change: z.strictObject({ date, time: time.nullable() }).nullable(),
+  /** 除了关联的那件，还要问的改期 */
+  more: z.array(z.strictObject({ todo: key("t"), date, time: time.nullable() })).default([]),
   reply: replySchema.default({ has: [], not: [], promise: [], unseen: false }),
   /** 给裁判看的关键事实 */
   facts: z.array(z.string().min(1)).default([]),
@@ -153,6 +155,10 @@ const researchCaseSchema = z.strictObject({
   cat: z.literal("research"),
   watch: z.string().min(1).max(80),
   todo: seedTodo.optional(),
+  /** 追踪挂在这个目标上、没有关联待办；和 todo 只写一个 */
+  goal: z.strictObject({ id: key("g"), title: z.string().min(1), deadline: date.nullable() }).optional(),
+  /** 同一个目标下别的待办 */
+  others: z.array(seedTodo).default([]),
   /** 盯数字的：以前记过的起点 */
   known: z.strictObject({ value: z.number(), shown: z.string().min(1), unit: z.string(), basis: z.string().min(1), url: z.url(), title: z.string().min(1), date }).optional(),
   /** 搜到的和能读的网页；text 为 null 是搜得到、打不开 */
@@ -170,6 +176,7 @@ function problems(item: AgentCase): string[] {
   const found: string[] = [];
   if (item.split === "dev" && (item.expect === null || item.why === undefined)) found.push("开发集要写期望和为什么");
   if (item.cat === "research") {
+    if (item.goal !== undefined && item.todo !== undefined) found.push("追踪只能挂在待办或目标中的一个上");
     for (const page of [...item.pages, ...(item.known === undefined ? [] : [item.known])]) if (!RESERVED.test(new URL(page.url).hostname)) found.push(`${page.url} 不是保留域名`);
     return found;
   }

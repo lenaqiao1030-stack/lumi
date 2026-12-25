@@ -13,6 +13,10 @@ export function renderDateLink(input: {
   ret: string;
   className?: string;
   cardId?: string;
+  /** 一张卡里列了几个新时间时，链接上直接写那个时间 */
+  label?: string;
+  /** 同一件待办的几个新时间：日期选择里的快捷选项换成它们 */
+  times?: readonly { text: string; date: string; time: string | null }[];
 }): string {
   const { todo, date, time } = input;
   const query = [`dialog=date:${todo.id}`, ...(date === null ? [] : [`d=${date}`]), ...(time === null || time === "" ? [] : [`t=${time}`])].join("&");
@@ -26,8 +30,9 @@ export function renderDateLink(input: {
     csrf: input.csrf,
     ret: input.ret,
     card: input.cardId ?? "",
+    ...(input.times === undefined ? {} : { times: JSON.stringify(input.times.map((one) => [one.text, one.date, one.time ?? ""])) }),
   };
   const attrs = Object.entries(data).map(([name, value]) => ` data-${name}="${escapeHtml(value)}"`).join("");
   const cls = input.className === undefined ? "" : ` class="${input.className}"`;
-  return `<a${cls} href="${escapeHtml(`${input.ret}?${query}`)}"${attrs}>${escapeHtml(COPY.suggestChangeDate)}</a>`;
+  return `<a${cls} href="${escapeHtml(`${input.ret}?${query}`)}"${attrs}>${escapeHtml(input.label ?? COPY.suggestChangeDate)}</a>`;
 }

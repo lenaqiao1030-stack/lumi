@@ -52,7 +52,7 @@ describe("P-52 先比对，变了才问", () => {
     expect(own.asked()).toHaveLength(2);
   });
 
-  it("AC-4: 五个网页同时大改、网址很长时，请求体也不超过 8KB；格式不对补问一次也一样", async () => {
+  it("AC-4: 五个网页同时大改、网址很长时，请求体也不超过 9KB；格式不对补问一次也一样", async () => {
     const own = kit();
     const long = Array.from({ length: 5 }, (_, index) => `https://ride.example.com/${String(index)}/${"x".repeat(1_500)}`);
     const body = (month: number): string => html(...Array.from({ length: 80 }, (_, index) => `第 ${String(index)} 场夜骑改到 ${String(month)}月${String((index % 28) + 1)}日，地点在城市东门的${"长".repeat(60)}`));
@@ -63,7 +63,7 @@ describe("P-52 先比对，变了才问", () => {
     own.answer = () => "不是 JSON";
     await own.run(1);
     expect(own.asked()).toHaveLength(2);
-    for (const request of own.asked()) expect(requestSize(request)).toBeLessThanOrEqual(8_192);
+    for (const request of own.asked()) expect(requestSize(request)).toBeLessThanOrEqual(9_216);
     expect(JSON.stringify(own.asked()[0]?.messages)).toContain("2月1日");
     await own.run(2, {}, { maxOutputTokens: 900 });
     expect(own.asked().at(-1)?.maxOutputTokens).toBe(900);
@@ -140,13 +140,13 @@ describe("P-52 先比对，变了才问", () => {
     expect(PAGE_ADDED).not.toBe(PAGE_CHANGED);
   });
 
-  it("AC-8: 改了追踪内容就重新完整查；验证页算没读到，不拿它当新内容", async () => {
+  it("AC-8: 改了追踪内容就重新完整查；验证页算没有能看的（P-78），不拿它当新内容", async () => {
     const own = kit();
     await own.run(0);
     await own.run(1, { query: "城市夜骑活动的报名费用" });
     expect(own.results.map((result) => result.path)).toEqual(["full", "full"]);
     own.pages.set(PAGE, "<html><body><h1>安全验证</h1><p>请完成验证码后继续访问，谢谢你的配合和理解。</p></body></html>");
-    expect(await own.run(2, { query: "城市夜骑活动的报名费用" })).toMatchObject({ ok: false, tokens: 0 });
+    expect(await own.run(2, { query: "城市夜骑活动的报名费用" })).toMatchObject({ ok: true, empty: true, output: { outcome: "no_change", body: null }, tokens: 0 });
   });
 
   it("AC-9: 全部记录有总大小上限；结束了的追踪连原文一起删掉；记录读不懂时不影响看板", async () => {

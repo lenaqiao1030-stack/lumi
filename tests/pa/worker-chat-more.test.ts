@@ -441,7 +441,7 @@ describe("pa worker chat more", () => {
     expect(confirmed?.card?.resultIds).toEqual(todos.map((row) => row.id));
   });
 
-  it("AC-12: context 已满 20 条时删最早一条再追加", async () => {
+  it("AC-12: context 已满 20 条时一条都不删，卡片还等着（P-78）", async () => {
     const boot = bootChat({
       runChat: async () => ({ ok: true, output: validProgressOutput(GOAL_A), tokens: 1 }),
     });
@@ -461,8 +461,9 @@ describe("pa worker chat more", () => {
     await boot.worker.runOnce();
     const goal = boot.store.read("goals", goalsFileSchema, { version: 1, items: [] }).items[0];
     expect(goal?.context).toHaveLength(20);
-    expect(goal?.context[0]?.text).toBe("记录1");
-    expect(goal?.context[19]?.text).toContain("一面过了");
+    expect(goal?.context[0]?.text).toBe("记录0");
+    expect(goal?.context[19]?.text).toBe("记录19");
+    expect(lumiMessage(boot)?.card?.status).toBe("pending");
   });
 
   it("AC-13: 目标已结束时确认进展卡不改数据", async () => {

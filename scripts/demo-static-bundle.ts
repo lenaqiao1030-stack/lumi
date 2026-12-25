@@ -33,9 +33,57 @@ export function appConfig(entry: string, format: "iife" | "es", define: Record<s
     define: { "process.env.NODE_ENV": '"production"', ...define },
     resolve: { alias: [{ find: /^node:(?:crypto|fs|net|path|zlib)$/, replacement: shims }] },
     plugins: [{
-      name: "lumi-asset-dir",
+      name: "lumi-demo-only",
       enforce: "pre",
       transform(code: string, id: string) {
+        // 演示只走预设模型、预设搜索和单步研究；线上才用得到的模块不打进首屏
+        if (id.endsWith("/src/assistant/harness/lean.ts")) {
+          if (!code.includes("export async function runLean")) throw new Error("lean.ts 的写法变了");
+          return { code: 'export async function runLean() { throw new Error("演示版没有这种查法"); }', map: null };
+        }
+        if (id.endsWith("/src/assistant/recheck/run.ts")) {
+          const changed = /^export const PAGE_CHANGED = .+$/m.exec(code)?.[0];
+          const added = /^export const PAGE_ADDED = .+$/m.exec(code)?.[0];
+          if (changed === undefined || added === undefined || !code.includes("export async function runRecheck")) {
+            throw new Error("recheck/run.ts 的写法变了");
+          }
+          return { code: `${changed}\n${added}\nexport async function runRecheck() { throw new Error("演示版没有复查比对"); }`, map: null };
+        }
+        if (id.endsWith("/src/assistant/recheck/notes.ts")) {
+          if (!code.includes("export function createRecheckNotes")) throw new Error("recheck/notes.ts 的写法变了");
+          return { code: "export function createRecheckNotes() { return { get: () => null, put() {}, keep() {} }; }", map: null };
+        }
+        if (id.endsWith("/src/assistant/number-check.ts")) {
+          if (!code.includes("export async function runNumberCheck")) throw new Error("number-check.ts 的写法变了");
+          return { code: 'export async function runNumberCheck() { throw new Error("演示版不盯数字"); }', map: null };
+        }
+        if (id.endsWith("/src/model/index.ts")) {
+          if (!code.includes("ModelConfigError") || !code.includes("createOpenAICompatibleClient")) throw new Error("model/index.ts 的写法变了");
+          return {
+            code: [
+              'export { ModelConfigError, ModelHttpError, ModelResponseError } from "./openai-compatible.js";',
+              'export function createOpenAICompatibleClient() { throw new Error("演示版不连外部模型"); }',
+            ].join("\n"),
+            map: null,
+          };
+        }
+        if (id.endsWith("/src/tools/kimi-search.ts")) {
+          if (!code.includes("export function createKimiSearchProvider") || !code.includes("export class SearchHttpError")) {
+            throw new Error("kimi-search.ts 的写法变了");
+          }
+          return {
+            code: 'export class SearchHttpError extends Error {}\nexport function createKimiSearchProvider() { throw new Error("演示版不连外部搜索"); }',
+            map: null,
+          };
+        }
+        if (id.endsWith("/src/cli/eval.ts")) {
+          if (!code.includes("export async function runEval")) throw new Error("cli/eval.ts 的写法变了");
+          return { code: 'export async function runEval() { throw new Error("演示版不跑评测"); }', map: null };
+        }
+        if (id.endsWith("/src/cli/probe.ts")) {
+          if (!code.includes("export async function runProbe")) throw new Error("cli/probe.ts 的写法变了");
+          return { code: 'export async function runProbe() { throw new Error("演示版不跑探测"); }', map: null };
+        }
         if (!id.endsWith("/src/demo/session.ts")) return null;
         // 服务器版从磁盘读脚本和声音;浏览器版的脚本和声音是单独的文件,这里只要一个合法的地址
         if (!code.includes("import.meta.url")) throw new Error("session.ts 读静态文件的写法变了");

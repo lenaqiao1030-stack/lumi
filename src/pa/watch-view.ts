@@ -2,13 +2,14 @@ import { bodyWithoutSourceMarkers } from "../schemas/citations.js";
 import type { Goal, Run, Stop, Todo, Watch } from "../schemas/index.js";
 import { COPY, clock, dateLabel } from "../server/copy.js";
 import { PAGE_ADDED, PAGE_CHANGED } from "../assistant/recheck/index.js";
+import { NOTHING_READ } from "../assistant/check.js";
 import { localDate } from "./clock.js";
 
 const BODY_LIMIT = 40;
 /** 收在比这还短的地方就说不清事了 */
 const SENTENCE_MIN = 6;
 const QUERY_LIMIT = 20;
-const RECORD_LIMIT = 30;
+export const RECORD_LIMIT = 30;
 
 export interface WatchGroups {
   added: Watch[];
@@ -136,6 +137,7 @@ export function latestLine(runs: readonly Run[], now: Date): string {
   const time = clock(new Date(latest.createdAt));
   if (latest.status === "failed") return COPY.watchMissedAt(day, time);
   if (latest.number !== undefined) return COPY.watchSeenLine(day, time, latest.number.say + "。");
+  if (foundNothing(latest)) return COPY.watchEmptyAt(day, time, localDate(new Date(latest.createdAt)) === localDate(now));
   if (latest.outcome === "no_change") return COPY.watchSeenLine(day, time, COPY.watchQuietLine);
   return COPY.watchSeenLine(day, time, shorten(bodyWithoutSourceMarkers(latest.body ?? ""), BODY_LIMIT));
 }
@@ -200,9 +202,14 @@ export function runsForWatches(watches: readonly Watch[], runs: readonly Run[], 
   return runs.filter((run) => run.userId === userId && ids.has(run.watchId));
 }
 
-/** 额度用完时只比对、没有判断过，不能写「相关」或「弱相关」 */
+/** 额度用完时只比对、没有判断过，不能写「相关」或「可能有关」 */
 function unjudged(run: Run): boolean {
   return run.status === "ok" && [PAGE_CHANGED, PAGE_ADDED].some((text) => run.body?.startsWith(text) === true);
+}
+
+/** 搜到了，但没有一页能看的：不算失败，也不是没有新消息 */
+function foundNothing(run: Run): boolean {
+  return run.status === "ok" && run.outcome === "no_change" && run.body === NOTHING_READ;
 }
 
 /** 到了的那条在看板上挂多久没点掉就收起 */
@@ -236,6 +243,7 @@ function recordTag(run: Run): string {
   if (unjudged(run)) return COPY.watchUnjudged;
   if (run.outcome === "relevant") return COPY.watchRelevant;
   if (run.outcome === "weak") return COPY.watchWeak;
+  if (foundNothing(run)) return COPY.watchEmptyTag;
   if (run.outcome === "no_change") return COPY.watchNoUpdate;
   return "";
 }
@@ -243,6 +251,7 @@ function recordTag(run: Run): string {
 function recordDetail(run: Run): string | null {
   if (run.status === "failed") return COPY.watchMissedLine;
   if (run.number !== undefined) return run.number.say;
+  if (foundNothing(run)) return `${NOTHING_READ}。`;
   if (run.outcome === "no_change") return null;
   if (run.body === null || run.body.length === 0) return null;
   return run.body;

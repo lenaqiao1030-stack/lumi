@@ -1,6 +1,7 @@
-import { visibleSuggestions } from "../pa/attention.js";
+import { countDecisions, visibleSuggestions } from "../pa/attention.js";
 import { localDate } from "../pa/clock.js";
 import { feedbackFor, markTold, unmarkTold, wasTold, type FeedbackBox } from "../pa/feedback.js";
+import { dropBriefNote } from "../pa/material.js";
 import { EMPTY_MEMORY_MD } from "../pa/memory-md.js";
 import { readNewsCard, readWatchCard } from "../pa/chat.js";
 import { enqueue, isLiveBriefTodo, latestListMaterial, newId, type EnqueueInput } from "../pa/index.js";
@@ -21,6 +22,7 @@ import {
   todosFileSchema,
   watchesFileSchema,
   type Briefing,
+  type Material,
   type Report,
 } from "../schemas/index.js";
 import { wrongReasonSchema } from "../schemas/feedback.js";
@@ -572,7 +574,7 @@ export function createHandler(ctx: HandlerContext): (req: AppRequest) => Promise
     return {
       hour: now.getHours(),
       ready: cards.filter((card) => card.kind === "ready").length,
-      decide: cards.filter((card) => card.kind !== "ready" && card.kind !== "trim").length,
+      decide: countDecisions(cards),
       watching,
       everReady: suggestions.some((item) => item.userId === ctx.userId && item.kind === "ready"),
     };
@@ -645,6 +647,32 @@ export function createHandler(ctx: HandlerContext): (req: AppRequest) => Promise
     }));
   }
 
+  function briefOf(todoId: string): Material | undefined {
+    return ctx.store.read("materials", materialsFileSchema, { version: 1, items: [] }).items.find((item) => item.userId === ctx.userId && item.todoId === todoId && item.type === "brief");
+  }
+
+  function notesOf(todoId: string): { text: string }[] {
+    const content = briefOf(todoId)?.content;
+    return content?.type === "brief" ? content.notes ?? [] : [];
+  }
+
+  function noteState(row: TodoRow, query: URLSearchParams): TodoDialogState | null {
+    const at = Number(/^note:(\d{1,2})$/.exec(query.get("dialog") ?? "")?.[1] ?? "-1");
+    const note = notesOf(row.id)[at];
+    return note === undefined ? null : { kind: "note", row, values: valuesFromRow(row), errors: {}, note: { at, text: note.text } };
+  }
+
+  /** 去掉速览里的一条补充。直接改资料，不进事件：旧版本不认识新的事件 */
+  function dropNote(todoId: string, fields: URLSearchParams): AppResponse {
+    const old = briefOf(todoId);
+    if (old !== undefined) {
+      const next = dropBriefNote(old, Number(fields.get("at") ?? "-1"), fields.get("text") ?? "");
+      const file = ctx.store.read("materials", materialsFileSchema, { version: 1, items: [] });
+      if (next !== old) ctx.store.write("materials", materialsFileSchema, { version: 1, items: file.items.flatMap((item) => (item.id !== old.id ? [item] : next === null ? [] : [next])) });
+    }
+    return redirect(303, `/todos/${todoId}`);
+  }
+
   function detailResponse(id: string, query: URLSearchParams, override: TodoDialogState | null, status = 200): AppResponse {
     const now = ctx.clock.now();
     const data = loadTodoPage(ctx.store, ctx.userId, now);
@@ -652,7 +680,7 @@ export function createHandler(ctx: HandlerContext): (req: AppRequest) => Promise
     if (row === undefined) return notFound();
     const path = "/todos/" + id;
     const frame = frameFor(path, query);
-    const custom = dialogHtml(data, path, query, override);
+    const custom = dialogHtml(data, path, query, override ?? noteState(row, query));
     const watches = ctx.store.read("watches", watchesFileSchema, { version: 1, items: [] }).items;
     const runs = ctx.store.read("runs", runsFileSchema, { version: 1, items: [] }).items;
     const materials = ctx.store.read("materials", materialsFileSchema, { version: 1, items: [] }).items;
@@ -788,7 +816,7 @@ export function createHandler(ctx: HandlerContext): (req: AppRequest) => Promise
     }, ret, true);
   }
 
-  function chatPage(frame: { dialog?: string; toast?: string; top?: string }, ctxRaw: string | null, panel: boolean) {
+  function chatPage(frame: { dialog?: string; toast?: string; top?: string }, query: URLSearchParams, panel: boolean) {
     const now = ctx.clock.now();
     const messages = ctx.store.read("messages", messagesFileSchema, { version: 1, items: [] }).items.filter((item) => item.userId === ctx.userId);
     const goals = ctx.store.read("goals", goalsFileSchema, { version: 1, items: [] }).items.filter((item) => item.userId === ctx.userId);
@@ -796,19 +824,22 @@ export function createHandler(ctx: HandlerContext): (req: AppRequest) => Promise
     const watches = ctx.store.read("watches", watchesFileSchema, { version: 1, items: [] }).items.filter((item) => item.userId === ctx.userId);
     const jobs = ctx.store.read("jobs", jobsFileSchema, { version: 1, items: [] }).items.filter((item) => item.userId === ctx.userId);
     const runs = ctx.store.read("runs", runsFileSchema, { version: 1, items: [] }).items.filter((item) => item.userId === ctx.userId);
-    const resolved = resolveCtx(ctxRaw);
+    const resolved = resolveCtx(query.get("ctx"));
     const running = jobs
       .filter((item) => item.kind === "chat" && item.status === "running")
       .sort((left, right) => (left.startedAt < right.startedAt ? 1 : left.startedAt > right.startedAt ? -1 : 0))[0];
     return renderChatPage({
       ...frame,
       messages,
+      from: query.get("from"),
+      before: query.get("before"),
       goals,
       todos,
       watches,
       jobs,
       runs,
       stops: ownStops(),
+      notesOf: (todoId) => notesOf(todoId).length,
       context: resolved === null ? null : { title: resolved.title, value: `${resolved.kind}:${resolved.id}` },
       newsTitle: (newsId) => readNewsCard(newsId, (reportId) => loadReport(reportId))?.card.title ?? null,
       defaultDays: ctx.rules.watch.defaultDays,
@@ -915,7 +946,7 @@ export function createHandler(ctx: HandlerContext): (req: AppRequest) => Promise
     if (target.pathname.startsWith("/assets/")) return assetResponse(method, target.pathname.slice("/assets/".length));
     const route = routeOf(target.pathname);
 
-    const todoPost = /^\/todos\/(t_[a-z0-9]{12})\/(done|undo-done|tick|edit|reorder|delete|date)$/.exec(target.pathname);
+    const todoPost = /^\/todos\/(t_[a-z0-9]{12})\/(done|undo-done|tick|edit|reorder|delete|date|note)$/.exec(target.pathname);
     const todoGet = /^\/todos\/(t_[a-z0-9]{12})$/.exec(target.pathname);
     const goalPost = /^\/goals\/(g_[a-z0-9]{12})\/(edit|achieve|abandon|date)$/.exec(target.pathname);
     const goalGet = /^\/goals\/(g_[a-z0-9]{12})$/.exec(target.pathname);
@@ -968,6 +999,7 @@ export function createHandler(ctx: HandlerContext): (req: AppRequest) => Promise
         const id = todoPost[1];
         const action = todoPost[2];
         if (id === undefined || action === undefined) return notFound();
+        if (action === "note") return dropNote(id, fields);
         return postTodo(id, action, fields, target.query);
       }
       if (goalPost !== null) {
@@ -1095,7 +1127,7 @@ export function createHandler(ctx: HandlerContext): (req: AppRequest) => Promise
         }),
       );
     }
-    if (route.kind === "chat") return html(200, chatPage(frame, target.query.get("ctx"), header(req.headers, "sec-fetch-dest") === "iframe"));
+    if (route.kind === "chat") return html(200, chatPage(frame, target.query, header(req.headers, "sec-fetch-dest") === "iframe"));
     if (route.kind === "news") {
       const items = readBriefings().map((item) => ({ id: item.id, date: item.date }));
       return html(200, renderNewsListPage({ ...frame, items }));

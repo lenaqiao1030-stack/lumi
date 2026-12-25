@@ -82,7 +82,7 @@ describe("watch view", () => {
     for (const [reason, text] of cases) expect(endReasonText(reason)).toBe(text);
   });
 
-  it("AC-13: 弱相关记录标弱相关并保留正文原文，无更新不写第二行", () => {
+  it("AC-13: 弱相关记录标「可能有关」并保留正文原文，无更新不写第二行", () => {
     const watch = {
       id: "w_watchwatch01",
       userId: "me",
@@ -106,7 +106,7 @@ describe("watch view", () => {
         run({ id: "r_nochange0001", outcome: "no_change", body: "不写", createdAt: "2026-12-09T01:00:00.000Z" }),
       ],
     );
-    expect(rows[0]?.tag).toBe("弱相关");
+    expect(rows[0]?.tag).toBe("可能有关");
     expect(rows[0]?.detail).toBe(body);
     expect(rows[0]?.query).toBe("一二三四五六七八九十一二三四五六七八九十");
     expect(rows[1]?.tag).toBe("无更新");

@@ -196,6 +196,25 @@ export function writeBriefMaterial(input: {
   };
 }
 
+/** 补充最多存这么多条（schemas/pa.ts）；满了请用户去掉一条，不替用户删 */
+export const BRIEF_NOTES_MAX = 10;
+
+/** 去掉一条补充。位置和原文对得上才去；剩下什么都没有时返回 null，整份去掉 */
+export function dropBriefNote(material: Material, at: number, text: string): Material | null {
+  const notes = copyNotes(material);
+  const gone = notes[at];
+  if (material.content.type !== "brief" || gone === undefined || gone.text !== text) return material;
+  const kept = notes.filter((_, index) => index !== at);
+  if (kept.length === 0 && material.content.recent.length === 0) return null;
+  const used = new Set([...material.content.recent, ...kept].flatMap((item) => item.sourceIds));
+  return {
+    ...material,
+    content: briefContent(material.content, kept),
+    sources: material.sources.filter((source) => used.has(source.id) || !gone.sourceIds.includes(source.id)),
+  };
+}
+
+/** 满了返回 null，一条都不丢 */
 export function addBriefNote(input: {
   existing: Material | null;
   id: string;
@@ -204,10 +223,9 @@ export function addBriefNote(input: {
   now: string;
   text: string;
   sources: readonly { url: string; title: string; publisher?: string }[];
-}): Material {
+}): Material | null {
   const previous = copyNotes(input.existing);
-  // 新的在前,最旧的在末尾。满 10 条时丢掉末尾那条。
-  const kept = previous.length >= 10 ? previous.slice(0, 9) : previous;
+  if (previous.length >= BRIEF_NOTES_MAX) return null;
   let max = 0;
   for (const source of input.existing?.sources ?? []) max = Math.max(max, sourceNumber(source.id));
   const sourceIds: string[] = [];
@@ -218,7 +236,7 @@ export function addBriefNote(input: {
     sourceIds.push(id);
     added.push(copySource({ id, url: source.url, title: source.title, publisher: source.publisher }));
   }
-  const notes = [{ text: input.text, sourceIds }, ...kept];
+  const notes = [{ text: input.text, sourceIds }, ...previous];
   const recent = input.existing?.content.type === "brief" ? input.existing.content.recent : [];
   const questions = input.existing?.content.type === "brief" ? input.existing.content.questions : [];
   const content = briefContent({ recent, questions }, notes);

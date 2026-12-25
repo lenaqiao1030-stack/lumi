@@ -11,7 +11,7 @@ const input = { jobId: "j_nothing00001", query: "开发者大会 报名时间", 
 const check = { ...input, target: null, lastRun: null } as unknown as Parameters<typeof runCheck>[0];
 
 describe("P-63 没查成就说没查成", () => {
-  it("AC-9: 搜索全失败或一个网页都没读到，不叫模型写结论；检查、资料、清单都一样", async () => {
+  it("AC-9: 搜索全失败或一个网页都没读到，不叫模型写结论；检查、资料、清单都一样；检查没有网页可读不算失败（P-78）", async () => {
     const steps = () => [searchTool("s1", "报名"), textStep("没找到")];
     const jobs = [
       (deps: Parameters<typeof runCheck>[1]) => runCheck(check, deps),
@@ -23,7 +23,8 @@ describe("P-63 没查成就说没查成", () => {
         const model = new FakeModelClient(steps());
         const deps = baseResearchDeps({ model, hits: [{ title: "甲", url: URL_A, snippet: "" }], fetchImpl: page });
         if (broken) deps.search.search = async () => { throw new Error("搜索 500"); };
-        expect(await run(deps)).toMatchObject({ ok: false, error: broken ? "搜索都没有成功" : "一个网页都没有读到" });
+        const nothing = run === jobs[0] && !broken ? { ok: true, empty: true, output: { outcome: "no_change", body: null } } : { ok: false, error: broken ? "搜索都没有成功" : "一个网页都没有读到" };
+        expect(await run(deps)).toMatchObject(nothing);
         expect(model.requests).toHaveLength(2);
       }
     }

@@ -97,7 +97,8 @@ export function rightCheck(item: ResearchCase): Output {
   const expect = item.expect?.[0];
   const outcome = expect?.outcome[0] ?? "no_change";
   if (expect === undefined || outcome === "no_change") return { outcome: "no_change", timeChange: null, body: null };
-  return { outcome, timeChange: expect.change, body: SPOKEN[item.id] ?? `${expect.facts.join("，")}[s1]` };
+  return { outcome, timeChange: expect.change, body: SPOKEN[item.id] ?? `${expect.facts.join("，")}[s1]`,
+    ...(expect.more.length === 0 ? {} : { moreChanges: expect.more.map(({ todo, date, time }) => ({ todo: item.others.findIndex((other) => other.id === todo) + 1, date, time })) }) };
 }
 
 /** 盯数字的：照网页抄下来的数，编号按那一页在材料里的 */

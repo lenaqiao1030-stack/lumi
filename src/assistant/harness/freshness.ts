@@ -1,4 +1,4 @@
-import { fitMarked } from "../../schemas/citations.js";
+import { bodyWithoutSourceMarkers, fitMarked, sourceIdsInBody } from "../../schemas/citations.js";
 import type { SearchHit } from "../../tools/index.js";
 
 /**
@@ -129,4 +129,20 @@ export function saidAsOf(body: string, date: string, today: string, max: number)
   if (body.replace(/\s/g, "").includes(plain) || body.includes(date)) return body;
   const head = `最近能查到的是${day}的：`;
   return fitMarked(head + body, max);
+}
+
+export interface DatedSource { id: string; date: string }
+
+/** 写了哪天：月日连着写的都算，「12月18-20日」也算，还没到的也算 */
+const ANY_DAY = /\d\s?月\s?\d{1,2}|\d{4}\s?[-/.]\s?\d{1,2}\s?[-/.]\s?\d{1,2}/;
+
+/** 结论一个日期都没写：在引用最新那条材料的地方补上它是哪天的。太长就截前面的话，日期和编号都留着 */
+export function withDay(body: string, source: DatedSource, today: string, max: number): string {
+  if (ANY_DAY.test(body.normalize("NFKC"))) return body;
+  const day = `（截至${dayText(source.date, today)}）`;
+  // 几个编号连着写的，放在这一串的前面；句号写在编号前面的，放在句号前面
+  const said = body.replace(new RegExp(`([。！；，]?)((?:\\[s\\d+\\])*\\[${source.id}\\])(?![\\s\\S]*\\[${source.id}\\])`), (_all, stop: string, marks: string) => `${day}${stop}${marks}`);
+  if (said === body || said.length <= max) return said;
+  const tail = `…${day}${sourceIdsInBody(body).map((id) => `[${id}]`).join("")}`;
+  return Array.from(bodyWithoutSourceMarkers(body)).slice(0, max - tail.length).join("") + tail;
 }

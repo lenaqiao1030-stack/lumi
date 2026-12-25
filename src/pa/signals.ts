@@ -214,6 +214,8 @@ export function countDays(data: SignalData, now: Date): VisitorDay[] {
   });
   for (const ask of data.suggestions) {
     if (ask.shownAt === null) continue;
+    // 一次查到同一件待办的几个新时间，是一张卡，只问了一次
+    if (ask.kind === "time_change" && ask.runId !== null && data.suggestions.find((item) => item.kind === ask.kind && item.runId === ask.runId && item.todoId === ask.todoId) !== ask) continue;
     const day = on(dayOf(ask.shownAt));
     const verdict = verdictOf(ask, data);
     day.asksTotal += 1;

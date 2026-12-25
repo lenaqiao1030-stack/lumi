@@ -170,11 +170,21 @@
     let asked = null; // 刚发出去的那句，等着看见回答：只有真实版记，记的只有毫秒
     /** 「不对」正展开着、还没选：页面自己更新时不收起、不挪走 */
     const choosing = () => main.querySelector(".wrong > details[open]");
+    /** 点「看更早的」拿来的，和被新的几句顶出最近 50 条的：平时看的那一页里没有它们，一直留着 */
+    const isOld = (node) => node.dataset.old !== undefined;
+    const oldOnes = () => Array.from(main.children).filter((node) => isOld(node) && node.matches("article"));
+    const firstLive = () => Array.from(main.children).find((node) => node.matches("article") && !isOld(node)) || null;
+    /** 早的那些占了多高：下次打开时没有它们，记翻到哪里要减掉 */
+    const oldHeight = () => {
+      const [first] = oldOnes();
+      const live = firstLive();
+      return first && live ? live.getBoundingClientRect().top - first.getBoundingClientRect().top : 0;
+    };
     const isLow = () => innerHeight + scrollY > doc.body.scrollHeight - 80;
     const note = () => {
       const box = boxOf(main);
       tab.set("typed", box ? box.value : draft);
-      tab.set(place, isLow() ? null : Math.round(scrollY));
+      tab.set(place, isLow() ? null : Math.max(0, Math.round(scrollY - oldHeight())));
     };
 
     /** 只动变了的那几条；输入框是同一个，光标和正在打的字都不受影响 */
@@ -203,6 +213,8 @@
         if (button) button.disabled = form.querySelector("button[disabled]") !== null;
       }
       const added = [];
+      keepOld(fresh);
+      const more = oldOnes().length > 0;
       let at = main.firstElementChild;
       // 「不对」展开着，而新内容里那条回复已经不是最近的了：先留着，新的接在它下面
       const held = (node) => sent === null && node !== null && node.matches(".wrong") && node.contains(choosing()) && fresh.querySelector(`.wrong[data-reply="${node.dataset.reply}"]`) === null;
@@ -210,19 +222,22 @@
         while (at && at !== end) {
           const gone = at;
           at = at.nextElementSibling;
-          if (!held(gone)) gone.remove();
+          if (!held(gone) && !isOld(gone)) gone.remove();
         }
       };
       for (const node of Array.from(fresh.children)) {
+        // 上面已经多列了一些，「看更早的」以自己这个为准
+        if (more && node.dataset.older !== undefined) continue;
         let hit = at;
         if (node === form && keep) hit = keep;
-        else while (hit && (hit === keep || plain(hit) !== plain(node))) hit = hit === keep ? null : hit.nextElementSibling;
+        else while (hit && (hit === keep || isOld(hit) || plain(hit) !== plain(node))) hit = hit === keep ? null : hit.nextElementSibling;
         if (hit) {
           dropTo(hit);
           at = hit.nextElementSibling;
           continue;
         }
         if (held(at)) at = at.nextElementSibling;
+        if (node.matches("article")) while (at && isOld(at)) at = at.nextElementSibling;
         const made = doc.importNode(node, true);
         main.insertBefore(made, at);
         added.push(made);
@@ -251,6 +266,89 @@
       }
       return added;
     }
+    /** 新的几句来了，最上面那几条不在最近 50 条里了：留着，不一条条消失 */
+    function keepOld(fresh) {
+      const ids = new Set(Array.from(fresh.querySelectorAll("article")).map((node) => node.getAttribute("id")));
+      const live = Array.from(main.children).filter((node) => node.matches("article") && !isOld(node));
+      const start = live.findIndex((node) => ids.has(node.getAttribute("id")));
+      for (const node of live.slice(0, Math.max(0, start))) node.dataset.old = "";
+      const link = main.querySelector("[data-older]");
+      if (link && oldOnes().length > 0) link.dataset.old = "";
+    }
+    /** 「看更早的」：只取多出来的那一段，接在上面，正在看的那句留在原处 */
+    let fetching = false;
+    async function older(link) {
+      const first = Array.from(main.children).find((node) => node.matches("article"));
+      if (fetching || !first) return;
+      fetching = true;
+      link.setAttribute("aria-busy", "true");
+      const href = link.getAttribute("href");
+      const { res, html } = await getPage(href.replace(/#.*$/, "") + "&before=" + first.getAttribute("id"));
+      fetching = false;
+      link.removeAttribute("aria-busy");
+      if (down(res)) {
+        sayLost("没连上，请再点一次", true);
+        return;
+      }
+      const from = parse(html).querySelector("main");
+      const got = from ? Array.from(from.children).filter((node) => node.matches("article")) : [];
+      if (!res.ok || got.length === 0) {
+        location.replace(href);
+        return;
+      }
+      sayLost("");
+      const y = scrollY;
+      const top = first.getBoundingClientRect().top;
+      const made = got.map((node) => doc.importNode(node, true));
+      for (const node of made) {
+        node.dataset.old = "";
+        main.insertBefore(node, first);
+      }
+      const next = from.querySelector("[data-older]");
+      const now = main.querySelector("[data-older]");
+      if (now && next) {
+        const fresh = doc.importNode(next, true);
+        fresh.dataset.old = "";
+        now.replaceWith(fresh);
+      } else if (now) now.remove();
+      // 点的那个链接换掉了：焦点放到刚接上的最后一句，往上接着看
+      const last = made[made.length - 1];
+      last.setAttribute("tabindex", "-1");
+      last.focus({ preventScroll: true });
+      window.scrollTo(0, y + first.getBoundingClientRect().top - top);
+      watchOld(from);
+    }
+    /** 你点了早的那段里的卡片：那一段也重新取一次 */
+    let oldTimer = 0;
+    async function freshOld() {
+      clearTimeout(oldTimer);
+      const [first] = oldOnes();
+      const live = firstLive();
+      if (!first || !live || doc.hidden) return;
+      const { res, html } = await getPage("/chat?from=" + first.getAttribute("id") + "&before=" + live.getAttribute("id"));
+      const from = down(res) || !res.ok ? null : parse(html).querySelector("main");
+      if (!from) return;
+      const mine = new Map(oldOnes().map((node) => [node.getAttribute("id"), node]));
+      for (const node of Array.from(from.children)) {
+        const old = mine.get(node.getAttribute("id"));
+        if (!old) continue;
+        const made = doc.importNode(node, true);
+        made.dataset.old = "";
+        if (plain(made) !== plain(old)) old.replaceWith(made);
+      }
+      watchOld(from);
+    }
+    /** 早的那段里有刚开始查的：查完以前隔几秒看一次 */
+    function watchOld(from) {
+      clearTimeout(oldTimer);
+      if (from.querySelector(".steps .step-doing")) oldTimer = setTimeout(freshOld, 3000);
+    }
+    main.addEventListener("click", (event) => {
+      const link = event.target instanceof Element ? event.target.closest("[data-older] > a") : null;
+      if (link === null || event.metaKey || event.ctrlKey || event.shiftKey) return;
+      event.preventDefault();
+      older(link);
+    });
     /** 服务器说几秒后再看一次（Lumi 还在想，或者第一次追踪还在跑） */
     function plan(from, res) {
       const tag = from.querySelector('meta[name="lumi-refresh"], meta[http-equiv="refresh"]');
@@ -371,6 +469,7 @@
       }
       const fields = new FormData(form);
       const wrong = url.startsWith("/feedback/");
+      const inOld = oldOnes().some((node) => node.contains(form));
       const box = url === "/chat" ? form.querySelector("[name=text]") : null;
       const sent = box ? box.value : "";
       if (box) asked = seen !== "" && !doc.hidden ? { text: sent.replace(/\r\n?/g, "\n").trim(), at: performance.now() } : null;
@@ -402,7 +501,8 @@
           return;
         }
         // 撤销只改那一条，你翻到哪就留在哪
-        if (!show(got.res, got.html, sent, url !== "/chat" && !wrong, wrong || url.startsWith("/undo/"))) throw new Error("page");
+        if (!show(got.res, got.html, sent, url !== "/chat" && !wrong, wrong || inOld || url.startsWith("/undo/"))) throw new Error("page");
+        if (inOld) freshOld();
       } catch {
         form.removeAttribute("aria-busy");
         if (landed !== "") {
@@ -583,11 +683,19 @@
     time.value = link.dataset.time || "";
     let day = link.dataset.date || now;
     let month = day.slice(0, 8) + "01";
-    const quick = [now, plusDays(now, 1), plusDays(now, 7 - weekAt(now))];
+    // 查到几个新时间时，快捷选项就是它们：[写什么, 日期, 时间]
+    const times = JSON.parse(link.dataset.times || "[]");
+    const quick = times.length > 0 ? times.map((one) => one[1]) : [now, plusDays(now, 1), plusDays(now, 7 - weekAt(now))];
+    if (times.length > 0) box.querySelector(".pick-q").replaceChildren(...times.map(([text]) => {
+      const node = doc.createElement("button");
+      node.type = "button";
+      node.textContent = text;
+      return node;
+    }));
 
     function draw(focus) {
       form.elements.date.value = day;
-      box.querySelectorAll(".pick-q button").forEach((node, i) => node.setAttribute("aria-pressed", String(quick[i] === day)));
+      box.querySelectorAll(".pick-q button").forEach((node, i) => node.setAttribute("aria-pressed", String(quick[i] === day && (times.length === 0 || times[i][2] === time.value))));
       box.querySelector(".pick-m strong").textContent = `${Number(month.slice(0, 4))}年${Number(month.slice(5, 7))}月`;
       const head = doc.createElement("div");
       head.setAttribute("role", "row");
@@ -656,7 +764,12 @@
       if (node === null) return;
       const what = node.dataset.p;
       if (node.dataset.day) choose(node.dataset.day, true);
-      else if (node.closest(".pick-q")) choose(quick[Array.from(node.parentElement.children).indexOf(node)], false);
+      else if (node.closest(".pick-q")) {
+        const at = Array.from(node.parentElement.children).indexOf(node);
+        if (times.length > 0) time.value = times[at][2];
+        choose(quick[at], false);
+        checkTime();
+      }
       else if (what === "prev" || what === "next") {
         month = plusMonths(month, what === "prev" ? -1 : 1);
         draw(false);
@@ -856,7 +969,8 @@
     } catch {
       /* 存不了就都到最新一条 */
     }
-    window.scrollTo(0, typeof left === "number" ? left : doc.body.scrollHeight);
+    // 点「看更早的」来的，停在刚才最上面那一句
+    if (!/[?&]from=/.test(location.search)) window.scrollTo(0, typeof left === "number" ? left : doc.body.scrollHeight);
     doc.addEventListener("submit", () => {
       moved = true;
     });

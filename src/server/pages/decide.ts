@@ -1,4 +1,4 @@
-import { clashOf, hasReplay, overduePlan } from "../../pa/decide.js";
+import { clashesOf, hasReplay, overduePlan } from "../../pa/decide.js";
 import { nearLabel } from "../../pa/when.js";
 import { localDate } from "../../pa/clock.js";
 import { nextMonthDay } from "../../pa/goal-due.js";
@@ -30,13 +30,51 @@ function act(card: Suggestion, action: "replay" | "keep", label: string, role: F
 }
 
 /** 「改日期」打开日期选择,建议的日期和时间已经选好 */
-function changeDate(card: Suggestion, todo: Todo, date: string, time: string | null, role: "primary" | "secondary", input: DecideInput): string {
-  return renderDateLink({ todo, date, time, now: input.now, csrf: input.csrf, ret: "/", className: `btn-${role}`, cardId: card.id });
+function changeDate(card: Suggestion, todo: Todo, date: string, time: string | null, role: "primary" | "secondary", input: Pick<DecideInput, "now" | "csrf">, times?: readonly { text: string; date: string; time: string | null }[]): string {
+  return renderDateLink({ todo, date, time, now: input.now, csrf: input.csrf, ret: "/", className: `btn-${role}`, cardId: card.id, times });
 }
 
-function article(input: { id: string; kind: string; todo: Pick<Todo, "id" | "title">; moved: string; note?: string; lines: readonly string[]; actions: string }): string {
+function article(input: { id: string; kind: string; todo: Pick<Todo, "id" | "title">; moved: string; note?: string; lines: readonly string[]; /** 已经转义好的一行，放在第几行 */ extra?: string; actions: string }): string {
   const lines = input.lines.map((line) => `<p>${escapeHtml(line)}</p>`).join("");
-  return `<article class="suggestion" data-id="${escapeHtml(input.id)}" data-kind="${input.kind}" data-todo="${escapeHtml(input.todo.id)}" data-title="${escapeHtml(input.todo.title)}" data-moved="${escapeHtml(input.moved)}" data-note="${escapeHtml(input.note ?? "")}">${lines}${input.actions}</article>`;
+  return `<article class="suggestion" data-id="${escapeHtml(input.id)}" data-kind="${input.kind}" data-todo="${escapeHtml(input.todo.id)}" data-title="${escapeHtml(input.todo.title)}" data-moved="${escapeHtml(input.moved)}" data-note="${escapeHtml(input.note ?? "")}">${lines}${input.extra ?? ""}${input.actions}</article>`;
+}
+
+function clashText(clashes: readonly Todo[]): string {
+  return clashes[0] === undefined ? "" : COPY.suggestClash(clashes[0].title, clashes.length);
+}
+
+/** 泡泡小，只写得下前两个：日期不同写日期，同一天写钟点；全的在「改日期」里 */
+function shortTimes(times: readonly { date: string; time: string | null }[], now: Date): string {
+  const [first, second] = times;
+  if (first === undefined || second === undefined) return "";
+  const day = (one: { date: string }): string => nearLabel(one.date, null, now).replace(/ 周.$/, "");
+  const both = first.date === second.date ? `${day(first)} ${[first.time, second.time].map((time) => time ?? COPY.suggestNoTime).join("、")}` : `${day(first)}、${day(second)}`;
+  return both + (times.length > 2 ? "…" : "");
+}
+
+/** 同一件待办的几个新时间：一张卡，每个时间点一下就打开选好的日期 */
+function timesArticle(cards: readonly Suggestion[], todo: Todo, input: DecideInput): string {
+  const [first] = cards;
+  if (first === undefined || first.proposedDate === null) return "";
+  const times = cards.flatMap((card) => {
+    if (card.proposedDate === null) return [];
+    const label = nearLabel(card.proposedDate, card.proposedTime, input.now);
+    const link = renderDateLink({ todo, date: card.proposedDate, time: card.proposedTime, now: input.now, csrf: input.csrf, ret: "/", cardId: first.id, label });
+    const clash = clashText(clashesOf(card, input.todos));
+    const after = clash === "" ? "" : `（${clash}）`;
+    return [{ html: link + escapeHtml(after), text: label + after, date: card.proposedDate, time: card.proposedTime }];
+  });
+  const source = input.runs.find((item) => item.id === first.runId && item.userId === input.userId)?.sources[0]?.title ?? "";
+  return article({
+    id: first.id,
+    kind: "change",
+    todo,
+    moved: COPY.suggestTimesShort(times.length),
+    note: shortTimes(times, input.now),
+    lines: [COPY.suggestPending(todo.title), first.headline, ...(source.length > 0 ? [COPY.suggestSource(source)] : [])],
+    extra: `<p>${escapeHtml(COPY.suggestTimes(times.length))}${times.map((one) => one.html).join("、")}</p>`,
+    actions: changeDate(first, todo, first.proposedDate, first.proposedTime, "primary", input, times) + act(first, "keep", COPY.suggestKeep, "secondary", input.csrf),
+  });
 }
 
 function changeArticle(card: Suggestion, todo: Todo, input: DecideInput): string {
@@ -45,16 +83,17 @@ function changeArticle(card: Suggestion, todo: Todo, input: DecideInput): string
   const when = nearLabel(date, card.proposedTime, input.now);
   const run = card.runId === null ? undefined : input.runs.find((item) => item.id === card.runId && item.userId === input.userId);
   const source = run?.sources[0]?.title ?? "";
-  const clash = clashOf(card, input.todos);
+  const clashes = clashesOf(card, input.todos);
+  const clash = clashes[0] ?? null;
   const replay = clash !== null && hasReplay(run);
   // 撞期时,规则算出来的那句最要紧,放成标题
   const earlier = todo.date !== null && date < todo.date;
   const moved = clash !== null ? when : earlier ? COPY.suggestEarlier(when) : COPY.suggestMoved(when);
   const lines = clash === null
     ? [COPY.suggestPending(todo.title), card.headline, moved]
-    : [COPY.suggestPending(todo.title), COPY.suggestClash(when, clash.title), replay ? COPY.suggestHasReplay : card.headline];
+    : [COPY.suggestPending(todo.title), `${when}，${clashText(clashes)}`, replay ? COPY.suggestHasReplay : card.headline];
   if (source.length > 0) lines.push(COPY.suggestSource(source));
-  const note = clash === null ? "" : COPY.bubbleClash(Array.from(clash.title).length <= SHORT_TITLE ? clash.title : COPY.bubbleOther);
+  const note = clash === null ? "" : COPY.bubbleClash(Array.from(clash.title).length <= SHORT_TITLE ? clash.title : COPY.bubbleOther, clashes.length);
   const actions =
     (replay ? act(card, "replay", COPY.suggestReplay, "primary", input.csrf) : "") +
     changeDate(card, todo, date, card.proposedTime, replay ? "secondary" : "primary", input) +
@@ -87,8 +126,9 @@ function overdueArticle(card: Suggestion, todo: Todo, input: DecideInput): strin
   });
 }
 
-export function renderDecideArticle(card: Suggestion, todo: Todo, input: DecideInput): string {
-  if (card.kind === "time_change") return changeArticle(card, todo, input);
+/** times：同一件待办还没定的几个新时间，早的在前 */
+export function renderDecideArticle(card: Suggestion, todo: Todo, input: DecideInput, times: readonly Suggestion[] = [card]): string {
+  if (card.kind === "time_change") return times.length > 1 ? timesArticle(times, todo, input) : changeArticle(card, todo, input);
   if (card.kind === "overdue" && todo.date !== null && todo.date < localDate(input.now)) return overdueArticle(card, todo, input);
   return "";
 }

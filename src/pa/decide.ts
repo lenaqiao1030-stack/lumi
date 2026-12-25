@@ -60,12 +60,12 @@ export function overduePlan(todo: Todo, todos: readonly Todo[], now: Date): Over
   return { date: shiftDate(today, 1) ?? today, next: null };
 }
 
-/** 新时间和你另一条有具体时间的待办撞在一起;有几条时取最近的 */
-export function clashOf(card: Suggestion, todos: readonly Todo[]): Todo | null {
-  if (card.kind !== "time_change" || card.proposedDate === null || card.proposedTime === null) return null;
+/** 新时间和你另外几条有具体时间的待办撞在一起;最近的在前 */
+export function clashesOf(card: Suggestion, todos: readonly Todo[]): Todo[] {
+  if (card.kind !== "time_change" || card.proposedDate === null || card.proposedTime === null) return [];
   const at = localMs(card.proposedDate, card.proposedTime);
   const gap = (todo: Todo): number => Math.abs(localMs(card.proposedDate ?? "", todo.time) - at);
-  const found = todos
+  return todos
     .filter(
       (todo) =>
         todo.userId === card.userId &&
@@ -77,7 +77,6 @@ export function clashOf(card: Suggestion, todos: readonly Todo[]): Todo | null {
         gap(todo) < CLASH_MINUTES * 60_000,
     )
     .sort((left, right) => gap(left) - gap(right) || (left.id < right.id ? -1 : 1));
-  return found[0] ?? null;
 }
 
 /** 来源里明确写了有回放才算 */

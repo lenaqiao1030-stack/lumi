@@ -74,7 +74,7 @@ describe("chat check steps", () => {
       goals: [makeGoal()],
     });
     const page = await boot.handler(getRequest("/chat", {}, boot.port));
-    const article = /<article class="msg-lumi">[\s\S]*?<\/article>/.exec(page.body)?.[0] ?? "";
+    const article = /<article class="msg-lumi"[^>]*>[\s\S]*?<\/article>/.exec(page.body)?.[0] ?? "";
     expect(article).toContain('<ol class="steps">');
     expect(article.indexOf("查看 ›")).toBeGreaterThan(-1);
     expect(article.indexOf("查看 ›")).toBeLessThan(article.indexOf('<ol class="steps">'));

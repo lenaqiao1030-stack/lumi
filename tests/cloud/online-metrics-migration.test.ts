@@ -40,3 +40,26 @@ describe("P-75 数据库 0008", () => {
     expect(run).not.toMatch(/drop table|delete|truncate/);
   });
 });
+
+describe("P-78 数据库 0009", () => {
+  const view = (sql: string): string => sql.slice(sql.indexOf("create or replace view public.online_metrics"));
+  const old = view(read("migrations/0008_lumi_online_metrics.sql"));
+  const up = read("migrations/0009_lumi_paid_turns.sql");
+  const down = read("rollback/0009_lumi_paid_turns.sql");
+  const code = (sql: string): string => sql.split("\n").filter((line) => !line.startsWith("--")).join("\n").trim();
+
+  it("AC-14: 单轮成本的分母只数花过钱的对话轮次；视图的其他部分一字不变", () => {
+    const paid = "filter (where c.task_key like 'chat:%' and c.micros > 0) as turns_paid";
+    expect(view(up)).toContain(paid);
+    expect(view(up).replace(paid, "filter (where c.task_key like 'chat:%') as turns_paid")).toBe(old);
+  });
+
+  it("AC-14: 只重建视图，权限和 0008 一样；回退就是 0008 的那个视图", () => {
+    for (const sql of [up, down]) {
+      expect(code(sql).startsWith("create or replace view public.online_metrics with (security_invoker = true) as")).toBe(true);
+      expect(code(sql).endsWith("revoke all on public.online_metrics from public, anon, authenticated;\ngrant select on public.online_metrics to service_role;")).toBe(true);
+      expect(code(sql).match(/;/g)).toHaveLength(3);
+    }
+    expect(view(down)).toBe(old);
+  });
+});

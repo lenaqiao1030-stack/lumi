@@ -31,7 +31,9 @@ export function actOnDecision(event: Event, ctx: DecideContext): boolean {
   const todo = todos.items.find((item) => item.id === card.todoId && item.userId === ctx.userId);
   if (todo === undefined || todo.status !== "open") return false;
 
-  const restore: RestoreItem[] = [{ store: "suggestions", id: card.id, before: structuredClone(card) }];
+  // 同一件待办的几个新时间在一张卡里，一起收起
+  const group = cards.items.filter((item) => item.id === card.id || (item.userId === ctx.userId && item.kind === "time_change" && item.todoId === card.todoId && (item.status === "shown" || item.status === "queued")));
+  const restore: RestoreItem[] = group.map((item) => ({ store: "suggestions", id: item.id, before: structuredClone(item) }));
   let text = `「${todo.title}」保持不变`;
   if (action === "replay") {
     if (card.proposedDate === null) return false;
@@ -41,15 +43,15 @@ export function actOnDecision(event: Event, ctx: DecideContext): boolean {
     ctx.store.write("todos", todosFileSchema, editTodo(next, todo.id, { title: replayTitle(todo.title) }, ctx.now));
     text = `「${todo.title}」改看回放`;
   }
-  const resolved = suggestionSchema.parse({
-    ...card,
+  const resolved = new Map(group.map((item) => [item.id, suggestionSchema.parse({
+    ...item,
     status: "resolved",
     resolution: action === "keep" ? "kept" : "changed",
     resolvedAt: ctx.now.toISOString(),
-  });
+  })]));
   ctx.store.write("suggestions", suggestionsFileSchema, {
     version: 1,
-    items: cards.items.map((item) => (item.id === card.id ? resolved : item)),
+    items: cards.items.map((item) => resolved.get(item.id) ?? item),
   });
   if (undoId !== null) ctx.remember(undoId, text, restore, ctx.now);
   return true;

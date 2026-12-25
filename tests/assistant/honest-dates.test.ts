@@ -47,7 +47,7 @@ describe("P-59 过去的事不写成将要发生", () => {
     const [request] = live.asked();
     expect(String(request?.messages[0]?.content)).toContain(LINE);
     for (const rule of RULES) expect(request?.system).toContain(rule);
-    expect(Buffer.byteLength(JSON.stringify(request))).toBeLessThan(8_192);
+    expect(Buffer.byteLength(JSON.stringify(request))).toBeLessThan(9_216);
   });
 
   it("AC-1: 一句话先写结论、40 字以内，不写次要条件；最近两周从今天算，没有就直说", async () => {

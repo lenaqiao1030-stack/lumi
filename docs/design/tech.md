@@ -236,7 +236,7 @@ A3 的一句话结论由 A2 的判断、A4 的写作顺带产出,不单独调模
 | GET / | 看板 | ?news=报告编号:卡片编号 打开新闻抽屉 H;?material=m\_x 打开资料抽屉 S |
 | GET /goals/:id | 目标详情 | 同样支持 ?material= |
 | GET /todos/:id | 待办详情 | 资料第一份默认展开 |
-| GET /chat | 对话页 | ?ctx=todo:t\_x / goal:g\_x / news:b\_x:c1 / material:m\_x / watch:w\_x 带上下文;有进行中的长任务时每 2 秒自动刷新;真实版由脚本当场换上,不整页重开,断线时留着旧内容、写「没连上,正在重试」 |
+| GET /chat | 对话页 | ?ctx=todo:t\_x / goal:g\_x / news:b\_x:c1 / material:m\_x / watch:w\_x 带上下文;有进行中的长任务时每 2 秒自动刷新;真实版由脚本当场换上,不整页重开,断线时留着旧内容、写「没连上,正在重试」。只列最近 50 条;?from=c\_x 从那一条列起,再加 &before=c\_y 只取中间那一段,点「看更早的」时才用 |
 | POST /feedback/:id/send、undo | 只有真实版:最近一条回复的「不对」和撤回 | reason=misheard / misremembered / undone / other;没存进去回 503 |
 | POST /took | 只有真实版:从发出到看见回答的毫秒数 | 由 cloud/http.ts 处理,回 204 |
 | GET /watches | 追踪 | 你添加的 / 自动添加 / 已结束 |
@@ -290,7 +290,7 @@ P-02 已有的 /briefings 改名为 /news,旧地址 301 跳转。所有 POST 校
 ### 5.3 追踪清单(N3)
 
 - 开始:随待办 / 随目标在确认时开始;你明确要求的在追踪卡确认时开始;自动添加的在对话长任务成功后开始。前三种都马上排一次检查,之后每天 watch.checkAt(默认 09:00)。
-- 自动添加的三道闸,都在 src/pa 里判断:进行中的自动添加已满 watch.autoMax(默认 20)就不加;助理给的类别在 watch.blockedCategories(健康、钱、感情)里就不加;同一个 query 已在追踪就不加。被挡下的只写进 trace,不告诉你。
+- 自动添加的三道闸,都在 src/pa 里判断:助理给的类别在 watch.blockedCategories(健康、钱、感情)里就不加;同一个 query 已在追踪就不加;进行中的自动添加已满 watch.autoMax(默认 20)就不加。前两种只写进 trace;满了的出一张没点的追踪卡,说清「这条先没盯」,点了算你要求的,不占这 20 条(P-78)。
 - 结束:随待办完成或删除、随目标结束、过了 until、你停止或移除,五种原因写进 endReason。
 
 ### 5.4 定时器
@@ -329,7 +329,7 @@ src/pa/attention.ts 是纯函数:判断一条消息要不要问你、问过没�
 1. 待确认(time\_change、overdue、goal\_due):当场上看板,有几件上几件。按现在的时间和建议的新时间里较早的那个,离现在越近越靠前;改期的事,原来的时间已经过去就只看新时间。只有日期的按一整天算。
 2. 已备好(ready):直接上看板;看过即消失,ready.autoHideHours(默认 24)小时没看也收起。
 3. 建议清理(trim):同一条待办只问一次(trimAsked)。
-4. 同一条待办同时只保留一张待确认卡,新的替换旧的。
+4. 同一条待办同时只保留一张待确认卡,新的替换旧的。一次检查查到同一件待办的几个新时间时,每个时间存一条建议,页面合成一张卡,定一个就一起收起。
 
 ### 5.6 撤销
 
@@ -505,7 +505,7 @@ type CheckOutput = {
 };
 ```
 
-代码处理:来源核对 → 存 Run → outcome = relevant 且有用的写进这件事的速览(触发 material 更新)→ 有 timeChange 就生成 time\_change 建议草稿交给注意力规则。timeChange 里的日期解析不出来就不出卡,只记 Run。
+代码处理:来源核对 → 存 Run → outcome = relevant 且有用的写进这件事的速览(触发 material 更新)→ 有 timeChange 就生成 time\_change 建议草稿交给注意力规则。不止一处改期时,其余的在模型输出的 moreChanges 里(最多 12 处,可以不写,旧格式照样能读),只放进 job\_done 事件,不写进 Run:旧版本读得了(P-78)。timeChange 里的日期解析不出来就不出卡,只记 Run。
 
 **盯数字的**(P-70,默认不做,`watch.numberEveryDays` 大于 0 才有;关着时和别的追踪一样查):`numberRuleOf(query)`(src/pa/number-rule.ts)从追踪那句话里读出盯哪个数、往哪边、到多少或变多少,不另存规则,你在页面上看得到、改得了。认出来的走 `runNumberCheck`(src/assistant/number-check.ts):每次重新搜,不走「网页没变就不问模型」,通常一次搜索、一次模型。模型只抄 `{value, unit, basis, date, sourceId}`,每条都要在那一页原文里找得到(日期、钟点里的数字不算,币种也要对得上),找不到只作废那一条。`settleNumber`(src/pa/number-watch.ts,纯函数)比大小:
 - 隔几天查一次(src/pa/number-schedule.ts):`restUntil` 从最近一次记到数的那天算,补查(`owedToday`)、到点、重排下次时间都先问它;没记到数的不歇。真实版由 `LUMI_NUMBER_EVERY_DAYS` 定,经 `sessionRules` 写进会话的规则,不填就是 0,规则一个字不变
@@ -591,12 +591,12 @@ type ListOutput = {
 | 评什么 | 题在哪 | 怎么跑 |
 | --- | --- | --- |
 | 早报写作,固定材料 | evals/ 里的写作用例 | `pnpm lumi eval`;每天早上由 daily-eval 跑一遍 |
-| 对话和检索,端到端 | evals/agent/chat.json(152 条)、research.json(36 条) | `pnpm -s lumi eval-agent`;线上手动触发 agent-eval。`--model cascade` 照线上的「先便宜、不行就换」跑(P-76) |
+| 对话和检索,端到端 | evals/agent/chat.json(152 条)、research.json(39 条) | `pnpm -s lumi eval-agent`;线上手动触发 agent-eval。`--model cascade` 照线上的「先便宜、不行就换」跑(P-76) |
 
 端到端的意思:走真正的对话处理和代码规则,存储放在内存里,需要确认的替用户点一下,最后比的是数据变成了什么样,不是模型说了什么。检索的题走正式的检查入口,默认用线上的查法,`--method steps` 换回原来的,搜索结果和网页是录好的,除了模型不出网。
 
 - 三种结果:成功、错误执行、未执行。指标、公式和门槛见 `specs/P-74-agent-eval.md`。
-- 题分开发集(148 条)和留出集(40 条)。提示词和代码只对着开发集改;留出集的答案由主人定,不拿来调。
+- 题分开发集(151 条)和留出集(40 条)。提示词和代码只对着开发集改;留出集的答案由主人定,不拿来调。
 - 花费按 evals/agent/models.json 的价目表算,每次调用前先按最贵的情况留出钱,留不出就停。
 - 限流时等一等再问,不算产品的错;超时、断线记成请求失败,不混进成功率。
 - 换模型时用 `eval-compare` 比两份结果:大模型也过不了的是提示词或编排的问题,只有小模型过不了的是模型能力的问题。

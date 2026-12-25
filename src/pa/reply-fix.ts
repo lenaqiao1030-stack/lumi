@@ -70,7 +70,7 @@ export function withoutSettled(reply: string, did: ReadonlySet<Claim>, pendingCa
       if (gone[index] === true) return [];
       if (index !== next) return [part];
       const bare = part.replace(/^(?:并且?|再|然后|同时)/, "");
-      return [LATER.test(left.join("")) || !/[记写加存改]|建/.test(bare) ? bare : `确认后${bare}`];
+      return [LATER.test(left.join("")) || !/[记写加存改挪移推调换]|建/.test(bare) ? bare : `确认后${bare}`];
     }).join("").replace(/[，,；;]\s*$/, "。");
     return ONLY_ACK.test(rest.replace(LATER, "").replace(/确认/g, "").replace(/[我就会]/g, "")) ? "" : rest;
   }).join("").trim();

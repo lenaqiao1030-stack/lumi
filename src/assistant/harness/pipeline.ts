@@ -9,7 +9,7 @@ import {
   type EvidenceStore,
 } from "./evidence.js";
 import { runWriter, type FailReason } from "./call.js";
-import { freshNeed, freshRule, type FreshNeed } from "./freshness.js";
+import { freshNeed, freshRule, type DatedSource, type FreshNeed } from "./freshness.js";
 import { runLean } from "./lean.js";
 import { createResearchMeter, type ResearchMeter, type ResearchMethod, type ResearchStats } from "./meter.js";
 import { answerProblem, verifySources } from "./sources.js";
@@ -39,20 +39,22 @@ export interface PipelineInput<T> {
   fresh?: FreshNeed | null;
   /** 上次那一页，先重读它 */
   prefer?: SearchHit;
-  /** 逐条核对的（盯数字）：写了，但一条都对不上原文。先问便宜的那次据此换一家重答 */
+  /** 写的和原文对不上（盯数字的数、改期的日期）：先问便宜的那次据此换一家重答 */
   mismatched?: (value: T, pages: readonly ResearchPage[]) => boolean;
   /** 要的东西不在这些网页里：再查一轮 */
   lacking?: (value: T, pages: readonly ResearchPage[]) => boolean;
 }
 
 export type PipelineResult<T> =
-  | { ok: true; value: T; research: Research; sources: Source[]; usage: Usage; /** 够不上「现在」：材料最近的是这一天 */ asOf?: string }
+  | { ok: true; value: T; research: Research; sources: Source[]; usage: Usage; /** 够不上「现在」：材料最近的是这一天 */ asOf?: string; /** 引用的材料里最新的那条 */ dated?: DatedSource }
   | {
       ok: false;
       reason: FailReason | "research_failed";
       detail: string;
       research: Research | null;
       usage: Usage;
+      /** 搜成了，但没有一页能看的 */
+      empty?: true;
     };
 
 export interface ResearchContextAggregate extends ToolContextCompactionStats {
@@ -215,9 +217,9 @@ async function runPipeline<T>(
     const lean = await runLean(input, { ...deps, onPage, onProgress: (progress) => notify(deps, progress) }, meter);
     seen.rounds = lean.rounds;
     const { research, usage } = lean;
-    if (!lean.ok) return finish({ ok: false, reason: lean.reason, detail: lean.detail, research, usage }, research.pages.length);
+    if (!lean.ok) return finish({ ok: false, reason: lean.reason, detail: lean.detail, research, usage, ...(lean.research.empty === true ? { empty: true as const } : {}) }, research.pages.length);
     await keepEvidence(research.pages, lean.check.sources);
-    return finish({ ok: true, value: lean.value, research, sources: lean.check.sources, usage, ...(lean.asOf === undefined ? {} : { asOf: lean.asOf }) }, research.pages.length);
+    return finish({ ok: true, value: lean.value, research, sources: lean.check.sources, usage, ...(lean.asOf === undefined ? {} : { asOf: lean.asOf }), ...(lean.dated === undefined ? {} : { dated: lean.dated }) }, research.pages.length);
   }
 
   const research: Research =
@@ -246,6 +248,7 @@ async function runPipeline<T>(
         detail: research.detail ?? research.status,
         research,
         usage: research.usage,
+        ...(research.empty === true ? { empty: true as const } : {}),
       },
       research.pages.length,
     );

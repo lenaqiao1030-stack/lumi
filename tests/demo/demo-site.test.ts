@@ -18,7 +18,7 @@ import {
 const FILE_SHA256: Record<string, string> = {
   "src/demo/web.ts": "18dceb126816821b7942ee11e86212cbe7569a6766b4f10093b33d5fcc4afb89",
   "src/demo/model.ts": "56fd130d7fa59545acd1c68f4d02d4d21421109478277713a286ec3317ba5494",
-  "src/demo/session.ts": "adb1029f070f6e3a3db5d2d3eb5f1e0f57e71c302872f08afa92bd322cc19971",
+  "src/demo/session.ts": "8a93108ddd33799459503b16651bfd81fa5362b650b956eb57bacf3f89432cdf",
   "src/demo/http.ts": "e582693f08cb1e043517a28f1d6fd9bd9123b1ca26023018c9d9d6d7aae55294",
   "src/demo/bar.ts": "d3300f6588af0bbe3a52e2e9cfde059f8fb15461ad28d4d09e57d870804b5bec",
   "src/demo/local.ts": "28bf6fe6195c28591a31b1479440eb3d327605db394e81b39793d108ec0a0a3c",

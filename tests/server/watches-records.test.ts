@@ -134,7 +134,7 @@ describe("watches records", () => {
     expect(addedRow.indexOf("无更新")).toBeLessThan(addedRow.indexOf("没查成"));
     expect(addedRow).toContain("12月10日 08:10 · 岗位更新");
     expect(addedRow).toContain("<span>相关</span>");
-    expect(addedRow).toContain("<span>弱相关</span>");
+    expect(addedRow).toContain("<span>可能有关</span>");
     expect(addedRow).toContain("这次没查成，晚点再查。");
     expect(addedRow).toContain('<a href="https://example.com/job" target="_blank" rel="noopener noreferrer">招聘页</a>');
     expect(addedRow).not.toContain("不该出现");

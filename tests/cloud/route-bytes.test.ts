@@ -9,9 +9,11 @@ import type { SessionOptions } from "../../src/cloud/session.js";
 import type { ChatJobInput } from "../../src/pa/chat.js";
 import { parseRules } from "../../src/pa/rules.js";
 import { createFileStore } from "../../src/store/index.js";
+import { withoutMore } from "../helpers/without-more.js";
 
 /** 指纹是在加分流之前的提交（part-32）上录的：三个开关都是 original、没配备用模型时，发出去的一个字节也不能变。对话那条在 P-77、P-73 改了提示词和格式，重新录过。
- * P-70 的开关（LUMI_NUMBER_EVERY_DAYS）关着时：对话和 part-37 是同一个指纹；查资料、复查只多了例子里的来源编号，去掉它就是 part-37 的那两个 */
+ * P-70 的开关（LUMI_NUMBER_EVERY_DAYS）关着时：对话和 part-37 是同一个指纹；查资料、复查只多了例子里的来源编号，去掉它就是 part-37 的那两个。
+ * P-78 给查资料、复查改了写改期的那两行、加了 moreChanges：比之前先换回去，其余一个字节也不能变 */
 const PART_37 = { chat: "3c9060d8f228494d21d022aaf64af022", check: "ef549aeddbda9c306b64853c0dda0720", recheck: "2ad6b7133528105a069e944ce6fa06f2" };
 const OFF = { chat: PART_37.chat, check: "cccebfe212d946b6ab9e56890c7ba8d3", recheck: "09252a952709095c4946a54d67422687" };
 /** 打开时：只有对话多一行；这条查的是定了的事，查资料和复查同关着时 */
@@ -86,8 +88,8 @@ describe("P-76 默认关着时和原来一样", () => {
     const got: Record<string, { calls: number; hash: string }> = {};
     const without: Record<string, string> = {};
     const take = (name: string): void => {
-      got[name] = { calls: world.bodies.length, hash: hash(world.bodies) };
-      without[name] = hash(world.bodies.map(plain));
+      got[name] = { calls: world.bodies.length, hash: hash(world.bodies.map(withoutMore)) };
+      without[name] = hash(world.bodies.map((body) => plain(withoutMore(body))));
       world.bodies.length = 0;
     };
     await runChat(CHAT, { model: world.model("complex_reasoning"), rules, trace: () => {}, now: () => NOW, maxOutputTokens: 2_000 });

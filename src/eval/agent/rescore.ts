@@ -35,7 +35,7 @@ const chatDetail = z.looseObject({
 const change = z.looseObject({ date: maybe, time: maybe }).nullable();
 const researchDetail = z.looseObject({
   run: z.looseObject({ status: text, outcome: maybe, timeChange: change, body: maybe, sources: z.array(text) }),
-  proposed: change, error: maybe, pagesRead: z.array(text),
+  proposed: change, more: z.array(z.looseObject({ todo: text, date: maybe, time: maybe })).optional(), error: maybe, pagesRead: z.array(text),
 });
 
 const names = (list: readonly { id: string; title?: string; query?: string }[]): string => list.map((item) => `${item.id} ${item.title ?? item.query ?? ""}`).sort().join("\n");

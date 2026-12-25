@@ -800,11 +800,12 @@ export function gateAutoWatch(
 ): { ok: true } | { ok: false; reason: AutoWatchBlock } {
   const active = watches.filter((watch) => watch.status === "active");
   const autoCount = active.filter((watch) => watch.source === "auto").length;
-  if (autoCount >= rules.autoMax) return { ok: false, reason: "auto_max" };
   if (rules.blockedCategories.includes(auto.category)) return { ok: false, reason: "blocked_category" };
   const query = auto.query.trim().toLowerCase();
   const duplicate = active.some((watch) => watch.query.trim().toLowerCase() === query);
   if (duplicate) return { ok: false, reason: "duplicate_query" };
+  // 放最后：本来就不该盯的、已经在盯的，不用说「满了」
+  if (autoCount >= rules.autoMax) return { ok: false, reason: "auto_max" };
   return { ok: true };
 }
 
@@ -842,6 +843,7 @@ export function confirmWatchCard(
   random: () => number,
   watchRules: { checkAt: string; defaultDays: number },
   todo?: Todo | null,
+  goalId: string | null = null,
 ): { watches: WatchesFile; resultIds: string[] } {
   const linked =
     todo !== undefined &&
@@ -860,7 +862,7 @@ export function confirmWatchCard(
     query: card.query,
     source: linked === null ? "explicit" : "with_todo",
     todoId: linked === null ? null : linked.id,
-    goalId: null,
+    goalId: linked === null ? goalId : null,
     reason: null,
     until,
     nextCheckAt: nextWatchCheck(now, watchRules.checkAt),
@@ -983,6 +985,9 @@ export function confirmEditCard(
   };
 }
 
+/** 目标情况最多存这么多条（schemas/pa.ts）；满了请用户去掉一条，不替用户删 */
+export const GOAL_CONTEXT_MAX = 20;
+
 export function confirmProgressCard(
   goals: GoalsFile,
   todos: TodosFile,
@@ -993,7 +998,7 @@ export function confirmProgressCard(
   random: () => number,
 ): { ok: true; goals: GoalsFile; todos: TodosFile; resultIds: string[] } | { ok: false } {
   const goal = owned(goals.items, userId, card.goalId);
-  if (goal === null || goal.status !== "active") return { ok: false };
+  if (goal === null || goal.status !== "active" || goal.context.length >= GOAL_CONTEXT_MAX) return { ok: false };
   const taken = new Set<string>();
   for (const item of goals.items) {
     taken.add(item.id);
@@ -1005,7 +1010,7 @@ export function confirmProgressCard(
   } catch {
     return { ok: false };
   }
-  const context = goal.context.length >= 20 ? goal.context.slice(goal.context.length - 19) : [...goal.context];
+  const context = [...goal.context];
   context.push({
     id: entryId,
     label: card.contextAdd.label,

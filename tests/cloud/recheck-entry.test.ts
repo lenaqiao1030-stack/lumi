@@ -50,7 +50,7 @@ describe("P-52 真实入口", () => {
     const watch = makeActiveWatch();
     const run = { ...makeFailedRun(watch.id), status: "ok" as const, outcome: "weak" as const };
     const tag = (body: string): string | undefined => listWatchRecords([watch], [{ ...run, body }])[0]?.tag;
-    expect([tag(`${PAGE_CHANGED}[s1]`), tag(`${PAGE_ADDED}[s1]`), tag("场地加了指示牌[s1]")]).toEqual(["有变化", "有变化", "弱相关"]);
+    expect([tag(`${PAGE_CHANGED}[s1]`), tag(`${PAGE_ADDED}[s1]`), tag("场地加了指示牌[s1]")]).toEqual(["有变化", "有变化", "可能有关"]);
   });
 
   it("AC-10: 没打开这条路时（演示版、本地版）不存网页记录，照旧完整研究", async () => {

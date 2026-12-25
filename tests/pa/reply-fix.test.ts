@@ -74,6 +74,9 @@ describe("P-73 当场办成的，不说确认后", () => {
   ])("AC-17: 「%s」", (reply, expected) => {
     expect(withoutSettled(reply, did, true)).toBe(expected);
   });
+  it.each([["再把周末的会挪到下午", "把周末的会挪到下午"], ["然后把会移到周三", "把会移到周三"], ["并把聚餐推到周五", "把聚餐推到周五"], ["再把闹钟调到七点", "把闹钟调到七点"], ["再把地点换成二楼", "把地点换成二楼"]])("P-78 AC-17: 改时间的那半句也留着「确认后」：%s", (rest, left) => {
+    expect(withoutSettled(`确认后我就把周报标完成，${rest}。`, did, true)).toBe(`确认后${left}。`);
+  });
   it("AC-17: 没有当场办的不动；停掉的也一样", () => {
     expect(withoutSettled("确认后我会标成完成。", new Set(), true)).toBe("确认后我会标成完成。");
     for (const ack of ["好", "行", "嗯", "好的"]) expect(withoutSettled(`${ack}，那条追踪确认后停掉。`, new Set<Claim>(["stop"]), false)).toBe("好的。");

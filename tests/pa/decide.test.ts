@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { visibleSuggestions } from "../../src/pa/attention.js";
 import { askOverdue } from "../../src/pa/decide-act.js";
-import { clashOf, hasReplay, overdueDrafts, overduePlan, replayTitle } from "../../src/pa/decide.js";
+import { clashesOf, hasReplay, overdueDrafts, overduePlan, replayTitle } from "../../src/pa/decide.js";
 import { nearLabel } from "../../src/pa/when.js";
 import { DEFAULT_RULES } from "../../src/pa/rules.js";
 import { overdueSource, type TimerData } from "../../src/pa/timers.js";
@@ -82,12 +82,12 @@ describe("P-45 要你定的事怎么算", () => {
 
   it("AC-5: 撞期看同一天、都有具体时间、相差不到 60 分钟", () => {
     const talk = late({ date: "2026-12-23" });
-    expect(clashOf(card(), [talk, review()])?.id).toBe(NEXT);
-    expect(clashOf(card({ proposedTime: "15:00" }), [talk, review()])).toBeNull();
-    expect(clashOf(card({ proposedDate: "2026-12-25" }), [talk, review()])).toBeNull();
-    expect(clashOf(card(), [talk, review({ time: null })])).toBeNull();
-    expect(clashOf(card({ proposedTime: null }), [talk, review()])).toBeNull();
-    expect(clashOf(card(), [talk, review({ status: "done", doneAt: NOW.toISOString() })])).toBeNull();
+    expect(clashesOf(card(), [talk, review()]).map((todo) => todo.id)).toEqual([NEXT]);
+    expect(clashesOf(card({ proposedTime: "15:00" }), [talk, review()])).toEqual([]);
+    expect(clashesOf(card({ proposedDate: "2026-12-25" }), [talk, review()])).toEqual([]);
+    expect(clashesOf(card(), [talk, review({ time: null })])).toEqual([]);
+    expect(clashesOf(card({ proposedTime: null }), [talk, review()])).toEqual([]);
+    expect(clashesOf(card(), [talk, review({ status: "done", doneAt: NOW.toISOString() })])).toEqual([]);
   });
 
   it("AC-6: 来源写明有回放才算有回放", () => {

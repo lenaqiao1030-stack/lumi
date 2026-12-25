@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import type { ModelClient } from "../../agent/index.js";
 import { createWebFetchTool, type SearchHit } from "../../tools/index.js";
-import { CHECK_ROLE, checkFacts, checkOutputSchema, checkTask, runCheck, tidyCheck, type CheckJobInput, type CheckRun } from "../check.js";
+import { CHECK_ROLE, checkFacts, checkOutputSchema, checkTask, nothingRead, runCheck, tidyCheck, writtenChanges, type CheckJobInput, type CheckOutput, type CheckRun } from "../check.js";
 import { formatInstruction, runWriter } from "../harness/call.js";
 import { buildContext, type BuiltContext, type ResearchPage } from "../harness/context.js";
 import { canonicalEvidenceUrl } from "../harness/evidence.js";
@@ -71,11 +71,18 @@ function materialOf(item: Item, chars: number): string {
 
 export async function runRecheck(input: CheckJobInput, deps: PipelineDeps, notes: RecheckNotes, options: RecheckOptions): Promise<CheckRun> {
   const watchId = input.watchId ?? "";
-  const maxBytes = options.maxRequestBytes ?? 8_192;
+  const maxBytes = options.maxRequestBytes ?? 9_216;
   const terms = watchTerms(input.query, input.target?.title ?? "");
   const signal = deps.signal ?? new AbortController().signal;
   const meter = createResearchMeter();
   let pagesRead = 0;
+  /** 有网站好好回了话：读不到是它不给看，不是没连上 */
+  let answered = false;
+  const fetchImpl: typeof fetch = async (...args) => {
+    const response = await deps.fetchImpl(...args);
+    if (response.status < 500) answered = true;
+    return response;
+  };
   const report = (path: "full" | "same" | "changed", run: CheckRun, unpaid = false): CheckRun => {
     options.onResult?.({ path, ok: run.ok, unpaid });
     // 完整研究自己会报
@@ -88,7 +95,7 @@ export async function runRecheck(input: CheckJobInput, deps: PipelineDeps, notes
 
   async function read(url: string): Promise<PageLine[] | null> {
     let lines: PageLine[] | null = null;
-    const tool = createWebFetchTool({ fetchImpl: deps.fetchImpl, resolveHost: deps.resolveHost, now: deps.now, onBody: (_url, body) => { lines = bodyLines(body); } });
+    const tool = createWebFetchTool({ fetchImpl, resolveHost: deps.resolveHost, now: deps.now, onBody: (_url, body) => { lines = bodyLines(body); } });
     const output = await meter.read(() => tool.execute({ url }, { runId: input.jobId, signal }));
     const found = lines as PageLine[] | null;
     return output.isError === true || found === null || isUnreadable(found) ? null : found;
@@ -145,7 +152,8 @@ export async function runRecheck(input: CheckJobInput, deps: PipelineDeps, notes
     const missedDays = old.missedOn === input.today ? old.missedDays : old.missedDays + 1;
     const again = missedDays >= (options.missedDaysLimit ?? 3);
     notes.put({ ...old, missedDays: again ? 0 : missedDays, missedOn: input.today });
-    return again ? full() : report("same", { ok: false, error: ALL_MISSED, tokens: 0 });
+    if (again) return full();
+    return report("same", answered ? nothingRead(0) : { ok: false, error: ALL_MISSED, tokens: 0 });
   }
 
   const at = deps.now();
@@ -184,9 +192,10 @@ export async function runRecheck(input: CheckJobInput, deps: PipelineDeps, notes
 
   const real: ResearchPage[] = items.map((item, index) => ({ id: `s${String(index + 1)}`, title: item.title, url: item.url, text: "" }));
   const instruction = formatInstruction(checkOutputSchema) ?? "";
+  const shownOf = (chars: number): ResearchPage[] => items.map((item, index) => ({ id: `s${String(index + 1)}`, title: clip(item.title, 60), url: clip(item.url, 120), text: materialOf(item, chars) }));
   const build = (chars: number): BuiltContext => buildContext({
     role: "writer", rolePrompt: ROLE, aboutYou: null, memory: [], entry: null, goalContext: [], history: [],
-    research: items.map((item, index) => ({ id: `s${String(index + 1)}`, title: clip(item.title, 60), url: clip(item.url, 120), text: materialOf(item, chars) })),
+    research: shownOf(chars),
     task: checkTask(input), now: at, rules: deps.rules,
   });
   const sizeOf = (system: string, messages: unknown): number => Buffer.byteLength(JSON.stringify({ system, messages })) + 300;
@@ -196,6 +205,9 @@ export async function runRecheck(input: CheckJobInput, deps: PipelineDeps, notes
     chars = Math.floor(chars * 0.8);
     context = build(chars);
   }
+
+  const shown = shownOf(chars);
+  const mismatched = (value: CheckOutput): boolean => writtenChanges(value, shown, input.today) !== value;
 
   let unpaid = false;
   const base = meter.model(deps.recheckModel ?? deps.writerModel ?? deps.model);
@@ -211,19 +223,19 @@ export async function runRecheck(input: CheckJobInput, deps: PipelineDeps, notes
     },
   };
   deps.onProgress?.({ stage: "write", pagesRead });
-  const written = await runWriter("recheck", context, checkOutputSchema, { ...deps, model }, (value) => answerProblem({ factFields: checkFacts, tidy: tidyCheck }, value, real));
+  const written = await runWriter("recheck", context, checkOutputSchema, { ...deps, model }, (value) => answerProblem({ factFields: checkFacts, tidy: tidyCheck, mismatched }, value, real));
   const tokens = written.usage.inputTokens + written.usage.outputTokens;
 
   if (!written.ok && unpaid) {
-    const shown = items.slice(0, 3).map((_item, index) => `s${String(index + 1)}`);
-    const body = `${items.every((item) => item.added !== null) ? PAGE_ADDED : PAGE_CHANGED}${shown.map((id) => `[${id}]`).join("")}`;
+    const changed = items.slice(0, 3).map((_item, index) => `s${String(index + 1)}`);
+    const body = `${items.every((item) => item.added !== null) ? PAGE_ADDED : PAGE_CHANGED}${changed.map((id) => `[${id}]`).join("")}`;
     notes.put(next);
     return report("changed", { ok: true, output: { outcome: "weak", timeChange: null, body }, sources: verifySources({ facts: [body], others: [] }, real).sources, tokens }, true);
   }
   // 没问成就不更新记录，下次重试时这些变化还在
   if (!written.ok) return report("changed", { ok: false, error: written.detail || written.reason, tokens });
   deps.onProgress?.({ stage: "verify", pagesRead });
-  const output = tidyCheck(written.value);
+  const output = writtenChanges(tidyCheck(written.value), shown, input.today);
   const check = verifySources(checkFacts(output), real);
   if (!check.ok) return report("changed", { ok: false, error: "source_mismatch", tokens });
 

@@ -1,4 +1,5 @@
 import type { Goal, Run, Suggestion, Todo } from "../schemas/index.js";
+import { dateWritten } from "../assistant/harness/written-dates.js";
 import { localDate } from "./clock.js";
 import { DEFAULT_RULES } from "./rules.js";
 
@@ -97,13 +98,17 @@ export function isPastProposal(proposed: { date: string | null; time: string | n
   return at !== null && at < now.getTime();
 }
 
-export function buildTimeChangeDraft(todo: Todo, run: Run, now: Date): TimeChangeDraft | null {
-  if (run.status !== "ok" || run.timeChange === null || run.userId !== todo.userId) return null;
+const OTHER_MOVED = "这件事的时间改了";
+
+export function buildTimeChangeDraft(todo: Todo, run: Run, now: Date, change = run.timeChange, linked = true): TimeChangeDraft | null {
+  if (run.status !== "ok" || change === null || run.userId !== todo.userId) return null;
   if (todo.status !== "open" || todo.kind !== "once") return null;
-  if (todo.date === run.timeChange.date && todo.time === run.timeChange.time) return null;
-  if (isPastProposal(run.timeChange, now)) return null;
-  const headline = headlineFromBody(run.body);
-  if (headline === null) return null;
+  if (todo.date === change.date && todo.time === change.time) return null;
+  if (isPastProposal(change, now)) return null;
+  const found = headlineFromBody(run.body);
+  if (found === null) return null;
+  // 别的待办：看得到的那半句里没有它的新日期，说的就是另一件事
+  const headline = linked || dateWritten(found, change.date, localDate(now)) ? found : OTHER_MOVED;
   return {
     kind: "time_change",
     todoId: todo.id,
@@ -111,9 +116,21 @@ export function buildTimeChangeDraft(todo: Todo, run: Run, now: Date): TimeChang
     materialId: null,
     runId: run.id,
     headline,
-    proposedDate: run.timeChange.date,
-    proposedTime: run.timeChange.time,
+    proposedDate: change.date,
+    proposedTime: change.time,
   };
+}
+
+/** 同一件待办查到几个新时间，合成一张卡：早的在前 */
+export function sameTodoTimes(card: Suggestion, cards: readonly Suggestion[]): Suggestion[] {
+  if (card.kind !== "time_change") return [card];
+  const at = (item: Suggestion): string => `${item.proposedDate ?? ""} ${item.proposedTime ?? ""}`;
+  return cards.filter((item) => item.kind === "time_change" && item.todoId === card.todoId).sort((left, right) => (at(left) < at(right) ? -1 : 1));
+}
+
+/** 要你定的有几件；合成一张卡的算一件 */
+export function countDecisions(cards: readonly Suggestion[]): number {
+  return cards.filter((card) => DECISION_KINDS.has(card.kind) && sameTodoTimes(card, cards)[0] === card).length;
 }
 
 function atLocal(date: string, time: string): number | null {

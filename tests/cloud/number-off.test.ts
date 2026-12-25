@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import type { ModelClient } from "../../src/agent/index.js";
 import { CloudClient, memoryDb, withCloud } from "../helpers/cloud-harness.js";
 import { makeActiveWatch } from "../helpers/watch-check-harness.js";
+import { withoutMore } from "../helpers/without-more.js";
 
 /**
  * 开关关着时（LUMI_NUMBER_EVERY_DAYS 不填），搜几次、问几次、提示词和没有 P-70 时一样。
@@ -18,8 +19,8 @@ const BEFORE = {
 };
 
 const hash = (text: string): string => createHash("sha256").update(text).digest("hex").slice(0, 32);
-/** 关着也一直有的几样：发布日期、材料旧了怎么写、来源编号的例子。去掉它们再比 */
-const plain = (text: string): string => text
+/** 关着也一直有的几样：发布日期、材料旧了怎么写、来源编号的例子；P-78 的「不止一处改期」。去掉它们再比 */
+const plain = (text: string): string => withoutMore(text)
   .replace(/\n每份材料第一行是网页的发布日期[^\n]*/g, "")
   .replace(/\n用户问的是现在怎么样[^\n]*\n[^\n]*\n[^\n]*/g, "")
   .replace(/发布日期：[^\n]*\n/g, "")

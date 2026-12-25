@@ -6,7 +6,6 @@ import {
   liveLine,
   NO_LIVE,
   latestPage,
-  listWatchRecords,
   relationLink,
   type LiveWork,
 } from "../../pa/watch-view.js";
@@ -17,7 +16,7 @@ import { nearLabel } from "../../pa/when.js";
 import { COPY } from "../copy.js";
 import { renderPage } from "./layout.js";
 import { hint, postForm } from "./parts.js";
-import { lookedHtml, recordHtml } from "./watch-records.js";
+import { lookedHtml, recordsHtml } from "./watch-records.js";
 
 export interface WatchesPageInput {
   watches: readonly Watch[];
@@ -52,9 +51,7 @@ function watchMenu(watch: Watch, csrf: string): string {
 }
 
 function watchRecords(watch: Watch, input: WatchesPageInput): string {
-  const records = listWatchRecords([watch], ownRuns(input.runs, watch.id, input.userId), 10);
-  if (records.length === 0) return "";
-  return `<details><summary>${escapeHtml(COPY.watchLog)}</summary><ul>${records.map((row) => recordHtml(row)).join("")}</ul></details>`;
+  return recordsHtml([watch], ownRuns(input.runs, watch.id, input.userId), 10);
 }
 
 function nextLine(watch: Watch, runs: readonly Run[], input: WatchesPageInput): string {
@@ -99,7 +96,7 @@ export function renderWatchesPage(input: WatchesPageInput): string {
         groupSection(COPY.watchAuto, groups.auto.map((watch) => watchRow(watch, input))),
         endedSection(groups.ended),
       ].join("");
-  const body = [`<h1>${escapeHtml(COPY.watchesTitle)}${hint(COPY.watchesHint)}</h1>`, content].join("");
+  const body = [`<h1>${escapeHtml(COPY.watchesTitle)}${hint(COPY.watchesHint)}</h1>`, `<p><a data-talk href="/chat">${escapeHtml(COPY.watchAdd)}</a></p>`, content].join("");
   const checking = [...groups.added, ...groups.auto].some((watch) => input.live?.checking.has(watch.id) === true);
   return renderPage({
     title: COPY.watchesTitle,

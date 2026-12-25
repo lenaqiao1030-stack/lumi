@@ -9,7 +9,7 @@ import { createDemoModel } from "./model.js";
 import { SEED_RULES } from "./seed.js";
 import { collectDemoData, restoreFiles, type DemoData } from "./state.js";
 import { withStory } from "./story.js";
-import { createDemoFetch, createDemoSearch, resolveDemoHost } from "./web.js";
+import { addDays, createDemoFetch, createDemoSearch, resolveDemoHost, URLS } from "./web.js";
 
 /** 演示版里每个访客一份独立的数据,放在内存里;服务实例换了或回收后,用访客 cookie 里的进度接着来。 */
 
@@ -75,6 +75,20 @@ function countWhere(files: Map<string, string>, name: string, status: string): n
   }
 }
 
+/** 模拟的报名页写明新截止日是哪天：比记着的那天早两天，和演示的模型说的是同一天。日子每次不一样，所以不写在 web.ts 里 */
+function withSignupDay(fetchImpl: typeof fetch, files: Map<string, string>): typeof fetch {
+  const read = async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
+    const response = await fetchImpl(input, init);
+    if (String(input) !== URLS.signup) return response;
+    const { items = [] } = JSON.parse(files.get("data/todos.json") ?? "{}") as { items?: { title: string; date: string | null; status: string }[] };
+    const date = items.find((item) => item.status === "open" && item.title.includes("报名"))?.date ?? null;
+    if (date === null) return response;
+    const html = (await response.text()).replace("</body>", `<p>新的报名截止日是 ${addDays(date, -2)}。</p></body>`);
+    return new Response(html, { status: response.status, headers: response.headers });
+  };
+  return read as typeof fetch;
+}
+
 const ASSETS = new URL("../../public/", import.meta.url);
 
 export function readDemoAsset(name: string): Uint8Array | null {
@@ -124,7 +138,7 @@ export async function createDemoSession(now: () => Date = () => new Date(), save
     stdout: () => {},
     stderr: () => {},
     writeTrace: () => {},
-    fetchImpl: createDemoFetch(),
+    fetchImpl: withSignupDay(createDemoFetch(), files),
     resolveHost: resolveDemoHost,
     signal: controller.signal,
     now,

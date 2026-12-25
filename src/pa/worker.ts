@@ -48,7 +48,7 @@ import {
   type TodosFile,
   type Watch,
 } from "../schemas/index.js";
-import type { CheckJobInput, CheckRun } from "../assistant/check.js";
+import { NOTHING_READ, type CheckJobInput, type CheckRun } from "../assistant/check.js";
 import type { QuotaStop } from "../assistant/quota.js";
 import {
   briefOutputSchema,
@@ -65,6 +65,7 @@ import {
   clipChars,
   nextMonday,
   trimCandidates,
+  type TimeChangeDraft,
 } from "./attention.js";
 import type { Store } from "../store/index.js";
 import type { SearchProvider } from "../tools/index.js";
@@ -107,7 +108,9 @@ import {
   buildCheckInput,
   failedRetryNextCheckAt,
   materializeCheckRun,
+  moreChangesOf,
   planCheckAttempt,
+  type FoundChange,
 } from "./check.js";
 import { localDate } from "./clock.js";
 import { newBriefingId, newId } from "./ids.js";
@@ -176,6 +179,7 @@ const AUTO_INFORM = "我会顺便追踪这件事。";
 /** 一句话里最多先列几件：新记的、要改的加在一起 */
 const CARDS_AT_ONCE = 10;
 const NOT_ACTIVE = "这件已经不在进行中了，没有动。";
+const autoFull = (max: number): string => `这条先没盯：自动添加的追踪已经有 ${String(max)} 条了。要盯就点「开始追踪」，或者跟我说「盯着」，不占这 ${String(max)} 条。`;
 /** 和看板上完成后问的那句一样 */
 const ASK_HOW = "怎么样了？";
 const PROGRESS_MISSING = "没找到对应的目标，所以没有记进展。告诉我是哪个目标就行。";
@@ -1094,17 +1098,23 @@ export function createWorker(ctx: WorkerContext): Worker {
     return reason !== null;
   }
 
-  function commitCheckDone(jobId: string, retryOf: string | null, result: CheckRun): void {
+  function commitCheckDone(jobId: string, retryOf: string | null, result: CheckRun, input: CheckJobInput): void {
+    const watch = readWatchesFile().items.find((item) => item.id === input.watchId && item.userId === ctx.userId);
+    const more = result.ok && watch !== undefined ? moreChangesOf(result.output, watch, input.others) : [];
+    // 多出来的那几处放在旁边：旧版本照旧读 output
+    const output = result.ok ? { outcome: result.output.outcome, timeChange: result.output.timeChange, body: result.output.body } : null;
     const error = result.ok ? null : checkErrorText(result.error);
     const payload = {
       job: "check" as const,
       jobId,
       ok: result.ok,
       result: {
-        output: result.ok ? result.output : null,
+        output,
         sources: result.ok ? result.sources : [],
         tokens: result.tokens,
         retryOf,
+        ...(more.length === 0 ? {} : { more }),
+        ...(result.ok && result.empty === true ? { empty: true } : {}),
         ...(result.ok && result.readings !== undefined ? { readings: result.readings } : {}),
         ...blockedOf(result),
       },
@@ -1129,7 +1139,7 @@ export function createWorker(ctx: WorkerContext): Worker {
     }
   }
 
-  function watchCheck(jobId: string, retryOf: string | null, job: Promise<CheckRun>): void {
+  function watchCheck(jobId: string, retryOf: string | null, job: Promise<CheckRun>, input: CheckJobInput): void {
     let chain = job.then(
       (result) => result,
       (error: unknown) => ({ ok: false as const, error: errorText(error), tokens: 0 }),
@@ -1140,7 +1150,7 @@ export function createWorker(ctx: WorkerContext): Worker {
     void chain
       .then((result) => {
         try {
-          commitCheckDone(jobId, retryOf, result);
+          commitCheckDone(jobId, retryOf, result, input);
         } catch (error) {
           reportCheckError(error);
         }
@@ -1186,7 +1196,7 @@ export function createWorker(ctx: WorkerContext): Worker {
     } catch (error) {
       pending = Promise.resolve({ ok: false, error: errorText(error), tokens: 0 });
     }
-    watchCheck(jobId, retryOf, pending);
+    watchCheck(jobId, retryOf, pending, input);
   }
 
   function beginCheck(watch: Watch, attempt: 1 | 2, retryOf: string | null): void {
@@ -1569,44 +1579,56 @@ export function createWorker(ctx: WorkerContext): Worker {
     return ctx.store.read("suggestions", suggestionsFileSchema, { version: 1, items: [] });
   }
 
-  function addTimeChange(run: Run, now: Date): void {
-    if (run.status !== "ok" || run.timeChange === null) return;
-    const watch = readWatchesFile().items.find((item) => item.id === run.watchId && item.userId === ctx.userId);
-    if (watch === undefined || watch.todoId === null) return;
-    const todo = readTodos().items.find((item) => item.id === watch.todoId && item.userId === ctx.userId);
-    if (todo === undefined) return;
-    const draft = buildTimeChangeDraft(todo, run, now);
-    if (draft === null) return;
-    const file = readSuggestions();
-    if (alreadyAskedTimeChange(file.items, ctx.userId, todo.id, draft.proposedDate, draft.proposedTime)) {
-      return;
+  /** 查到几处改期问几处：每件待办一组，同一件的几个新时间一起问 */
+  function addTimeChanges(run: Run, more: readonly FoundChange[], now: Date): void {
+    if (run.status !== "ok") return;
+    const linked = readWatchesFile().items.find((item) => item.id === run.watchId && item.userId === ctx.userId)?.todoId ?? null;
+    const changes = [...(linked === null || run.timeChange === null ? [] : [{ todoId: linked, ...run.timeChange }]), ...more];
+    for (const todoId of new Set(changes.map((change) => change.todoId))) {
+      askNewTimes(run, todoId, changes.filter((change) => change.todoId === todoId), todoId === linked, now);
     }
-    const items = file.items.map((item) => {
+  }
+
+  function askNewTimes(run: Run, todoId: string, changes: readonly FoundChange[], linked: boolean, now: Date): void {
+    const todo = findOwnTodo(todoId);
+    if (todo === null) return;
+    const file = readSuggestions();
+    const drafts: TimeChangeDraft[] = [];
+    for (const { date, time } of changes) {
+      const draft = buildTimeChangeDraft(todo, run, now, { date, time }, linked);
+      if (draft === null || drafts.some((item) => item.proposedDate === date && item.proposedTime === time)) continue;
+      drafts.push(draft);
+    }
+    const fresh = drafts.filter((draft) => !alreadyAskedTimeChange(file.items, ctx.userId, todo.id, draft.proposedDate, draft.proposedTime));
+    if (fresh.length === 0) return;
+    const items: Suggestion[] = file.items.map((item) => {
       if (item.userId !== ctx.userId || item.todoId !== todo.id || (item.kind !== "time_change" && item.kind !== "overdue")) return item;
       if (item.status !== "queued" && item.status !== "shown") return item;
+      // 这次又查到的那个时间还作数，留着和新的一起问
+      if (item.kind === "time_change" && drafts.some((draft) => draft.proposedDate === item.proposedDate && draft.proposedTime === item.proposedTime)) return item;
       return { ...item, status: "expired" as const };
     });
     const placed = askNow(now);
-    const parsed = suggestionSchema.safeParse({
-      id: allocate("s", new Set(items.map((item) => item.id))),
-      userId: ctx.userId,
-      kind: "time_change" as const,
-      todoId: draft.todoId,
-      goalId: null,
-      materialId: null,
-      runId: draft.runId,
-      headline: draft.headline,
-      proposedDate: draft.proposedDate,
-      proposedTime: draft.proposedTime,
-      status: placed.status,
-      queuedFor: placed.queuedFor,
-      resolution: null,
-      createdAt: now.toISOString(),
-      shownAt: placed.shownAt,
-      resolvedAt: null,
-    });
-    if (!parsed.success) return;
-    ctx.store.write("suggestions", suggestionsFileSchema, { version: file.version, items: [...items, parsed.data] });
+    for (const draft of fresh) {
+      const parsed = suggestionSchema.safeParse({
+        id: allocate("s", new Set(items.map((item) => item.id))),
+        userId: ctx.userId,
+        ...draft,
+        ...placed,
+        resolution: null,
+        createdAt: now.toISOString(),
+        resolvedAt: null,
+      });
+      if (!parsed.success) return;
+      items.push(parsed.data);
+    }
+    ctx.store.write("suggestions", suggestionsFileSchema, { version: file.version, items });
+  }
+
+  /** 队列里存的那几处；是自己写的，读的时候照样核对 */
+  function readMoreChanges(value: unknown): FoundChange[] {
+    if (!Array.isArray(value)) return [];
+    return value.flatMap((item: unknown) => (isRecord(item) && typeof item.todoId === "string" && typeof item.date === "string" && (item.time === null || typeof item.time === "string") ? [{ todoId: item.todoId, date: item.date, time: item.time }] : []));
   }
 
   function handleTrimDue(): void {
@@ -1743,7 +1765,8 @@ export function createWorker(ctx: WorkerContext): Worker {
         createdAt: iso,
         runId: freshRunId(new Set(runs.items.map((item) => item.id))),
       });
-      const run: Run = counted === null || looked.status === "failed" ? looked : { ...looked, number: counted.number };
+      const noted = raw.empty === true && looked.outcome === "no_change" ? { ...looked, body: NOTHING_READ } : looked;
+      const run: Run = counted === null || looked.status === "failed" ? noted : { ...looked, number: counted.number };
       ctx.store.write("runs", runsFileSchema, { version: 1, items: [...runs.items, run] });
       replaceJob(finishJob(job, run.status === "ok", tokens, iso));
       const settled = run.number === undefined ? null : ownActiveWatch(job.targetId);
@@ -1757,7 +1780,7 @@ export function createWorker(ctx: WorkerContext): Worker {
           writeWatch({ ...watch, nextCheckAt: failedRetryNextCheckAt(now, current, minutes) });
         }
       }
-      addTimeChange(run, now);
+      addTimeChanges(run, readMoreChanges(raw.more), now);
       queueBriefRewrite(run, now);
     }
     succeed(event.id);
@@ -2690,12 +2713,18 @@ export function createWorker(ctx: WorkerContext): Worker {
     const watchesFile = ctx.store.read("watches", watchesFileSchema, { version: 1, items: [] });
     const mine = watchesFile.items.filter((watch) => watch.userId === ctx.userId);
     const gate = gateAutoWatch(auto, mine, book.watch);
-    if (!gate.ok) {
-      logAutoBlock(jobId, gate.reason);
-      return gate.reason === "duplicate_query";
-    }
     const goals = ctx.store.read("goals", goalsFileSchema, { version: 1, items: [] }).items;
     const link = linkAutoWatch(auto, readTodos().items, goals, ctx.userId);
+    if (!gate.ok) {
+      logAutoBlock(jobId, gate.reason);
+      if (gate.reason === "auto_max") {
+        const id = allocate("c", new Set(readMessages().items.map((item) => item.id)));
+        // 和哪件事有关先记在 resultIds：点了「开始追踪」照样挂在那件事下面，旧版本不看这里
+        const about = [link.todoId, link.goalId].flatMap((one) => (one === null ? [] : [one]));
+        appendMessage(lumiMessage(id, autoFull(book.watch.autoMax), jobId, { kind: "watch", status: "pending", data: { kind: "watch", query: auto.query, until: null }, resultIds: about }, iso));
+      }
+      return gate.reason === "duplicate_query";
+    }
     const created = createAutoWatch(watchesFile, auto, link, ctx.userId, now, ctx.random, book.watch);
     ctx.store.write("watches", watchesFileSchema, created.watches);
     const id = allocate("c", new Set(readMessages().items.map((item) => item.id)));
@@ -2858,7 +2887,8 @@ export function createWorker(ctx: WorkerContext): Worker {
         now,
         ctx.random,
         book.watch,
-        todoForWatchConfirm(message),
+        findOwnTodo(message.card.resultIds.find((id) => id.startsWith("t_")) ?? "") ?? todoForWatchConfirm(message),
+        goalsFile.items.find((goal) => goal.userId === ctx.userId && goal.status === "active" && message.card?.resultIds.includes(goal.id) === true)?.id ?? null,
       );
       ctx.store.write("watches", watchesFileSchema, planned.watches);
       replaceMessage({ ...message, card: { ...message.card, status: "confirmed", ...(card.query === drafted.query ? {} : { data: card }), resultIds: planned.resultIds } });
@@ -2920,6 +2950,7 @@ export function createWorker(ctx: WorkerContext): Worker {
       text: stored.text,
       sources: citedCardSources(news.report, news.card.body),
     });
+    if (material === null) return;
     const parsed = materialSchema.safeParse(material);
     if (!parsed.success) return;
     saveMaterial(parsed.data, existing === null);

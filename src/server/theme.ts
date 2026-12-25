@@ -336,7 +336,7 @@ details:not(.menu):not(.hint)[open] > summary::before { transform: rotate(90deg)
 .pick-h h2 { margin: 0 !important; line-height: 1.4; }
 .pick-h p { margin: 0.1rem 0 0; color: var(--color-muted); font-size: var(--font-size-small); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pick-h button { display: none; }
-.pick-q { display: flex; gap: 0.4rem; padding: 0.8rem 0 0.7rem; }
+.pick-q { display: flex; flex-wrap: wrap; gap: 0.4rem; padding: 0.8rem 0 0.7rem; }
 .lumi-pick .pick-q button { min-height: 2.25rem; padding: 0 0.9rem; background: var(--color-bg); }
 .lumi-pick .pick-q button[aria-pressed="true"] { background: var(--color-brand-soft); color: var(--color-ai); font-weight: 600; }
 .pick-m { display: flex; align-items: center; }
@@ -411,6 +411,8 @@ main > .msg-user, main > .msg-lumi { box-shadow: none; }
   -webkit-backdrop-filter: none !important; backdrop-filter: none !important;
   border-radius: 1.3rem 1.3rem 0.4rem 1.3rem !important; padding: 0.6rem 1.1rem !important;
 }
+.chat-older { margin: var(--space-sm) 0; text-align: center; font-size: var(--font-size-small); }
+.chat-older a { display: inline-flex; align-items: center; min-height: 2.75rem; padding: 0 1rem; }
 .msg-user p { margin: 0; }
 .msg-user > p, .msg-lumi > p:first-child { white-space: pre-wrap; }
 .msg-lumi { position: relative; max-width: 88%; margin-left: 2.4rem !important; border-radius: 0.4rem 1.3rem 1.3rem 1.3rem !important; }

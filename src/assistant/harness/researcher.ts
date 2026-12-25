@@ -38,6 +38,8 @@ export interface Research {
   reused: boolean;
   contextStats: ToolContextCompactionStats;
   detail?: string;
+  /** 搜成了，但没有一页能看的 */
+  empty?: true;
 }
 
 export interface ResearchLimits {
@@ -203,6 +205,8 @@ export async function runResearcher(request: unknown, deps: ResearchDeps): Promi
   const successfulFetches = new Set<string>();
   let searches = 0;
   let searchesStarted = 0;
+  let fetchesTried = 0;
+  let answered = false;
   const usage = emptyUsage();
   const contextStats = emptyToolContextStats();
   const consumedCallIds = new Set<string>();
@@ -257,8 +261,33 @@ export async function runResearcher(request: unknown, deps: ResearchDeps): Promi
       const key = canonicalEvidenceUrl(input.url);
       if (successfulFetches.has(key)) return duplicateFetchOutput(substantiveEvidenceCount(pages));
       if (!(await canGoOn({ morePageBytes: NEXT_PAGE_BYTES }))) return moneyLimitOutput();
-      const fetchPage = (): Promise<ToolOutput> => rawFetchTool.execute(input, ctx);
+      fetchesTried += 1;
+      let status: number | null = null;
+      let fetchError = false;
+      const perCallFetch = createWebFetchTool({
+        fetchImpl: async (...args) => {
+          try {
+            const response = await deps.fetchImpl(...args);
+            status = response.status;
+            return response;
+          } catch (error) {
+            fetchError = true;
+            throw error;
+          }
+        },
+        resolveHost: deps.resolveHost,
+        now: deps.now,
+        onBody: deps.onBody,
+        maxChars: deps.limits?.pageChars,
+      });
+      const fetchPage = (): Promise<ToolOutput> => perCallFetch.execute(input, ctx);
       const output = await (deps.meter === undefined ? fetchPage() : deps.meter.read(fetchPage));
+      const code = status as number | null;
+      const threw = fetchError as boolean;
+      const reached = !threw && !ctx.signal.aborted && code !== null && code < 500;
+      const cleanNon2xx = reached && (code < 200 || code >= 300);
+      const cleanBodyless2xx = reached && code >= 200 && code < 300 && (output.content === "不支持的内容类型" || output.content === "响应体超过 1 MB");
+      if (output.isError !== true || cleanNon2xx || cleanBodyless2xx) answered = true;
       // 抓取失败不缓存，避免一次网络故障变成错误负缓存。
       if (output.isError !== true && stripFetchHeader(output.content).trim().length > 0) {
         successfulFetches.add(key);
@@ -382,6 +411,10 @@ export async function runResearcher(request: unknown, deps: ResearchDeps): Promi
       contextStats: { ...contextStats },
     };
     if (!research.ok) research.detail = result.error ?? (researchOk(status) && nothing !== null ? nothing : status);
+    const finished = status === "completed" || status === "max_turns" || status === "max_tool_calls";
+    if (finished && nothing !== null && searches > 0 && searches === searchesStarted && (fetchesTried === 0 || answered)) {
+      research.empty = true;
+    }
     return research;
   } catch (error) {
     return {

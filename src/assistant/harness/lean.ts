@@ -8,7 +8,7 @@ import { numbersOn } from "../../pa/rules.js";
 import { runWriter, type FailReason } from "./call.js";
 import type { BuiltContext, ResearchPage } from "./context.js";
 import { canonicalEvidenceUrl, compactEvidencePages } from "./evidence.js";
-import { ageDays, firstSearch, freshNeed, freshRule, pageDate, publishedDate, secondSearch } from "./freshness.js";
+import { ageDays, firstSearch, freshNeed, freshRule, pageDate, publishedDate, secondSearch, type DatedSource } from "./freshness.js";
 import { PASSAGE_CHARS, passagesOf, rankFresh, rankHits, siteOf } from "./lean-pages.js";
 import type { ResearchMeter } from "./meter.js";
 import { nextQueryOf, reworded } from "./next-query.js";
@@ -42,7 +42,7 @@ const ENOUGH_RULE = [
 ].join("\n");
 
 export type LeanResult<T> =
-  | { ok: true; value: T; research: Research; check: SourceCheck; usage: Usage; rounds: number; /** 用的材料还是旧的：最近的是这一天 */ asOf?: string }
+  | { ok: true; value: T; research: Research; check: SourceCheck; usage: Usage; rounds: number; /** 用的材料还是旧的：最近的是这一天 */ asOf?: string; /** 引用的材料里最新的那条：编号和日期 */ dated?: DatedSource }
   | { ok: false; reason: FailReason | "research_failed"; detail: string; research: Research; usage: Usage; rounds: number };
 
 interface Judged<T> {
@@ -72,6 +72,10 @@ export async function runLean<T>(input: PipelineInput<T>, deps: PipelineDeps, me
   const tried = new Set<string>();
   let pages: ResearchPage[] = [];
   let searches = 0;
+  let fetchesTried = 0;
+  /** 至少有一个网站正常回了话（非 5xx、非断网/超时）：读不到是它不给看，不是没连上 */
+  let answered = false;
+  let searchFailed = false;
   let usage = emptyUsage();
   let rounds = 1;
 
@@ -97,6 +101,13 @@ export async function runLean<T>(input: PipelineInput<T>, deps: PipelineDeps, me
   const contextOf = (): BuiltContext => {
     const context = input.writerContext(pages);
     return need === null ? context : withRule(context, freshRule(need));
+  };
+  /** 问的是现在怎么样时，结论引用的那几页里最新的一页和它的日期；没有日期就没有 */
+  const datedOf = (check: SourceCheck): { dated?: DatedSource } => {
+    if (need === null) return {};
+    const cited = new Set(check.sources.map((source) => source.id));
+    const [latest] = pages.flatMap((page) => (cited.has(page.id) && page.date !== undefined ? [{ id: page.id, date: page.date }] : [])).sort((left, right) => (left.date < right.date ? 1 : -1));
+    return latest === undefined ? {} : { dated: latest };
   };
   /** 结论靠的那几页里，最近的一页是哪天；超过了限度才返回 */
   const oldSince = (check: SourceCheck): string | undefined => {
@@ -124,10 +135,23 @@ export async function runLean<T>(input: PipelineInput<T>, deps: PipelineDeps, me
 
   async function open(hit: SearchHit, about: string): Promise<ResearchPage | null> {
     tried.add(canonicalEvidenceUrl(hit.url));
+    fetchesTried += 1;
     let body: { text: string; html: boolean } | null = null;
+    let status: number | null = null;
+    let fetchError = false;
+    const fetchImpl: typeof fetch = async (...args) => {
+      try {
+        const response = await deps.fetchImpl(...args);
+        status = response.status;
+        return response;
+      } catch (error) {
+        fetchError = true;
+        throw error;
+      }
+    };
     const limit = createTimeLimit(PAGE_MS, (abort) => abort(new DOMException("已超时", "TimeoutError")));
     const tool = createWebFetchTool({
-      fetchImpl: deps.fetchImpl,
+      fetchImpl,
       resolveHost: deps.resolveHost,
       now: deps.now,
       onBody: (_url, raw) => { body = raw; },
@@ -138,6 +162,12 @@ export async function runLean<T>(input: PipelineInput<T>, deps: PipelineDeps, me
       .read(() => tool.execute({ url: hit.url }, { runId: taskId, signal: AbortSignal.any([signal, limit.signal]) }))
       .finally(() => limit.clear());
     const got = body as { text: string; html: boolean } | null;
+    const code = status as number | null;
+    const threw = fetchError as boolean;
+    const reached = !threw && !limit.signal.aborted && !signal.aborted && code !== null && code < 500;
+    const cleanNon2xx = reached && (code < 200 || code >= 300);
+    const cleanBodyless2xx = reached && code >= 200 && code < 300 && (output.content === "不支持的内容类型" || output.content === "响应体超过 1 MB");
+    if (got !== null || cleanNon2xx || cleanBodyless2xx) answered = true;
     if (output.isError === true || got === null) return null;
     await nextPageTurn();
     if (signal.aborted) return null;
@@ -189,10 +219,16 @@ export async function runLean<T>(input: PipelineInput<T>, deps: PipelineDeps, me
     // 一页都没有，没有东西可以问模型：代码换个说法再搜一次
     rounds = MAX_ROUNDS;
     const again = await search(need === null ? reworded(query) : secondSearch(query, null, today));
-    await readSome(order(again ?? [], query, tried));
+    if (again === null) searchFailed = true;
+    else await readSome(order(again, query, tried));
   }
   if (signal.aborted) return failed("research_failed", "aborted");
-  if (pages.length === 0) return failed("research_failed", "一个网页都没有读到");
+  if (pages.length === 0) {
+    const none = failed("research_failed", searchFailed ? "搜索失败" : "一个网页都没有读到");
+    return !searchFailed && (fetchesTried === 0 || answered)
+      ? { ...none, research: { ...none.research, empty: true } }
+      : none;
+  }
 
   deps.onProgress?.({ stage: "write", pagesRead: pages.length });
   if (rounds === MAX_ROUNDS) {
@@ -201,7 +237,7 @@ export async function runLean<T>(input: PipelineInput<T>, deps: PipelineDeps, me
     if (!only.ok) return failed(only.reason, only.detail);
     const value = tidy(only.value);
     const check = verify(value);
-    return check.ok ? { ok: true, value, research: research(), check, usage, rounds, asOf: oldSince(check) } : mismatch(check);
+    return check.ok ? { ok: true, value, research: research(), check, usage, rounds, asOf: oldSince(check), ...datedOf(check) } : mismatch(check);
   }
 
   const first = await runWriter(input.task, withRule(contextOf(), ENOUGH_RULE), judgedSchema(input.schema), writerDeps, (value) => accept(value.answer));
@@ -210,7 +246,7 @@ export async function runLean<T>(input: PipelineInput<T>, deps: PipelineDeps, me
   const answer = tidy(first.value.answer);
   const firstCheck = verify(answer);
   if (!firstCheck.ok) return mismatch(firstCheck);
-  const settled = (): LeanResult<T> => ({ ok: true, value: answer, research: research(), check: firstCheck, usage, rounds, asOf: oldSince(firstCheck) });
+  const settled = (): LeanResult<T> => ({ ok: true, value: answer, research: research(), check: firstCheck, usage, rounds, asOf: oldSince(firstCheck), ...datedOf(firstCheck) });
 
   // 开着时，模型说够了，代码还要看够不够新、要的东西在不在；这会多搜一次、多问一次，关着就只听模型的
   const strict = numbersOn(deps.rules);
@@ -245,5 +281,5 @@ export async function runLean<T>(input: PipelineInput<T>, deps: PipelineDeps, me
   }
   const value = tidy(second.value);
   const check = verify(value);
-  return check.ok ? { ok: true, value, research: research(), check, usage, rounds, asOf: oldSince(check) } : mismatch(check);
+  return check.ok ? { ok: true, value, research: research(), check, usage, rounds, asOf: oldSince(check), ...datedOf(check) } : mismatch(check);
 }

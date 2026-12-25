@@ -175,7 +175,7 @@ describe("pa worker note", () => {
     expect(updated?.card?.resultIds).toEqual([existing.id]);
   });
 
-  it("AC-11: 已有 10 条 notes 时再确认一条会删掉最旧的一条", async () => {
+  it("AC-11: 已有 10 条 notes 时再确认一条，一条都不删，卡片还等着（P-78）", async () => {
     const boot = start(bootNewsChat());
     const oldest = "最旧的一条";
     const notes = [
@@ -203,9 +203,9 @@ describe("pa worker note", () => {
     const material = boot.store.read("materials", materialsFileSchema, { version: 1, items: [] }).items[0];
     if (material?.content.type !== "brief") throw new Error("缺少速览");
     expect(briefNotes(material)).toHaveLength(10);
-    expect(briefNotes(material)?.[0]?.text).toBe("新来的第 11 条");
-    expect(briefNotes(material)?.some((row) => row.text === oldest)).toBe(false);
-    expect(briefNotes(material)?.some((row) => row.text === "较新1")).toBe(true);
+    expect(briefNotes(material)?.[0]?.text).toBe("较新1");
+    expect(briefNotes(material)?.at(-1)?.text).toBe(oldest);
+    expect(boot.store.read("messages", messagesFileSchema, { version: 1, items: [] }).items[0]?.card?.status).toBe("pending");
   });
 
   it("AC-12: 还没有速览时确认会新建 notes-only 速览且不出 ready 卡", async () => {

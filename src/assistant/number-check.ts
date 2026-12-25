@@ -3,7 +3,7 @@ import { withCommas } from "../pa/number-rule.js";
 import type { FoundReading } from "../pa/number-watch.js";
 import { standardIds } from "../schemas/citations.js";
 import { dateSchema } from "../schemas/report.js";
-import { tokenTotal, type CheckJobInput, type CheckRun } from "./check.js";
+import { nothingRead, tokenTotal, type CheckJobInput, type CheckRun } from "./check.js";
 import { buildContext, type ResearchPage } from "./harness/context.js";
 import { ageDays, DAILY_NEED, pastDates } from "./harness/freshness.js";
 import { siteOf } from "./harness/lean-pages.js";
@@ -111,6 +111,7 @@ export async function runNumberCheck(input: CheckJobInput & { number: NonNullabl
     deps,
   );
   const tokens = tokenTotal(result.usage);
+  if (!result.ok && result.empty === true) return { ...nothingRead(tokens), readings: [] };
   if (!result.ok) return { ok: false, error: result.detail.trim() || result.reason, tokens };
   const readings = readingsOf(result.value, result.research.pages);
   const cited = new Set(readings.map((item) => item.sourceId));

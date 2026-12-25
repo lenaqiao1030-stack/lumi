@@ -1,9 +1,10 @@
 import { readGoalEndCard } from "../../pa/goal-end.js";
-import { ALL_CARDS, defaultUntil, readActedCard, readAllTodosCard, readDeleteCard, remindLabel } from "../../pa/chat.js";
+import { ALL_CARDS, defaultUntil, GOAL_CONTEXT_MAX, readActedCard, readAllTodosCard, readDeleteCard, remindLabel } from "../../pa/chat.js";
 import { nextRepeatRemind, repeatOf, repeatSummary } from "../../pa/repeat.js";
 import { draftTodoSchema } from "../../schemas/chat.js";
 import { firstCheckSteps, type CheckStepsView } from "../../pa/check-steps.js";
 import { localDate } from "../../pa/clock.js";
+import { BRIEF_NOTES_MAX } from "../../pa/material.js";
 import { everyText } from "../../pa/number-schedule.js";
 import { isMarket, numberRuleOf, ruleText, stepOffer } from "../../pa/number-rule.js";
 import type { ShownStop } from "../../pa/watch-view.js";
@@ -21,11 +22,17 @@ export interface ChatPageInput {
   toast?: string;
   top?: string;
   messages: readonly Message[];
+  /** 从哪一条开始列；不传、不认识就列最近的 */
+  from?: string | null;
+  /** 只列到这一条以前：点「看更早的」时只取多出来的那一段 */
+  before?: string | null;
   goals: readonly Goal[];
   todos: readonly Todo[];
   watches: readonly Watch[];
   jobs: readonly Job[];
   runs: readonly Run[];
+  /** 这件待办的速览里有几条补充；只有挂着没点的「写进速览」才问 */
+  notesOf?: (todoId: string) => number;
   stops?: readonly ShownStop[];
   context: { title: string; value: string } | null;
   defaultDays: number;
@@ -273,7 +280,12 @@ function editCard(
   return parts.join("");
 }
 
-function progressCard(message: Message, data: Record<string, unknown>, now: Date, csrf: string): string {
+/** 满了：说清楚，链到能去掉一条的地方；去掉以后这句自己就没了 */
+function fullLine(text: string, href: string, link: string): string {
+  return `<p class="muted">${escapeHtml(text)} <a href="${escapeHtml(href)}">${escapeHtml(link)}</a></p>`;
+}
+
+function progressCard(message: Message, data: Record<string, unknown>, goals: readonly Goal[], now: Date, csrf: string): string {
   const card = message.card;
   if (card === null || card.kind !== "progress") return "";
   const added = isRecord(data.contextAdd) ? data.contextAdd : {};
@@ -291,7 +303,10 @@ function progressCard(message: Message, data: Record<string, unknown>, now: Date
       parts.push(`<p>${escapeHtml(when === null ? title : `${title} ${when}`)}</p>`, ...scheduleRows(item, now));
     }
   }
-  if (card.status === "pending") parts.push(cardActions(message.id, csrf, COPY.chatNote, COPY.chatSkip));
+  if (card.status === "pending") {
+    if ((goals.find((goal) => goal.id === goalId)?.context.length ?? 0) >= GOAL_CONTEXT_MAX) parts.push(fullLine(COPY.contextFull(GOAL_CONTEXT_MAX), `/goals/${goalId}?dialog=edit:${goalId}`, COPY.contextTrim));
+    parts.push(cardActions(message.id, csrf, COPY.chatNote, COPY.chatSkip));
+  }
   if (card.status === "confirmed") parts.push(`<p>${escapeHtml(COPY.chatNoted)} ${viewLink(`/goals/${goalId}`)}</p>`);
   if (card.status === "declined") parts.push(`<p>${escapeHtml(COPY.chatNotSaved)}</p>`);
   return parts.join("");
@@ -302,6 +317,7 @@ function noteCard(
   data: Record<string, unknown>,
   todos: readonly Todo[],
   newsTitle: (newsId: string) => string | null,
+  notesOf: (todoId: string) => number,
   csrf: string,
 ): string {
   const card = message.card;
@@ -315,6 +331,7 @@ function noteCard(
     parts.push(`<p>${escapeHtml(COPY.noteInto(title))}</p>`);
     parts.push(`<p>${escapeHtml(text)}</p>`);
     parts.push(`<p>${escapeHtml(COPY.noteSource(newsTitle(newsId) ?? ""))}</p>`);
+    if (notesOf(todoId) >= BRIEF_NOTES_MAX) parts.push(fullLine(COPY.notesFull(BRIEF_NOTES_MAX), `/todos/${todoId}#notes`, COPY.notesTrim));
     parts.push(cardActions(message.id, csrf, COPY.noteWrite, COPY.noteSkip));
   }
   if (card.status === "confirmed") {
@@ -460,6 +477,7 @@ function renderCard(
   undoActive: (undoId: string) => boolean,
   steps: StepSource,
   newsTitle: (newsId: string) => string | null,
+  notesOf: (todoId: string) => number,
   messages: readonly Message[],
 ): string {
   const card = message.card;
@@ -475,8 +493,8 @@ function renderCard(
   else if (card.kind === "todo") body = todoCard(message, card.data, goals, now, csrf);
   else if (card.kind === "watch") body = watchCard(message, card.data, now, defaultDays, everyDays, csrf, watches.some((watch) => watch.id === card.resultIds[0] && watch.status === "active"));
   else if (card.kind === "edit") body = editCard(message, card.data, goals, todos, watches, now, csrf);
-  else if (card.kind === "progress") body = progressCard(message, card.data, now, csrf);
-  else if (card.kind === "note") body = noteCard(message, card.data, todos, newsTitle, csrf);
+  else if (card.kind === "progress") body = progressCard(message, card.data, goals, now, csrf);
+  else if (card.kind === "note") body = noteCard(message, card.data, todos, newsTitle, notesOf, csrf);
   else if (card.kind === "auto_watch") body = autoWatchCard(message, card.data, watches, csrf);
   return body + checkStepsHtml(message, steps);
 }
@@ -502,10 +520,30 @@ function sendForm(csrf: string, ctx: string | null, waiting = false): string {
   return waiting ? form.replace("<button ", "<button disabled ") : form;
 }
 
+/** 一次列几条 */
+const PAGE = 50;
+
+/** 列哪一段；早的那 50 条只在你点「看更早的」时才画 */
+function pageOf(input: Pick<ChatPageInput, "messages" | "from" | "before">): { start: number; end: number } {
+  const { messages } = input;
+  const at = (id: string | null | undefined): number => (id == null ? -1 : messages.findIndex((message) => message.id === id));
+  const from = at(input.from);
+  const before = at(input.before);
+  return { start: from === -1 ? Math.max(0, messages.length - PAGE) : from, end: from !== -1 && before > from ? before : messages.length };
+}
+
+function olderLink(messages: readonly Message[], start: number, ctx: string | null): string {
+  const first = messages[start];
+  const from = messages[Math.max(0, start - PAGE)];
+  if (start === 0 || first === undefined || from === undefined) return "";
+  return `<p class="chat-older" data-older><a href="${escapeHtml(`/chat?${ctx === null ? "" : `ctx=${ctx}&`}from=${from.id}#${first.id}`)}">${escapeHtml(COPY.chatOlder)}</a></p>`;
+}
+
 export function renderChatPage(input: ChatPageInput): string {
   const undoActive = input.undoActive ?? (() => false);
   const newsTitle = input.newsTitle ?? (() => null);
-  const visible = input.messages.slice(-50);
+  const { start, end } = pageOf(input);
+  const visible = input.messages.slice(start, end);
   let stepsLive = false;
   const steps: StepSource = {
     watches: input.watches,
@@ -529,6 +567,7 @@ export function renderChatPage(input: ChatPageInput): string {
   }
   blocks.push(`<p>${escapeHtml(COPY.chatHello)}</p>`);
   if (visible.length === 0) blocks.push(`<p class="msg-lumi">${escapeHtml(COPY.chatOpening)}</p>`);
+  blocks.push(olderLink(input.messages, start, input.context?.value ?? null));
   for (const message of visible) {
     const kind = message.role === "user" ? "msg-user" : "msg-lumi";
     const card = renderCard(
@@ -543,11 +582,13 @@ export function renderChatPage(input: ChatPageInput): string {
       undoActive,
       steps,
       newsTitle,
+      input.notesOf ?? (() => 0),
       input.messages,
     );
     // 几张卡一起出时，上面那句只有标题，卡里第一行就是它，不写两遍。分隔线只画在开头那一段下面，放一个看不见的占位，就没有线
     const bare = card !== "" && (message.card?.kind === "todo" || message.card?.kind === "edit") && /^「[^\n]*」$/.test(message.text);
-    blocks.push(bare ? `<article class="${kind}"><span hidden></span>${card}</article>` : `<article class="${kind}"><p>${escapeHtml(message.text)}</p>${card}</article>`);
+    const open = `<article class="${kind}" id="${escapeHtml(message.id)}">`;
+    blocks.push(bare ? `${open}<span hidden></span>${card}</article>` : `${open}<p>${escapeHtml(message.text)}</p>${card}</article>`);
   }
   const last = visible.at(-1);
   if (input.told !== undefined && input.running === null && last?.role === "lumi" && last.jobId !== null) {

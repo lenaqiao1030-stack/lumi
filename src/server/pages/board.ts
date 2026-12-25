@@ -1,4 +1,4 @@
-import { idleDayCount, visibleSuggestions } from "../../pa/attention.js";
+import { idleDayCount, sameTodoTimes, visibleSuggestions } from "../../pa/attention.js";
 import { reminderText } from "../../pa/away.js";
 import type { NumberHit } from "../../pa/watch-view.js";
 import { localDate } from "../../pa/clock.js";
@@ -146,7 +146,10 @@ function visibleCards(input: SuggestionInput): Suggestion[] {
 /** 要你定的：放在看板最上面，有脚本时变成泡泡。 */
 export function renderSuggestionSection(input: SuggestionInput, ask = ""): string {
   const articles: string[] = [];
-  for (const card of visibleCards(input)) {
+  const cards = visibleCards(input);
+  const grouped = new Set<string>();
+  for (const card of cards) {
+    if (grouped.has(card.id)) continue;
     if (card.kind === "goal_due") {
       const goal = input.goals?.find((item) => item.id === card.goalId && item.userId === input.userId);
       if (goal !== undefined) articles.push(renderGoalDueArticle(card, goal, input));
@@ -154,7 +157,9 @@ export function renderSuggestionSection(input: SuggestionInput, ask = ""): strin
     }
     const todo = input.todos.find((item) => item.id === card.todoId && item.userId === input.userId);
     if (todo === undefined) continue;
-    const html = renderDecideArticle(card, todo, input);
+    const times = sameTodoTimes(card, cards);
+    for (const one of times) grouped.add(one.id);
+    const html = renderDecideArticle(card, todo, input, times);
     if (html.length > 0) articles.push(html);
   }
   if (articles.length === 0 && ask.length === 0) return "";

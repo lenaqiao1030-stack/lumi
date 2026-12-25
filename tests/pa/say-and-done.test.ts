@@ -174,7 +174,7 @@ describe("P-73 一次改几件", () => {
     // 卡里第一行就是标题，上面那句不再写一遍
     expect(page).not.toContain("<p>「写贺卡」</p>");
     expect(page.match(/写贺卡/g)).toHaveLength(1);
-    expect(page.match(/class="msg-lumi"><span hidden>/g)).toHaveLength(3);
+    expect(page.match(/class="msg-lumi"[^>]*><span hidden>/g)).toHaveLength(3);
   });
 
   it("AC-4: 「全部确认」都改；先留下一件再确认，只改剩下的；「都不要」一件不改", async () => {
@@ -255,6 +255,9 @@ describe("P-73 盯不了的不答应", () => {
   });
   it("AC-6: 待办照记，只去掉要盯余票的那条", () => {
     const card = { ...draft("买火车票"), watchQuery: "火车票余票" } as ChatOutput["card"];
+    // P-78 AC-17：盯不了，「有了就喊你」也一起去掉；让人自己去的提醒不动
+    for (const call of ["喊你", "叫你"]) expect(refuseUnseen({ reply: `我帮你留意余票，有了就${call}。确认后我就记下。`, intent: "todo", card }).reply).toBe("确认后我就记下。余票只有对方系统里看得到，我盯不了。");
+    expect(refuseUnseen({ reply: "我帮你留意余票，到点提醒你。确认后我就记下。", intent: "todo", card }).reply).toContain("到点提醒你。");
     expect(refuseUnseen({ reply: "确认后我就记下。", intent: "todo", card })).toMatchObject({ card: { title: "买火车票", watchQuery: null }, reply: "确认后我就记下。余票只有对方系统里看得到，我盯不了。" });
   });
   it("AC-6: 卡上盯的是放票：卡留着，只去掉答应余票的那半句；有卡时照样能问是哪家", () => {
@@ -320,8 +323,12 @@ describe("P-73 还在问是哪个", () => {
     const said = await doesBoot().say("明天下午四点去物业拿钥匙", of("确认后我就记下。要不要顺带帮你盯领钥匙的通知？告诉我是哪个物业。"));
     expect(said[0]?.card).toMatchObject({ kind: "todo", data: { title: "去物业拿钥匙", watchQuery: null } });
   });
-  it.each(["确认后我就记下。要几点提醒你？", "确认后我就记下。放在哪个目标下？", "确认后我就记下。哪个时间方便？", "确认后我就记下，不管是哪家都帮你看着。"])("AC-21: 问的是别的，不动：%s", (reply) => {
+  it.each(["确认后我就记下。要几点提醒你？", "确认后我就记下。放在哪个目标下？", "确认后我就记下。哪个时间方便？", "确认后我就记下，不管是哪家都帮你看着。",
+    "确认后我就记下。是哪个周五？", "确认后我就记下。哪个星期六呢？", "确认后我就记下。是哪个礼拜天？", "确认后我就记下。要我顺便盯着这个品牌的上新吗？", "确认后我就记下。要不要盯这个型号？"])("AC-21: 问的是别的，不动：%s", (reply) => {
     expect(withoutUnclear(of(reply))).toEqual(of(reply));
+  });
+  it.each(["是什么品牌？", "是哪个型号？", "告诉我品牌和型号，我再盯。", "你告诉我品牌和型号，我就建一条追踪。", "那家店叫什么名字？", "店名是什么？", "品牌和型号是？", "品牌和型号告诉我一下。"])("AC-21: 在问是哪个，追踪去掉：%s", (reply) => {
+    expect(withoutUnclear(of(`确认后我就记下。${reply}`)).card).toMatchObject({ watchQuery: null });
   });
   it("AC-21: 目标的、自动添加的也一样", () => {
     const goal = of("是哪场比赛？", { intent: "goal", card: { kind: "goal", title: "跑完半马", deadline: null, context: [], withGoalWatch: "半马报名时间" } });

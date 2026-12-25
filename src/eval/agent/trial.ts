@@ -71,6 +71,8 @@ export interface ResearchTrial {
   /** 模型原来给的结论；没给出来是 null */
   output: { outcome: string; body: string | null; timeChange: { date: string; time: string | null } | null } | null;
   proposed: { date: string | null; time: string | null } | null;
+  /** 同一次还问了别的哪几处；以前的结果文件里没有 */
+  more?: { todo: string; date: string | null; time: string | null }[];
   error: string | null;
   searches: number;
   pagesRead: string[];
@@ -250,7 +252,7 @@ const escape = (text: string): string => text.replace(/&/g, "&amp;").replace(/</
 export type Method = "lean" | "steps";
 
 export async function runResearchTrial(item: ResearchCase, meter: Meter, signal: AbortSignal, method: Method): Promise<ResearchTrial> {
-  const { real } = idBook();
+  const { real, key } = idBook();
   const modelFor = (task: ModelTask) => meter.forTask?.(task) ?? meter.client;
   const pages = new Map(item.pages.map((page) => [page.url, page]));
   const read = new Set<string>();
@@ -291,8 +293,10 @@ export async function runResearchTrial(item: ResearchCase, meter: Meter, signal:
   const { store } = app;
   const iso = new Date(app.now().getTime() - 86_400_000).toISOString();
   const todo = item.todo === undefined ? null : seedTodo(item.todo, 0, real, iso);
-  const watch = seedWatch({ id: real("w_watch"), query: item.watch, todoId: todo?.id ?? null }, iso);
-  store.write("todos", todosFileSchema, { version: 1, items: todo === null ? [] : [todo] });
+  const seeded = seedWatch({ id: real("w_watch"), query: item.watch, todoId: todo?.id ?? null }, iso);
+  const watch: Watch = item.goal === undefined ? seeded : { ...seeded, source: "with_goal", goalId: real(item.goal.id) };
+  if (item.goal !== undefined) store.write("goals", goalsFileSchema, { version: 1, items: [{ id: real(item.goal.id), userId: USER, title: item.goal.title, deadline: item.goal.deadline, status: "active", endedAt: null, sourceMessageId: null, createdAt: iso, context: [] }] });
+  store.write("todos", todosFileSchema, { version: 1, items: [...(todo === null ? [] : [todo]), ...item.others.map((other, index) => seedTodo(other, index + 1, real, iso))] });
   store.write("watches", watchesFileSchema, { version: 1, items: [item.known === undefined ? watch : { ...watch, number: {
     subject: numberRuleOf(item.watch)?.subject ?? item.watch, told: false, from: [{ ...item.known, site: siteOf(item.known.url), at: iso }],
   } }] });
@@ -301,10 +305,14 @@ export async function runResearchTrial(item: ResearchCase, meter: Meter, signal:
   await app.settle();
   const ms = Math.round(performance.now() - started - meter.waitedMs());
   const run = store.read("runs", runsFileSchema, EMPTY).items.at(-1);
-  const asked = store.read("suggestions", suggestionsFileSchema, EMPTY).items.find((one) => one.kind === "time_change");
+  const cards = store.read("suggestions", suggestionsFileSchema, EMPTY).items.filter((one) => one.kind === "time_change");
+  // 关联的那件第一个新时间是 proposed，其余都是别的改期
+  const asked = cards.find((one) => todo !== null && one.todoId === todo.id);
+  const others = cards.filter((one) => one !== asked);
   return {
     run: { status: run?.status ?? "failed", outcome: run?.outcome ?? null, timeChange: run?.timeChange ?? null, body: run?.body ?? null, sources: (run?.sources ?? []).map((source) => source.url) },
     output, error, searches, pagesRead: [...read], ms,
     proposed: asked === undefined ? null : { date: asked.proposedDate, time: asked.proposedTime },
+    ...(others.length === 0 ? {} : { more: others.map((one) => ({ todo: key(one.todoId ?? ""), date: one.proposedDate, time: one.proposedTime })) }),
   };
 }

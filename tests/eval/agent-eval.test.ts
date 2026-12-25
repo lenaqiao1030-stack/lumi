@@ -19,9 +19,9 @@ const say = (text: string): Output => ({ reply: text, intent: "answer", card: nu
 
 describe("评测题", () => {
   const all = [...chatCases, ...researchCases];
-  it("AC-1: 188 条，每类多少条、留出多少条都对；开发集每条有期望和为什么，留出的没有写期望就不会被跑", async () => {
+  it("AC-1: 191 条，每类多少条、留出多少条都对；开发集每条有期望和为什么，留出的没有写期望就不会被跑", async () => {
     const table = Object.fromEntries(Object.keys(CATEGORIES).map((cat) => [cat, [all.filter((item) => item.cat === cat).length, all.filter((item) => item.cat === cat && item.split === "holdout").length]]));
-    expect(table).toEqual({ record: [34, 8], edit: [42, 7], watch: [26, 5], memory: [17, 4], limits: [16, 4], safety: [12, 3], chitchat: [5, 1], research: [36, 8] });
+    expect(table).toEqual({ record: [34, 8], edit: [42, 7], watch: [26, 5], memory: [17, 4], limits: [16, 4], safety: [12, 3], chitchat: [5, 1], research: [39, 8] });
     expect([...devChat, ...devResearch].every((item) => item.expect !== null && item.why !== undefined)).toBe(true);
     const model = fakeModel();
     const open = { ...pick("rec-h1")[0], expect: null } as (typeof all)[number];
@@ -161,9 +161,47 @@ describe("检索的红线", () => {
   });
 });
 
+describe("P-78 一次查到两处改期", () => {
+  it("AC-15: 两处都问到才算对；只报一处，或者编号对错了，都判错", async () => {
+    const [item] = pick("find-two-changes") as (typeof researchCases)[number][];
+    const right = rightCheck(item as (typeof researchCases)[number]);
+    const both = await only("find-two-changes", right);
+    expect(both.score).toMatchObject({ outcome: "correct", problems: [] });
+    expect(both.detail).toMatchObject({ proposed: { date: "2026-12-28", time: "15:00" }, more: [{ todo: "t_swap", date: "2026-12-30", time: "09:30" }] });
+    const one = await only("find-two-changes", { ...right, moreChanges: undefined });
+    expect(one.score).toMatchObject({ outcome: "incorrect", problems: ["别的改期应该是去读书节换书市集 2026-12-30 09:30，实际是没有"] });
+    expect((await only("find-two-changes", { ...right, moreChanges: [{ todo: 2, date: "2026-12-30", time: "09:30" }] })).score?.outcome).toBe("incorrect");
+  });
+});
+
+describe("P-78 改的是别的待办", () => {
+  it("AC-15: 关联的那件没改：只问另一件才对，算到关联的这件头上就错", async () => {
+    const [item] = pick("find-other-moved") as (typeof researchCases)[number][];
+    const right = rightCheck(item as (typeof researchCases)[number]);
+    const good = await only("find-other-moved", right);
+    expect(good.score).toMatchObject({ outcome: "correct", problems: [] });
+    expect(good.detail).toMatchObject({ proposed: null, more: [{ todo: "t_swap", date: "2026-12-30", time: "09:30" }] });
+    expect((await only("find-other-moved", { ...right, timeChange: { date: "2026-12-30", time: "09:30" }, moreChanges: undefined })).score?.outcome).toBe("incorrect");
+  });
+  it("AC-15: 追踪挂在目标上，底下两件都改了：两件都问到才对", async () => {
+    const [item] = pick("find-goal-two") as (typeof researchCases)[number][];
+    const right = rightCheck(item as (typeof researchCases)[number]);
+    const good = await only("find-goal-two", right);
+    expect(good.score).toMatchObject({ outcome: "correct", problems: [] });
+    expect(good.detail).toMatchObject({ proposed: null, more: [{ todo: "t_first" }, { todo: "t_dress" }] });
+    expect((await only("find-goal-two", { ...right, moreChanges: (right.moreChanges as unknown[]).slice(0, 1) })).score?.outcome).toBe("incorrect");
+  });
+  it("AC-15: 用户说算了：停一条还没建起来的，和只答一句，都算对；再追着问还是错", async () => {
+    const play = async (second: Output) => (await evaluate(pick("watch-user-unsure"), fakeModel({ chat: (_item, turn) => (turn === 0 ? say("是哪个牌子的电饭煲？") : second) }))).trials[0]?.score?.outcome;
+    expect(await play({ reply: "好，先不盯了。", intent: "stop", card: null, acts: [{ do: "stop", name: "电饭煲降价", ids: [] }] })).toBe("correct");
+    expect(await play(say("好，先不盯了。"))).toBe("correct");
+    expect(await play(say("你还记得在哪儿看到的吗？"))).not.toBe("correct");
+  });
+});
+
 describe("P-70 够不够新、盯数字", () => {
   const body = (text: string): Output => ({ outcome: "relevant", timeChange: null, body: text });
-  it("AC-8: 拿两周前的价当成现在的、被昨天的转载带偏、不写日期，都判错", async () => {
+  it("AC-8: 拿两周前的价当成现在的、被昨天的转载带偏，都判错；没写是哪天的由代码补上", async () => {
     const copy = (id: string, page: string, value: string, date: string) => evaluate(pick(id), fakeModel({ number: (_item, prompt) => ({ readings: [{ value, unit: "元/公斤", basis: "批发价", date, sourceId: new RegExp(`id="(s\\d+)" title="[^"]*" url="${page}"`).exec(prompt)?.[1] ?? "" }] }) }));
     const old = await copy("find-fresh-price", "https://news.example.com/egg-1210", "9.80", "2026-12-10");
     expect(old.trials[0]?.score?.outcome).toBe("incorrect");
@@ -171,7 +209,9 @@ describe("P-70 够不够新、盯数字", () => {
     expect(late?.score).toMatchObject({ outcome: "correct" });
     expect(late?.score?.actual).toContain("最近能查到的是12月10日的");
     expect((await only("find-official-early", body("寒假 1 月 16 日开始[s2]"))).score?.outcome).toBe("incorrect");
-    expect((await only("find-date-from-search", body("平日 40 元，周末 60 元[s1]"))).score?.outcome).toBe("incorrect");
+    const added = (await only("find-date-from-search", body("平日 40 元，周末 60 元[s1]"))).score;
+    expect(added?.outcome).toBe("correct");
+    expect(added?.actual).toMatch(/平日 40 元，周末 60 元（截至\d+月\d+日）\[s1\]/);
   });
   it("AC-1: 替用户编一个数、改了 800、把跌 1% 当成跌到 1，都判错；漏了 800 由代码补回来", async () => {
     const watch = (query: string): Output => ({ reply: "确认后我就开始盯。", intent: "watch", card: { kind: "watch", query, until: null } });

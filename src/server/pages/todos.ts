@@ -13,7 +13,7 @@ import {
   materialLine,
   NO_LIVE,
   latestPage,
-  listWatchRecords,
+  RECORD_LIMIT,
   runsForWatches,
   type LiveWork,
 } from "../../pa/watch-view.js";
@@ -33,7 +33,7 @@ import { COPY, dateLabel } from "../copy.js";
 import { renderPage } from "./layout.js";
 import { renderDateLink } from "./date-link.js";
 import { dialog, hint, postForm, type FormButton } from "./parts.js";
-import { lookedHtml, recordHtml } from "./watch-records.js";
+import { lookedHtml, recordsHtml } from "./watch-records.js";
 
 export interface FieldErrors {
   title?: string;
@@ -103,8 +103,10 @@ export interface TodoPageData {
 }
 
 export interface TodoDialogState {
-  kind: "edit" | "delete" | "date";
+  kind: "edit" | "delete" | "date" | "note";
   row: TodoRow;
+  /** 要去掉的那条补充 */
+  note?: { at: number; text: string };
   values: EditValues;
   errors: FieldErrors;
 }
@@ -459,6 +461,21 @@ export function renderTodoDialog(input: {
       closeHref,
     });
   }
+  if (state.kind === "note") {
+    const note = state.note ?? { at: -1, text: "" };
+    return dialog({
+      id: "note-" + row.id,
+      title: COPY.noteDropTitle,
+      body: `<p>${escapeHtml(note.text)}</p>`,
+      actions: postForm({
+        action: `/todos/${row.id}/note`,
+        csrf,
+        fields: { at: String(note.at), text: note.text },
+        buttons: [formButton(COPY.noteDrop, "danger")],
+      }),
+      closeHref,
+    });
+  }
   if (state.kind === "date") {
     const dateId = "date-" + row.id;
     const timeId = "time-" + row.id;
@@ -514,11 +531,8 @@ export function renderTodoWatchSection(input: {
     const line = doing === null ? lookedHtml(latestLine(own, input.now), latestPage(own)) : escapeHtml(doing);
     return `<li><p>${escapeHtml(watch.query)}${auto}</p><p>${line}</p></li>`;
   });
-  const records = listWatchRecords(related, runs);
   const list = rows.length === 0 ? "" : `<ul>${rows.join("")}</ul>`;
-  const log = records.length === 0
-    ? ""
-    : `<details><summary>${escapeHtml(COPY.watchLog)}</summary><ul>${records.map((row) => recordHtml(row)).join("")}</ul></details>`;
+  const log = recordsHtml(related, runs, RECORD_LIMIT);
   return `<section><div class="news-head"><h2>${escapeHtml(COPY.watchActive)}</h2><a href="/watches">${escapeHtml(COPY.watchManage)}</a></div>${list}${log}</section>`;
 }
 
@@ -597,8 +611,11 @@ function renderBriefBlock(material: Material, now: Date): string {
   const notesBlock =
     notes.length === 0
       ? ""
-      : `<h3>${escapeHtml(COPY.materialsNotes)}</h3><ul>${notes
-          .map((item) => `<li><p>${escapeHtml(item.text)}${sourceMarks(material.id, item.sourceIds)}</p></li>`)
+      : `<h3 id="notes">${escapeHtml(COPY.materialsNotes)}</h3><ul>${notes
+          .map((item, index) => {
+            const drop = material.todoId === null ? "" : ` <a class="muted" href="/todos/${material.todoId}?dialog=note:${String(index)}">${escapeHtml(COPY.noteDrop)}</a>`;
+            return `<li><p>${escapeHtml(item.text)}${sourceMarks(material.id, item.sourceIds)}${drop}</p></li>`;
+          })
           .join("")}</ul>`;
   const sources = material.sources
     .map((source) => {

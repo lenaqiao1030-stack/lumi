@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { ModelClient } from "../../../src/agent/index.js";
 import { runCheck, checkFacts, checkOutputSchema } from "../../../src/assistant/check.js";
 import { buildContext } from "../../../src/assistant/harness/context.js";
-import { freshNeed, pageDate, publishedDate } from "../../../src/assistant/harness/freshness.js";
+import { freshNeed, pageDate, publishedDate, withDay } from "../../../src/assistant/harness/freshness.js";
 import { runResearchPipeline, type PipelineDeps, type ResearchStats } from "../../../src/assistant/harness/index.js";
 import { DEFAULT_RULES } from "../../../src/pa/rules.js";
 import type { SearchHit } from "../../../src/tools/index.js";
@@ -171,5 +171,38 @@ describe("P-70 查到的要够新", () => {
     expect((model.requests.at(-1)?.system ?? "").includes("网页的发布日期")).toBe(written);
     const hit = { title: "", url: "https://a.example/a", snippet: "", publishedAt: "2026-12-22" };
     expect([pageDate(hit, "12月10日金价下跌", TODAY), pageDate(hit, "金价下跌", TODAY), pageDate(hit, "今天是2026年12月24日\n金价下跌", TODAY)]).toEqual(["2026-12-10", "2026-12-22", "2026-12-22"]);
+  });
+});
+
+describe("P-78 没写是哪天的，由代码补上", () => {
+  const TICKET: Case = { query: "青禾植物园的门票现在多少钱", ask: /平日 (40 元)/, want: "40 元", first: [page("garden.example", "青禾植物园 门票", "门票平日 40 元，周末和节假日 60 元。", "2026-12-18")] };
+  const day = (body: string, date = "2026-12-18", max = 80, id = "s1") => withDay(body, { id, date }, TODAY, max);
+
+  it("AC-16: 问现在怎么样的，结论没写日期就补上引用那条是哪天的，不多问模型", async () => {
+    const run = await look(TICKET);
+    expect(run.body).toBe("查到40 元（截至12月18日）[s1]");
+    expect(run.model.users).toHaveLength(1);
+  });
+
+  it("AC-16: 已经写了日期的、材料没有日期的、问定了的事的，一个字不变；太旧的只写「最近能查到的是」", async () => {
+    expect((await look({ ...TICKET, ask: /(12 月 18 日起平日 40 元)/, first: [page("garden.example", "门票", "12 月 18 日起平日 40 元。", "2026-12-18")] })).body).toBe("查到12 月 18 日起平日 40 元[s1]");
+    expect((await look({ ...TICKET, first: [page("garden.example", "门票", "门票平日 40 元。")] })).body).toBe("查到40 元[s1]");
+    expect((await look({ ...TICKET, query: "青禾植物园 2027年春节放假安排", first: [page("garden.example", "青禾植物园 放假", "放假那几天平日 40 元。", "2026-12-18")] })).body).toBe("查到40 元[s1]");
+    const old = await look({ ...TICKET, first: [page("garden.example", "青禾植物园 门票", "门票平日 40 元。", "2026-10-01")] });
+    expect(old.body).toBe("最近能查到的是10月1日的：查到40 元[s1]");
+  });
+
+  it("AC-16: 引用了几条时写最新那条的，挨着它的编号；跨年带年份", () => {
+    expect(day("青禾植物园门票平日40元，周末及节假日60元[s1]。")).toBe("青禾植物园门票平日40元，周末及节假日60元（截至12月18日）[s1]。");
+    expect(day("平日40元[s1]，周末60元[s2]", "2026-12-18", 80, "s2")).toBe("平日40元[s1]，周末60元（截至12月18日）[s2]");
+    expect(day("平日40元[s1][s2]", "2025-12-18", 80, "s2")).toBe("平日40元（截至2025年12月18日）[s1][s2]");
+    expect(day("平日40元。[s1]")).toBe("平日40元（截至12月18日）。[s1]");
+    for (const dated of ["1月5日起平日40元[s1]", "12月18-20日平日40元[s1]", "2026-12-18 平日40元[s1]"]) expect(day(dated)).toBe(dated);
+  });
+
+  it("AC-16: 超过字数时截前面的话，日期和来源编号都在", () => {
+    const said = day(`${"平日四十元".repeat(15)}[s1][s2]`);
+    expect(said).toHaveLength(80);
+    expect(said).toMatch(/^平日.*…（截至12月18日）\[s1\]\[s2\]$/);
   });
 });

@@ -161,14 +161,14 @@ describe("P-72 查资料少想几遍", () => {
     expect(await runCheck(kit.input, kit.deps)).toMatchObject({ ok: true, output: relevant("截止[s1]") });
   });
 
-  it("AC-4: 第一次什么也没搜到，代码换个说法再搜一次；还没有就算没查成，不问模型", async () => {
+  it("AC-4: 第一次什么也没搜到，代码换个说法再搜一次；还没有就算没找到能看的（P-78），不问模型", async () => {
     const found = new FakeModelClient([plain(relevant("截止[s1]"))]);
     const kit = setup({ model: found, hits: (query) => (query === QUERY ? [] : FIVE) });
     expect((await runCheck(kit.input, kit.deps)).ok).toBe(true);
     expect(kit.queries).toEqual([QUERY, `${QUERY} 官方 公告`]);
     const none = new FakeModelClient([]);
     const empty = setup({ model: none, hits: () => [] });
-    expect(await runCheck(empty.input, empty.deps)).toMatchObject({ ok: false, error: "一个网页都没有读到" });
+    expect(await runCheck(empty.input, empty.deps)).toMatchObject({ ok: true, empty: true, sources: [], output: { outcome: "no_change", timeChange: null, body: null } });
     expect([empty.queries.length, none.requests.length]).toEqual([2, 0]);
   });
 

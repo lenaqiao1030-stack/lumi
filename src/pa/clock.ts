@@ -44,6 +44,19 @@ export function localDate(date: Date): string {
   return `${year}-${month}-${day}`;
 }
 
+const BEIJING_DATE = new Intl.DateTimeFormat("en-CA", {
+  timeZone: "Asia/Shanghai",
+  year: "numeric",
+  month: "2-digit",
+  day: "2-digit",
+});
+
+/** 真实云端的日键和月账单固定按北京时间，不受进程 TZ 影响。 */
+export function beijingDate(date: Date): string {
+  const parts = Object.fromEntries(BEIJING_DATE.formatToParts(date).map((part) => [part.type, part.value]));
+  return `${parts.year ?? ""}-${parts.month ?? ""}-${parts.day ?? ""}`;
+}
+
 export function localNineAm(date: string): string {
   const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(date);
   const yearText = match?.[1];

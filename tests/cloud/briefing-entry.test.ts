@@ -42,6 +42,9 @@ describe("P-50 线上入口", () => {
       const body = typeof init.body === "string" ? (JSON.parse(init.body) as Record<string, unknown>) : {};
       calls.push({ url, body });
       if (url.includes("/rpc/claim_shared_report")) return Response.json(true);
+      if (url.includes("/rpc/briefing_budget_status")) return Response.json({
+        state: "available", period: "2026-12", spent_micros: 100_000, held_micros: 0, remaining_micros: 9_900_000,
+      });
       if (url.includes("/rpc/reserve_usage_with_cost")) return Response.json({ state: "reserved", reservation_id: "3f1c2b6a-9d4e-4f7a-8b1c-2d3e4f5a6b7c" });
       if (url.includes("/rpc/purge_visitors")) return Response.json(0);
       if (url.includes("/rpc/")) return new Response(null, { status: 204 });
@@ -74,5 +77,6 @@ describe("P-50 线上入口", () => {
     expect(line).toContain("run_id");
     expect(line).toMatch(/搜索 3 次.*读到 8\/8 页，模型 1 次.*约 0\.372 元/);
     expect(logs.join("")).not.toMatch(/test-llm-key|test-search-key|sb_secret/);
+    expect(logs.find((text) => text.includes("cloud_config"))).toMatch(/briefing_monthly_limit_micros.*10000000.*briefing_first_round_micros.*797000/);
   });
 });

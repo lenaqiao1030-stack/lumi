@@ -72,6 +72,8 @@ describe("P-43 启动日志", () => {
       research: "lean",
       number_every_days: 0,
       briefing: false,
+      briefing_monthly_limit_micros: 10_000_000,
+      briefing_first_round_micros: 797_000,
       off: [],
     });
     const all = lines.join("");

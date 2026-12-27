@@ -2,11 +2,13 @@ import { Server } from "node:http";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { isCallNotSent } from "../../src/billing/call-boundary.js";
 import { createBudget } from "../../src/cloud/budget.js";
+import { briefingFirstRoundMicros, briefingFirstRoundTokens, createBriefingMonthlyBudget } from "../../src/cloud/briefing-monthly-budget.js";
 import { createMemoryDb } from "../../src/cloud/db.js";
 import { createPatientFetch } from "../../src/cloud/patient-fetch.js";
 import { createProviderClient } from "../../src/model/index.js";
 import { createKimiSearchProvider } from "../../src/tools/index.js";
 import { NOW } from "../helpers/cloud-harness.js";
+import { validateMoneyCostPolicy } from "../../src/billing/cost.js";
 
 const CODE = "p".repeat(32);
 const OK = { choices: [{ finish_reason: "stop", message: { content: "好" } }], usage: { prompt_tokens: 100, completion_tokens: 20 }, search_results: [] };
@@ -180,6 +182,45 @@ describe("P-57 对方拒绝时不记账，先等一下再试", () => {
       return { ...real, createKimiSearchProvider: (config: Parameters<typeof createKimiSearchProvider>[0]) => { used.push(config.fetchImpl); return real.createKimiSearchProvider(config); } };
     });
     await import("../../src/cloud/main.js");
-    expect(used).toEqual([patient, patient, patient]);
+    expect(used).toHaveLength(4);
+    expect(used.slice(0, 2)).toEqual([patient, patient]);
+    expect(used.slice(2)).not.toContain(patient);
+  });
+
+  it("共享早报的 503 不隐式重试且不能当成免单，模型和搜索各按上界结算", async () => {
+    const policy = validateMoneyCostPolicy({
+      id: "briefing-503-test",
+      models: { original: { modelId: "m", cacheTtl: "5m", inputMicrosPerMillion: 13_000_000, outputMicrosPerMillion: 68_000_000, cachedInputMicrosPerMillion: 1_300_000, cacheWriteMicrosPerMillion: 13_000_000 } },
+      searchMaxMicros: 30_000,
+    });
+    const day = "2026-12-26";
+    const now = () => new Date(`${day}T07:00:00+08:00`);
+    const db = createMemoryDb([], now);
+    const monthly = createBriefingMonthlyBudget({
+      db,
+      firstRoundMicros: briefingFirstRoundMicros(policy, "original", "m", "5m", 1_800),
+      firstRoundTokens: briefingFirstRoundTokens(1_800, 5_000),
+      pricingPolicy: policy.id,
+      dailyTokens: 1_000_000,
+      backgroundDailyTokens: 200_000,
+      now,
+    });
+    const budget = createBudget({ db, briefingBudget: monthly, dailyTokens: 1_000_000, backgroundDailyTokens: 200_000, modelMaxOutputTokens: 6_000, moneyCostPolicy: policy, now });
+    expect(await monthly.beforeRun(day)).toMatchObject({ allowed: true });
+    const modelProvider = provider([{ status: 503 }]);
+    const searchProvider = provider([{ status: 503 }]);
+    const model = budget.wrapModelAttempt(null, "background", "original", createProviderClient({
+      provider: "kimi", baseUrl: "https://model.example/v1", apiKey: "k", model: "m", fetchImpl: modelProvider.fetchImpl, conservativeBilling: true,
+    }), { modelId: "m", cacheTtl: "5m", maxOutputTokens: 1_800, strictCostUpperBound: true });
+    const search = budget.wrapSearchAttempt(null, "background", createKimiSearchProvider({
+      baseUrl: "https://search.example/v1", apiKey: "k", fetchImpl: searchProvider.fetchImpl, conservativeBilling: true,
+    }), { strictCostUpperBound: true });
+    await expect(model.complete({ system: "写早报", messages: [], tools: [], signal: new AbortController().signal, maxOutputTokens: 1_800, auditTaskId: `briefing:${day}:first` })).rejects.toMatchObject({ status: 503 });
+    await expect(search.search("新闻", { maxResults: 20, signal: new AbortController().signal, auditTaskId: `briefing:${day}:search` })).rejects.toMatchObject({ status: 503 });
+    expect(modelProvider.times).toHaveLength(1);
+    expect(searchProvider.times).toHaveLength(1);
+    await monthly.finishRun(day);
+    expect(await createBriefingMonthlyBudget({ db, firstRoundMicros: 1 }).beforeRun(day)).toMatchObject({ spentMicros: expect.any(Number), heldMicros: 0 });
+    expect((await createBriefingMonthlyBudget({ db, firstRoundMicros: 1 }).beforeRun(day)).spentMicros).toBeGreaterThan(30_000);
   });
 });

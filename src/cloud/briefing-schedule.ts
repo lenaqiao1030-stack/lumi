@@ -1,4 +1,4 @@
-import { localDate } from "../pa/clock.js";
+import { beijingDate } from "../pa/clock.js";
 import type { SharedReports } from "./reports.js";
 
 /** 什么时候写今天的早报：过了钟点、今天还没试过，就写一次。服务睡过了头，醒来补当天的。 */
@@ -7,12 +7,12 @@ const HOUR = 60 * 60 * 1000;
 
 /** 当地这一天里，UTC 钟点等于 utcHour 的那一刻 */
 export function dueAt(now: Date, utcHour: number): Date {
-  const midnight = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-  const due = new Date(midnight);
-  due.setUTCHours(utcHour, 0, 0, 0);
-  if (due.getTime() < midnight.getTime()) return new Date(due.getTime() + 24 * HOUR);
-  if (due.getTime() >= midnight.getTime() + 24 * HOUR) return new Date(due.getTime() - 24 * HOUR);
-  return due;
+  const [year, month, day] = beijingDate(now).split("-").map(Number) as [number, number, number];
+  const beijingMidnightUtc = Date.UTC(year, month - 1, day) - 8 * HOUR;
+  let due = Date.UTC(year, month - 1, day, utcHour);
+  while (due < beijingMidnightUtc) due += 24 * HOUR;
+  while (due >= beijingMidnightUtc + 24 * HOUR) due -= 24 * HOUR;
+  return new Date(due);
 }
 
 export function createBriefingSchedule(options: {
@@ -25,7 +25,7 @@ export function createBriefingSchedule(options: {
   return {
     async tick() {
       const now = options.now();
-      const day = localDate(now);
+      const day = beijingDate(now);
       if (running || settledDay === day || now.getTime() < dueAt(now, options.utcHour).getTime()) return;
       running = true;
       try {

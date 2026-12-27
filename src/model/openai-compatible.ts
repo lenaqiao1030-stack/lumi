@@ -26,6 +26,8 @@ export interface OpenAICompatibleConfig {
   outputTokenField?: "max_tokens" | "max_completion_tokens";
   /** 不带工具的请求要求对方只输出 JSON */
   jsonObject?: boolean;
+  /** 早报专用：HTTP 错误无法证明供应商免单，按已出网保守记上界。 */
+  conservativeBilling?: boolean;
 }
 
 export class ModelConfigError extends Error {
@@ -405,7 +407,7 @@ export function createOpenAICompatibleClient(config: OpenAICompatibleConfig): Mo
   const secret = validateConfig(config);
   return {
     requestBytes(req) {
-      return Buffer.byteLength(JSON.stringify(requestBody(config, req.system, req.messages, req.tools, secret)));
+      return Buffer.byteLength(JSON.stringify(requestBody(config, req.system, req.messages, req.tools, secret, req.maxOutputTokens)));
     },
     async complete(req) {
       let url: string;
@@ -427,6 +429,7 @@ export function createOpenAICompatibleClient(config: OpenAICompatibleConfig): Mo
           },
           body,
           signal: req.signal,
+          ...(config.conservativeBilling === true ? { redirect: "error" as const } : {}),
         });
       } catch (error) {
         rethrowTransport(error, req.signal, secret);
@@ -437,12 +440,16 @@ export function createOpenAICompatibleClient(config: OpenAICompatibleConfig): Mo
         raw = await response.text();
       } catch (error) {
         // 已经回了错误，只是原因没读完：照样是没有答
-        if (!response.ok) throw markCallRejected(httpError(response.status, "", secret));
+        if (!response.ok) {
+          const error = httpError(response.status, "", secret);
+          throw config.conservativeBilling === true ? error : markCallRejected(error);
+        }
         rethrowTransport(error, req.signal, secret);
       }
 
       if (!response.ok) {
-        throw markCallRejected(httpError(response.status, raw, secret));
+        const error = httpError(response.status, raw, secret);
+        throw config.conservativeBilling === true ? error : markCallRejected(error);
       }
       return parseCompletion(raw, secret);
     },

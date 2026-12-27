@@ -122,6 +122,18 @@ describe("createOpenAICompatibleClient", () => {
     expect(body.max_tokens).toBe(2048);
   });
 
+  it("早报预留使用与实际发送完全相同的 UTF-8 请求体，包括输出上限、长中文和转义", async () => {
+    const { client, calls } = clientFor(() => jsonResponse(200, defaultChatCompletionBody()));
+    const messages: Message[] = [{ role: "user", content: `${"长中文\\\"\\n".repeat(2_000)}尾` }];
+    const request = { system: `${SYSTEM}\n\\"`, messages, tools: sampleTools(), maxOutputTokens: 1_800 };
+    const measured = client.requestBytes?.(request);
+    await client.complete({ ...request, signal: new AbortController().signal });
+    const sent = calls[0]?.init?.body;
+    expect(typeof sent).toBe("string");
+    expect(measured).toBe(Buffer.byteLength(sent as string));
+    expect(parseJsonBody(calls[0]?.init)).toMatchObject({ max_tokens: 1_800 });
+  });
+
   it("P-43 AC-3: 供应商返回缓存输入 token 时保留为成本证据", async () => {
     const body = defaultChatCompletionBody() as Record<string, unknown>;
     body.usage = { prompt_tokens: 12, completion_tokens: 4, prompt_tokens_details: { cached_tokens: 7 } };

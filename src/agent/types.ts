@@ -106,7 +106,7 @@ export interface ModelClient {
     route?: RouteStep;
   }): Promise<ModelResponse>;
   /** 真正要发出去的请求体有多少字节；预算用它当输入 token 的上界。不实现时按请求对象估算。 */
-  requestBytes?(req: { system: string; messages: Message[]; tools: ToolDefinition[] }): number;
+  requestBytes?(req: { system: string; messages: Message[]; tools: ToolDefinition[]; maxOutputTokens?: number }): number;
 }
 
 export type PreToolDecision =

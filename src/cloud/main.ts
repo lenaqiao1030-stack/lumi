@@ -13,7 +13,8 @@ import { accessFromEnv } from "./access.js";
 import { modelAttemptLog } from "./attempt-log.js";
 import { createBriefingSchedule } from "./briefing-schedule.js";
 import { DEFAULT_OUTPUT_TOKENS } from "./briefing.js";
-import { BudgetError, createBudget } from "./budget.js";
+import { BRIEFING_MONTHLY_LIMIT_MICROS, briefingFirstRoundMicros, briefingFirstRoundTokens, createBriefingMonthlyBudget } from "./briefing-monthly-budget.js";
+import { BudgetError, SEARCH_TOKENS, createBudget } from "./budget.js";
 import { parseCloudContextCompaction } from "./context-compaction.js";
 import { createClosedHandler } from "./ended.js";
 import { createChanges, watchDb } from "./facts.js";
@@ -201,6 +202,25 @@ function buildCloud(): CloudHandler | null {
   } else {
     log("金额价格表未完整配置；普通既有邀请仍可用，带金额上限的本人邀请会在外呼前拒绝");
   }
+  const briefingCacheTtl = env.LUMI_LLM_PROVIDER === "kimi" ? ("5m" as const) : undefined;
+  const briefingMetadata = { modelId: env.LUMI_LLM_MODEL, ...(briefingCacheTtl === undefined ? {} : { cacheTtl: briefingCacheTtl }) };
+  const briefingPolicy = moneyCostPolicy;
+  const briefingFirstRound = briefingPolicy === undefined ? null : briefingFirstRoundMicros(
+    briefingPolicy,
+    "original",
+    briefingMetadata.modelId,
+    briefingCacheTtl,
+    env.LUMI_BRIEFING_MAX_OUTPUT_TOKENS,
+  );
+  const briefingMonthlyBudget = createBriefingMonthlyBudget({
+    db,
+    firstRoundMicros: briefingFirstRound,
+    firstRoundTokens: briefingFirstRoundTokens(env.LUMI_BRIEFING_MAX_OUTPUT_TOKENS, env.LUMI_SEARCH_TOKENS ?? SEARCH_TOKENS),
+    ...(briefingPolicy === undefined ? {} : { pricingPolicy: briefingPolicy.id }),
+    dailyTokens: env.LUMI_DAILY_TOKENS,
+    backgroundDailyTokens: backgroundDaily,
+    now,
+  });
   let round: DailyRound | null = null;
   const failures = createFailureCap({ db, now });
   let budget: ReturnType<typeof createBudget>;
@@ -219,6 +239,7 @@ function buildCloud(): CloudHandler | null {
       chatOutputTokens: SESSION_OUTPUT_TOKENS.chat,
       searchTokens: env.LUMI_SEARCH_TOKENS,
       ...(moneyCostPolicy === undefined ? {} : { moneyCostPolicy }),
+      briefingBudget: briefingMonthlyBudget,
       onSpend: (spend) => round?.spent(spend),
       onGuard: createGuardLog({ now, log }),
       failures,
@@ -268,7 +289,14 @@ function buildCloud(): CloudHandler | null {
   const canSwap = rawCandidate !== null && lean;
   const stuck = (): boolean => mainLane.paused() && !(canSwap && !candidateLane.paused());
   const shaky = (): boolean => mainLane.shaky() && !(canSwap && !candidateLane.shaky());
-  const rawSearch = createKimiSearchProvider({ baseUrl: env.LUMI_SEARCH_BASE_URL, apiKey: env.LUMI_SEARCH_API_KEY, fetchImpl: createPatientFetch({ fetchImpl: providers.fetch("search", fetch), log }) });
+  const searchFetch = providers.fetch("search", fetch);
+  const rawSearch = createKimiSearchProvider({ baseUrl: env.LUMI_SEARCH_BASE_URL, apiKey: env.LUMI_SEARCH_API_KEY, fetchImpl: createPatientFetch({ fetchImpl: searchFetch, log }) });
+  const rawBriefingSearch = createKimiSearchProvider({
+    baseUrl: env.LUMI_SEARCH_BASE_URL,
+    apiKey: env.LUMI_SEARCH_API_KEY,
+    fetchImpl: searchFetch,
+    conservativeBilling: true,
+  });
   const evidenceStore = new InMemoryEvidenceStore(env.LUMI_EVIDENCE_CACHE_ENTRIES ?? 1_000);
   const attemptAudit = (attempt: ModelAttemptAudit): void => {
     const candidate = attempt.provider === "candidate";
@@ -322,29 +350,32 @@ function buildCloud(): CloudHandler | null {
   };
   const quiet = (): void => {};
   // 早报单独一个客户端：思考档位只影响它自己；不换备用模型，一天最多问两次
-  const briefingCacheTtl = env.LUMI_LLM_PROVIDER === "kimi" ? ("5m" as const) : undefined;
-  const briefingMetadata = { modelId: env.LUMI_LLM_MODEL, ...(briefingCacheTtl === undefined ? {} : { cacheTtl: briefingCacheTtl }) };
   const rawBriefing = measureLatency(createProviderClient({
     provider: env.LUMI_LLM_PROVIDER,
     baseUrl: env.LUMI_LLM_BASE_URL,
     apiKey: env.LUMI_LLM_API_KEY,
     model: env.LUMI_LLM_MODEL,
-    fetchImpl: patientFetch,
+    fetchImpl: modelFetch,
+    conservativeBilling: true,
     reasoning: env.LUMI_BRIEFING_REASONING_EFFORT,
     ...(briefingCacheTtl === undefined ? {} : { cache: { ttl: briefingCacheTtl } }),
   }));
   const briefingModels = createModelRouter({
-    original: budget.wrapModelAttempt(null, "background", "original", rawBriefing, { ...briefingMetadata, maxOutputTokens: env.LUMI_BRIEFING_MAX_OUTPUT_TOKENS }),
+    original: budget.wrapModelAttempt(null, "background", "original", rawBriefing, {
+      ...briefingMetadata,
+      maxOutputTokens: env.LUMI_BRIEFING_MAX_OUTPUT_TOKENS,
+      strictCostUpperBound: true,
+    }),
     onAttempt: attemptAudit,
   });
-  const briefingPolicy = moneyCostPolicy;
   const reports = createSharedReports({
     db,
     deps: { env: modelEnv, stdout: quiet, stderr: quiet, writeTrace: quiet, fetchImpl: fetch, resolveHost, signal: new AbortController().signal, now },
     model: briefingModels.forTask("final_writing"),
-    search: budget.wrapSearch(null, "background", rawSearch),
+    search: budget.wrapSearchAttempt(null, "background", rawBriefingSearch, { strictCostUpperBound: true }),
     secrets: [env.LUMI_LLM_API_KEY, env.LUMI_SEARCH_API_KEY, env.SUPABASE_SECRET_KEY],
     maxOutputTokens: env.LUMI_BRIEFING_MAX_OUTPUT_TOKENS,
+    monthlyBudget: briefingMonthlyBudget,
     ...(briefingPolicy === undefined ? {} : {
       price: {
         actual: (response) => actualModelMicros(briefingPolicy, "original", briefingMetadata.modelId, briefingCacheTtl, response),
@@ -463,6 +494,8 @@ function buildCloud(): CloudHandler | null {
     research: lean ? "lean" : "steps",
     number_every_days: env.LUMI_NUMBER_EVERY_DAYS,
     briefing: env.LUMI_BRIEFING_UTC_HOUR !== undefined,
+    briefing_monthly_limit_micros: BRIEFING_MONTHLY_LIMIT_MICROS,
+    briefing_first_round_micros: briefingFirstRound,
     // 填了 off、当成没填的变量
     off,
   }));

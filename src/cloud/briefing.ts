@@ -2,7 +2,7 @@ import type { ModelClient, ModelResponse } from "../agent/index.js";
 import { isCallNotSent } from "../billing/call-boundary.js";
 import { gatherNews, writeLeanReport, type GatherResult, type LeanCall, type LeanResult } from "../daily/index.js";
 import { ModelHttpError, ModelResponseError } from "../model/index.js";
-import { localDate } from "../pa/clock.js";
+import { beijingDate } from "../pa/clock.js";
 import type { Report } from "../schemas/index.js";
 import type { SearchProvider } from "../tools/index.js";
 import { BudgetError } from "./budget.js";
@@ -77,7 +77,7 @@ function reasonOf(gathered: GatherResult, written: LeanResult): string {
 export async function writeBriefing(options: BriefingOptions): Promise<BriefingOutcome> {
   const startedAt = options.now();
   const started = performance.now();
-  const day = localDate(startedAt);
+  const day = beijingDate(startedAt);
   const maxOutputTokens = options.maxOutputTokens ?? DEFAULT_OUTPUT_TOKENS;
   const signal = AbortSignal.any([options.signal, AbortSignal.timeout(TOTAL_MS)]);
 
@@ -87,11 +87,14 @@ export async function writeBriefing(options: BriefingOptions): Promise<BriefingO
     resolveHost: options.resolveHost,
     now: startedAt,
     signal: AbortSignal.any([signal, AbortSignal.timeout(GATHER_MS)]),
-    auditTaskId: `daily:${day}`,
+    auditTaskId: `briefing:${day}:search`,
   });
+  // 月账本或既有额度在中途拒绝时，前面搜到的材料也不能拿来发布一份残缺早报。
+  const budgetStop = gathered.searchErrors.find((error) => error instanceof BudgetError);
+  const writable = budgetStop === undefined ? gathered : { ...gathered, materials: [] };
   const written = await writeLeanReport({
     model: options.model,
-    materials: gathered.materials,
+    materials: writable.materials,
     date: day,
     userId: "me",
     signal,
@@ -99,13 +102,14 @@ export async function writeBriefing(options: BriefingOptions): Promise<BriefingO
     maxOutputTokens,
     callTimeoutMs: CALL_MS,
     remainingMs: () => TOTAL_MS - (performance.now() - started),
+    auditTaskId: (attempt) => `briefing:${day}:${attempt}`,
   });
 
   const { report, calls } = written;
   const stats = report.meta.stats;
   stats.durationMs = Math.round(performance.now() - started);
   const ok = report.status !== "failed" && report.cards.length > 0;
-  const reason = reasonOf(gathered, written);
+  const reason = reasonOf(writable, written);
   const micros = options.price === undefined ? null : costMicros(options.price, gathered, calls, written.error, maxOutputTokens);
   const unknown = calls.filter((call) => call.response === null && !notSent(written.error)).length;
   const line = [
@@ -121,6 +125,10 @@ export async function writeBriefing(options: BriefingOptions): Promise<BriefingO
     `用时 ${String(Math.round(stats.durationMs / 1000))} 秒`,
     ...(ok && reason.length > 0 ? [`说明：${reason}`] : []),
   ].join("，");
-  const errorCode = ok ? null : gathered.materials.length === 0 ? "no_material" : written.error !== undefined ? "model_error" : "write_error";
+  const errorCode = ok
+    ? null
+    : budgetStop instanceof BudgetError
+      ? `budget_${budgetStop.reason}`
+      : gathered.materials.length === 0 ? "no_material" : written.error !== undefined ? "model_error" : "write_error";
   return { report, errorCode, line };
 }

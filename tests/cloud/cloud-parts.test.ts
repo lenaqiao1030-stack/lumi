@@ -5,6 +5,9 @@ import { createSharedReports } from "../../src/cloud/reports.js";
 import { createDemoModel } from "../../src/demo/model.js";
 import { createDemoFetch, createDemoSearch, resolveDemoHost } from "../../src/demo/web.js";
 import { CloudClient, memoryDb, MODEL_ENV, NOW, withCloud } from "../helpers/cloud-harness.js";
+import { beijingDate } from "../../src/pa/clock.js";
+
+const BEIJING_NOW = beijingDate(NOW);
 
 const ID = "3f1c2b6a-9d4e-4f7a-8b1c-2d3e4f5a6b7c";
 const SECRET = "sb_secret_test_value_0000";
@@ -171,7 +174,7 @@ describe("P-37 真实版：数据库、额度、早报", () => {
     });
     expect(await reports.latest()).toBeNull();
     const [left, right] = await Promise.all([reports.today(), reports.today()]);
-    expect(left?.day).toBe("2026-12-22");
+    expect(left?.day).toBe(BEIJING_NOW);
     expect(right).toBe(left);
     const used = complete.mock.calls.length;
     await reports.today();
@@ -183,7 +186,7 @@ describe("P-37 真实版：数据库、额度、早报", () => {
       for (const client of clients) {
         await client.join();
         expect((await client.get("/")).body).toContain("OpenAI：研究员常说不清 Codex 做了什么决定");
-        expect((await client.get("/news")).body.match(/href="\/news\/b_2026-12-22_/g)).toHaveLength(1);
+        expect((await client.get("/news")).body.match(new RegExp(`href="/news/b_${BEIJING_NOW}_`, "g"))).toHaveLength(1);
       }
     }, { db, reports });
   });
@@ -216,7 +219,7 @@ describe("P-37 真实版：数据库、额度、早报", () => {
     const at = (time: Date, model: { complete: typeof demo.complete }, log: (text: string) => void = () => {}) =>
       createSharedReports({ db, model, search: createDemoSearch(), secrets: ["key-12345"], log, deps: { ...deps, now: () => time } });
     const good = await at(NOW, demo).today();
-    expect(good?.day).toBe("2026-12-22");
+    expect(good?.day).toBe(BEIJING_NOW);
 
     const tomorrow = new Date(NOW.getTime() + 24 * 60 * 60 * 1000);
     const logs: string[] = [];
@@ -234,7 +237,7 @@ describe("P-37 真实版：数据库、额度、早报", () => {
     const restarted = at(new Date(tomorrow.getTime() + 2 * 60 * 60 * 1000), { complete });
     expect(await restarted.today()).toBeNull();
     expect(complete.mock.calls.length).toBe(used);
-    expect((await restarted.latest())?.day).toBe("2026-12-22");
+    expect((await restarted.latest())?.day).toBe(BEIJING_NOW);
   });
 
   it("P-40: 数据库不通时不生成早报", async () => {

@@ -205,6 +205,22 @@ describe("P-62 人多时自己排队", () => {
     expect(lines.map((line) => JSON.parse(line) as unknown)).toEqual([{ event: "provider_rate_limited", kind: "model", wait_ms: wait }]);
   });
 
+  it("早报只排队和记录 429 背压，不在同一次调用内自动重发；普通调用仍重发", async () => {
+    const { queue, impl, replies, sent } = setup({}, 10);
+    replies.push({ status: 429, type: "rate_limit_reached_error", headers: { "retry-after": "0" } });
+    const once = queue.fetch("model", impl, { retryRateLimited: false });
+    const stopped = once("briefing");
+    await vi.runAllTimersAsync();
+    expect((await stopped).status).toBe(429);
+    expect(sent.map((item) => item.name)).toEqual(["briefing"]);
+
+    replies.push({ status: 429, type: "rate_limit_reached_error", headers: { "retry-after": "0" } });
+    const ordinary = queue.fetch("model", impl)("ordinary");
+    await vi.runAllTimersAsync();
+    expect((await ordinary).status).toBe(200);
+    expect(sent.map((item) => item.name)).toEqual(["briefing", "ordinary", "ordinary"]);
+  });
+
   it("AC-4: 一直嫌太快，对话等满 75 秒才说没排上；不记账", async () => {
     const { chat, replies } = setup({}, 100);
     replies.push(...many(50, () => ({ status: 429, type: "rate_limit_reached_error" })));

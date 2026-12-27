@@ -484,9 +484,14 @@ export function createBudget(options: BudgetOptions): Budget {
 
   /** 按真正发出去的请求体算；请求体拼不出来时，发送那一步会以「没有发出」失败并退还 */
   function measure(model: ModelClient, request: Parameters<ModelClient["complete"]>[0]): number {
-    const body = { system: request.system, messages: request.messages, tools: request.tools };
+    const body = {
+      system: request.system,
+      messages: request.messages,
+      tools: request.tools,
+      ...(request.maxOutputTokens === undefined ? {} : { maxOutputTokens: request.maxOutputTokens }),
+    };
     try {
-      return model.requestBytes?.(body) ?? bytes(body);
+      return model.requestBytes?.(request) ?? bytes(body);
     } catch {
       return bytes(body);
     }

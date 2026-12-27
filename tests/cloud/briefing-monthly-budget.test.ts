@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { ModelClient } from "../../src/agent/index.js";
-import { validateMoneyCostPolicy } from "../../src/billing/cost.js";
+import { ceilingModelMicros, validateMoneyCostPolicy } from "../../src/billing/cost.js";
 import {
   BRIEFING_MONTHLY_LIMIT_MICROS,
   briefingFirstRoundMicros,
@@ -10,7 +10,7 @@ import {
 } from "../../src/cloud/briefing-monthly-budget.js";
 import { createBudget } from "../../src/cloud/budget.js";
 import { createMemoryDb, type UsageAudit, type UsageReservationRequest } from "../../src/cloud/db.js";
-import { ModelResponseError } from "../../src/model/index.js";
+import { ModelResponseError, createModelRouter, createProviderClient, measureLatency } from "../../src/model/index.js";
 import { answer } from "../helpers/briefing-kit.js";
 
 const POLICY = validateMoneyCostPolicy({
@@ -105,6 +105,59 @@ async function reserveCost(
 }
 
 describe("全站早报北京时间自然月 10 元预算", () => {
+  it("生产同构包装链把完整请求交给计费：首轮真实请求多 1 字节就在外呼前拒绝", async () => {
+    const day = "2026-12-26";
+    const now = () => beijing(`${day}T07:00:00`);
+    const sent = vi.fn(async () => Response.json({ choices: [{ message: { content: "ok" }, finish_reason: "stop" }], usage: { prompt_tokens: 1, completion_tokens: 1 } }));
+    const raw = measureLatency(createProviderClient({ provider: "kimi", baseUrl: "https://model.example/v1", apiKey: "k", model: "m", fetchImpl: sent, cache: { ttl: "5m" } }));
+    const request = { ...modelRequest(day, "first"), system: "写早报\\\"", messages: [{ role: "user" as const, content: "长中文\\n".repeat(100) }] };
+    const actualBytes = raw.requestBytes?.(request) ?? 0;
+    const missingLimitBytes = raw.requestBytes?.({ system: request.system, messages: request.messages, tools: request.tools }) ?? 0;
+    expect(actualBytes).toBeGreaterThan(missingLimitBytes);
+    const db = createMemoryDb([], now);
+    const monthly = createBriefingMonthlyBudget({
+      db,
+      firstRoundMicros: ceilingModelMicros(POLICY, "original", "m", "5m", actualBytes, 1_800),
+      firstRoundTokens: actualBytes + 1_800 - 1,
+      pricingPolicy: POLICY.id,
+      dailyTokens: 1_000_000,
+      backgroundDailyTokens: 200_000,
+      now,
+    });
+    const budget = createBudget({ db, briefingBudget: monthly, dailyTokens: 1_000_000, backgroundDailyTokens: 200_000, modelMaxOutputTokens: 6_000, moneyCostPolicy: POLICY, now });
+    const model = createModelRouter({
+      original: budget.wrapModelAttempt(null, "background", "original", raw, { modelId: "m", cacheTtl: "5m", maxOutputTokens: 1_800, strictCostUpperBound: true }),
+    }).forTask("final_writing");
+    expect(await monthly.beforeRun(day)).toMatchObject({ allowed: true });
+    await expect(model.complete(request)).rejects.toMatchObject({ reason: "pricing" });
+    expect(sent).not.toHaveBeenCalled();
+  });
+
+  it.each(["daily", "monthly"] as const)("生产同构包装链的复试在 %s 只差 1 字节时零外呼", async (limit) => {
+    const day = "2026-12-31";
+    const now = () => beijing(`${day}T07:00:00`);
+    const sent = vi.fn(async () => Response.json({ choices: [{ message: { content: "ok" }, finish_reason: "stop" }], usage: { prompt_tokens: 1, completion_tokens: 1 } }));
+    const raw = measureLatency(createProviderClient({ provider: "kimi", baseUrl: "https://model.example/v1", apiKey: "k", model: "m", fetchImpl: sent, cache: { ttl: "5m" } }));
+    const request = { ...modelRequest(day, "retry"), system: "复试\\\"", messages: [{ role: "user" as const, content: "转义\\n".repeat(100) }] };
+    const actualBytes = raw.requestBytes?.(request) ?? 0;
+    const missingLimitBytes = raw.requestBytes?.({ system: request.system, messages: request.messages, tools: request.tools }) ?? 0;
+    const actualCost = ceilingModelMicros(POLICY, "original", "m", "5m", actualBytes, 1_800) ?? 0;
+    const missingLimitCost = ceilingModelMicros(POLICY, "original", "m", "5m", missingLimitBytes, 1_800) ?? 0;
+    expect(actualBytes).toBeGreaterThan(missingLimitBytes);
+    expect(actualCost).toBeGreaterThan(missingLimitCost);
+    const db = createMemoryDb([], now);
+    if (limit === "monthly") {
+      const old = await reserveCost(db, "2026-12-01", "leave-missing-limit-cost", BRIEFING_MONTHLY_LIMIT_MICROS - missingLimitCost);
+      await db.settleUsage(old, audit(BRIEFING_MONTHLY_LIMIT_MICROS - missingLimitCost));
+    }
+    const dailyLimit = limit === "daily" ? actualBytes + 1_800 - 1 : 1_000_000;
+    const budget = createBudget({ db, dailyTokens: 1_000_000, backgroundDailyTokens: dailyLimit, modelMaxOutputTokens: 6_000, moneyCostPolicy: POLICY, now });
+    const model = createModelRouter({
+      original: budget.wrapModelAttempt(null, "background", "original", raw, { modelId: "m", cacheTtl: "5m", maxOutputTokens: 1_800, strictCostUpperBound: true }),
+    }).forTask("final_writing");
+    await expect(model.complete(request)).rejects.toMatchObject({ reason: limit === "daily" ? "background" : "cost" });
+    expect(sent).not.toHaveBeenCalled();
+  });
   it("首轮 token 与人民币在一笔事务整包预留；任一日限不足时零子调用", async () => {
     const db = createMemoryDb([]);
     const now = () => beijing("2026-12-26T07:00:00");

@@ -252,6 +252,7 @@ function buildCloud(): CloudHandler | null {
   // 对方忙的时候等一下再试；只有真实版的模型和搜索走它
   const providers = createProviderQueue({ crowded: () => pressure.high(), concurrency: env.LUMI_PROVIDER_CONCURRENCY, rpm: env.LUMI_PROVIDER_RPM, searchQps: env.LUMI_SEARCH_QPS, log });
   const modelFetch = providers.fetch("model", fetch);
+  const briefingModelFetch = providers.fetch("model", fetch, { retryRateLimited: false });
   const patientFetch = createPatientFetch({ fetchImpl: modelFetch, log });
   const rawOriginal = measureLatency(createProviderClient({
     provider: env.LUMI_LLM_PROVIDER,
@@ -290,11 +291,12 @@ function buildCloud(): CloudHandler | null {
   const stuck = (): boolean => mainLane.paused() && !(canSwap && !candidateLane.paused());
   const shaky = (): boolean => mainLane.shaky() && !(canSwap && !candidateLane.shaky());
   const searchFetch = providers.fetch("search", fetch);
+  const briefingSearchFetch = providers.fetch("search", fetch, { retryRateLimited: false });
   const rawSearch = createKimiSearchProvider({ baseUrl: env.LUMI_SEARCH_BASE_URL, apiKey: env.LUMI_SEARCH_API_KEY, fetchImpl: createPatientFetch({ fetchImpl: searchFetch, log }) });
   const rawBriefingSearch = createKimiSearchProvider({
     baseUrl: env.LUMI_SEARCH_BASE_URL,
     apiKey: env.LUMI_SEARCH_API_KEY,
-    fetchImpl: searchFetch,
+    fetchImpl: briefingSearchFetch,
     conservativeBilling: true,
   });
   const evidenceStore = new InMemoryEvidenceStore(env.LUMI_EVIDENCE_CACHE_ENTRIES ?? 1_000);
@@ -355,7 +357,7 @@ function buildCloud(): CloudHandler | null {
     baseUrl: env.LUMI_LLM_BASE_URL,
     apiKey: env.LUMI_LLM_API_KEY,
     model: env.LUMI_LLM_MODEL,
-    fetchImpl: modelFetch,
+    fetchImpl: briefingModelFetch,
     conservativeBilling: true,
     reasoning: env.LUMI_BRIEFING_REASONING_EFFORT,
     ...(briefingCacheTtl === undefined ? {} : { cache: { ttl: briefingCacheTtl } }),

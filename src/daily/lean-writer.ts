@@ -66,6 +66,8 @@ export interface LeanWriteOptions {
   callTimeoutMs: number;
   /** 离必须结束还有多久 */
   remainingMs: () => number;
+  /** 真实共享早报给首轮和复试分开记账；本地日报沿用旧 daily 键。 */
+  auditTaskId?: (attempt: "first" | "retry") => string;
 }
 
 function clipBytes(text: string, max: number): string {
@@ -202,7 +204,7 @@ export async function writeLeanReport(options: LeanWriteOptions): Promise<LeanRe
         tools: [],
         signal: AbortSignal.any([options.signal, AbortSignal.timeout(Math.min(options.callTimeoutMs, left))]),
         maxOutputTokens: options.maxOutputTokens,
-        auditTaskId: `daily:${options.date}`,
+        auditTaskId: options.auditTaskId?.(calls.length === 1 ? "first" : "retry") ?? `daily:${options.date}`,
       });
     } catch (error) {
       // 超时、断线、额度不够：再问一次多半一样，不再花钱

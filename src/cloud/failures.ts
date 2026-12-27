@@ -1,11 +1,11 @@
 import { SearchHttpError } from "../tools/index.js";
 import { isCallNotSent, isCallRejected } from "../billing/call-boundary.js";
 import { ModelHttpError } from "../model/openai-compatible.js";
-import { localDate } from "../pa/clock.js";
+import { beijingDate } from "../pa/clock.js";
 import type { CloudDb } from "./db.js";
 
 /**
- * 对方一直坏着时，真花的可能比账上多：断线只能估，5xx 账上不记。
+ * 对方一直坏着时，普通路径的估算仍可能偏离供应商账单；早报另按完整上界记。
  * 所以同一份邀请一天坏满 20 次，当天就不再替它发请求（P-66）。
  * 次数记在内存里，重启后从用量记录里数回来，不用改数据库。
  */
@@ -39,7 +39,7 @@ export function createFailureCap(options: { db: Pick<CloudDb, "failuresOn">; now
   const readAgainAt = new Map<string, number>();
 
   function today(): string {
-    const now = localDate(options.now());
+    const now = beijingDate(options.now());
     if (now !== day) {
       day = now;
       for (const map of [subjects, counts, reading, readAgainAt]) map.clear();

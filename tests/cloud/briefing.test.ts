@@ -4,7 +4,7 @@ import { markCallRejected } from "../../src/billing/call-boundary.js";
 import { actualModelMicros, ceilingModelMicros, validateMoneyCostPolicy } from "../../src/billing/cost.js";
 import { TOTAL_MS, writeBriefing, type BriefingPrice } from "../../src/cloud/briefing.js";
 import { createBriefingSchedule, dueAt } from "../../src/cloud/briefing-schedule.js";
-import { createBudget } from "../../src/cloud/budget.js";
+import { BudgetError, createBudget } from "../../src/cloud/budget.js";
 import { createSharedReports } from "../../src/cloud/reports.js";
 import { FIRST_REQUEST_BYTES, MAX_REQUEST_BYTES } from "../../src/daily/lean-writer.js";
 import { ModelHttpError } from "../../src/model/index.js";
@@ -29,11 +29,15 @@ const beijing = (text: string): Date => new Date(`${text}+08:00`);
 const good: ModelClient["complete"] = async (request) => answer(draft(materialUrls(String(request.messages[0]?.content)), { cards: 4 }));
 
 function reportsWith(options: {
-  db?: ReturnType<typeof memoryDb>; now: () => Date; complete?: ModelClient["complete"]; hits?: SearchHit[]; log?: (text: string) => void; price?: typeof PRICE;
+  db?: ReturnType<typeof memoryDb>; now: () => Date; complete?: ModelClient["complete"]; hits?: SearchHit[];
+  search?: (query: string, options: { maxResults: number; signal: AbortSignal; auditTaskId?: string }) => Promise<SearchHit[]>;
+  log?: (text: string) => void; price?: typeof PRICE;
+  monthlyBudget?: { beforeRun(day: string): Promise<{ allowed: boolean; reason: string | null; remainingMicros: number }> };
 }) {
   return createSharedReports({
-    db: options.db ?? memoryDb(), model: { complete: options.complete ?? good }, search: { search: async () => options.hits ?? HITS },
+    db: options.db ?? memoryDb(), model: { complete: options.complete ?? good }, search: { search: options.search ?? (async () => options.hits ?? HITS) },
     secrets: ["secret-key-1"], price: options.price ?? PRICE, log: options.log,
+    ...(options.monthlyBudget === undefined ? {} : { monthlyBudget: options.monthlyBudget }),
     deps: { env: MODEL_ENV, stdout: () => {}, stderr: () => {}, writeTrace: () => {}, fetchImpl: pages().fetchImpl, resolveHost: async () => ["93.184.216.34"], signal: new AbortController().signal, now: options.now },
   });
 }
@@ -54,6 +58,64 @@ describe("P-50 线上早报", () => {
     const second = PRICE.upperBound(MAX_REQUEST_BYTES, 6000) ?? Infinity;
     expect(search + first).toBe(797_000);
     expect(search + first + second).toBe(1_523_500);
+  });
+
+  it.each(["UTC", "America/Los_Angeles"])("%s 进程时区下，北京元旦 07:00 仍只领取 2027-01-01 一次", async (zone) => {
+    const before = process.env.TZ;
+    process.env.TZ = zone;
+    try {
+      const db = memoryDb();
+      const complete = vi.fn(good);
+      const now = () => new Date("2026-12-31T23:00:00.000Z");
+      await Promise.all([
+        reportsWith({ db, now, complete }).today(),
+        reportsWith({ db, now, complete }).today(),
+      ]);
+      expect(complete).toHaveBeenCalledTimes(1);
+      expect(await db.reportState("2027-01-01")).toMatchObject({ status: "ready" });
+      expect(await db.reportState("2026-12-31")).toBeNull();
+    } finally {
+      if (before === undefined) delete process.env.TZ;
+      else process.env.TZ = before;
+    }
+  });
+
+  it("月预算不足或历史无法核清时，在第一笔搜索前失败并留下明确原因", async () => {
+    const db = memoryDb();
+    const search = vi.fn(async () => HITS);
+    const complete = vi.fn(good);
+    const lines: string[] = [];
+    await reportsWith({
+      db,
+      now: () => beijing("2026-12-23T09:00:00"),
+      search,
+      complete,
+      log: (line) => void lines.push(line),
+      monthlyBudget: { beforeRun: async () => ({ allowed: false, reason: "pricing", remainingMicros: 0 }) },
+    }).today();
+    expect(search).not.toHaveBeenCalled();
+    expect(complete).not.toHaveBeenCalled();
+    expect(await db.reportState("2026-12-23")).toMatchObject({ status: "failed", errorCode: "monthly_budget_pricing" });
+    expect(lines).toEqual(["早报没有开始：月度费用保护（pricing），剩余 0.000 元"]);
+  });
+
+  it("中途月预算被并发占走时不调用模型、不发布前面搜到的残缺材料", async () => {
+    const db = memoryDb();
+    const complete = vi.fn(good);
+    let searches = 0;
+    await reportsWith({
+      db,
+      now: () => beijing("2026-12-23T09:00:00"),
+      complete,
+      search: async () => {
+        searches += 1;
+        if (searches === 1) return HITS;
+        throw new BudgetError("cost");
+      },
+    }).today();
+    expect(searches).toBe(3);
+    expect(complete).not.toHaveBeenCalled();
+    expect(await db.reportState("2026-12-23")).toMatchObject({ status: "failed", errorCode: "budget_cost" });
   });
 
   it("AC-9: 过了钟点就写，按北京时间算当天，跨 UTC 零点前后都对", () => {
@@ -259,7 +321,7 @@ describe("P-55 早报中途抛错", () => {
     const actual = (): never => {
       throw new TypeError("secret-key-1 正文");
     };
-    const now = () => new Date(2026, 11, 23, 9);
+    const now = () => beijing("2026-12-23T09:00:00");
     expect(await reportsWith({ db, now, log: (text) => void lines.push(text), price: { ...PRICE, actual } }).today()).toBeNull();
     expect(lines).toHaveLength(1);
     expect(lines[0]).toMatch(/^早报没有生成：TypeError，用时 \d+ 秒$/);

@@ -1,6 +1,6 @@
 import type { ModelClient } from "../agent/index.js";
 import type { CliDeps } from "../cli/run.js";
-import { localDate } from "../pa/clock.js";
+import { beijingDate } from "../pa/clock.js";
 import { reportSchema } from "../schemas/index.js";
 import type { SearchProvider } from "../tools/index.js";
 import { writeBriefing, type BriefingOutcome, type BriefingPrice } from "./briefing.js";
@@ -49,6 +49,11 @@ export function createSharedReports(options: {
   /** 测试用 */
   askAgainMs?: number;
   log?: (text: string) => void;
+  /** 只有真实共享早报使用：先确认首轮整包能付，不能确认就不搜索。 */
+  monthlyBudget?: {
+    beforeRun(day: string): Promise<{ allowed: boolean; reason: string | null; remainingMicros: number }>;
+    finishRun?(day: string): Promise<boolean>;
+  };
 }): SharedReports {
   const log = options.log ?? ((): void => {});
   let cached: SharedReport | null = null;
@@ -82,7 +87,7 @@ export function createSharedReports(options: {
   });
 
   async function latest(): Promise<SharedReport | null> {
-    const today = localDate(options.deps.now());
+    const today = beijingDate(options.deps.now());
     if (cached !== null && cached.day === today) return cached;
     try {
       const found = await recent.get(today);
@@ -134,6 +139,15 @@ export function createSharedReports(options: {
     const claimed = await claim(day);
     state.forget();
     if (!claimed) return null;
+    if (options.monthlyBudget !== undefined) {
+      const decision = await options.monthlyBudget.beforeRun(day);
+      if (!decision.allowed) {
+        const code = `monthly_budget_${decision.reason ?? "unknown"}`;
+        log(`早报没有开始：月度费用保护（${decision.reason ?? "unknown"}），剩余 ${(decision.remainingMicros / 1_000_000).toFixed(3)} 元`);
+        await finish(day, "failed", "", code);
+        return null;
+      }
+    }
     const started = performance.now();
     let outcome: BriefingOutcome;
     try {
@@ -152,6 +166,13 @@ export function createSharedReports(options: {
       log(`早报没有生成：${name}，用时 ${String(Math.round((performance.now() - started) / 1000))} 秒`);
       await finish(day, "failed", "", name);
       return null;
+    } finally {
+      try {
+        await options.monthlyBudget?.finishRun?.(day);
+      } catch {
+        // 结算失败时整包预留不释放，过期任务会按完整上界保守落账。
+        log("早报费用没有即时结算，保留整包上界等待恢复");
+      }
     }
     log(redact(outcome.line));
     const content = redact(JSON.stringify(outcome.report));
@@ -169,12 +190,12 @@ export function createSharedReports(options: {
   return {
     latest,
     async todayState() {
-      const day = localDate(options.deps.now());
+      const day = beijingDate(options.deps.now());
       if (cached?.day === day) return { day, status: "ready", content: cached.content, errorCode: null, attempt: 1 };
       return state.get(day);
     },
     async today() {
-      const day = localDate(options.deps.now());
+      const day = beijingDate(options.deps.now());
       const found = await latest();
       if (found !== null && found.day === day) return found;
       if (running !== null) return running;

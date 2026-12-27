@@ -7,6 +7,8 @@ export interface KimiSearchConfig {
   baseUrl: string;
   apiKey: string;
   fetchImpl: typeof fetch;
+  /** 早报专用：HTTP 错误不等于供应商确认免单。 */
+  conservativeBilling?: boolean;
 }
 
 export class SearchHttpError extends Error {
@@ -167,6 +169,7 @@ export function createKimiSearchProvider(config: KimiSearchConfig): SearchProvid
           },
           body,
           signal: opts.signal,
+          ...(config.conservativeBilling === true ? { redirect: "error" as const } : {}),
         });
       } catch (error) {
         rethrowTransport(error, opts.signal, secret);
@@ -176,12 +179,16 @@ export function createKimiSearchProvider(config: KimiSearchConfig): SearchProvid
       try {
         raw = await response.text();
       } catch (error) {
-        if (!response.ok) throw markCallRejected(httpError(response.status, "", secret));
+        if (!response.ok) {
+          const error = httpError(response.status, "", secret);
+          throw config.conservativeBilling === true ? error : markCallRejected(error);
+        }
         rethrowTransport(error, opts.signal, secret);
       }
 
       if (!response.ok) {
-        throw markCallRejected(httpError(response.status, raw, secret));
+        const error = httpError(response.status, raw, secret);
+        throw config.conservativeBilling === true ? error : markCallRejected(error);
       }
       return parseSearchResponse(raw, secret, response.status);
     },

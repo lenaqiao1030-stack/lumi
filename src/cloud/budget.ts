@@ -4,11 +4,12 @@ import { ModelUnavailableError, isModelDown } from "../model/busy.js";
 import { ModelHttpError } from "../model/openai-compatible.js";
 import { isCallNotSent, isCallRejected, markCallNotSent } from "../billing/call-boundary.js";
 import { actualModelMicros, ceilingModelMicros, hasCacheConflict, modelMicros, reserveInputTokens, reserveModelMicros, type MoneyCostPolicy } from "../billing/cost.js";
-import { localDate } from "../pa/clock.js";
+import { beijingDate } from "../pa/clock.js";
 import type { SearchHit, SearchProvider } from "../tools/index.js";
 import { CloudDbError, type CloudDb, type UsageAudit, type UsageBlockReason, type UsageFailureAudit, type UsageGuard, type UsageReservationRequest, type UsageScope, type UsageStatus } from "./db.js";
 import { isProviderFailure, type FailureCap } from "./failures.js";
 import { waitUnlessStopped } from "./patient-fetch.js";
+import type { BriefingBundleBudget } from "./briefing-monthly-budget.js";
 
 /** 搜索接口不返回 token，用配置的等价内部单位预留；这不是供应商账单。 */
 export const SEARCH_TOKENS = 5_000;
@@ -69,12 +70,26 @@ export interface Budget {
      * hasFallback：用不了时还有别的模型接着答，被拒绝也先占着这一句，不还。
      * draft：答得不合格还会换一家重答，不合格的那份不算一句话。
      */
-    metadata?: { modelId?: string; cacheTtl?: "5m" | "1h"; maxOutputTokens?: number; hasFallback?: boolean; draft?: boolean },
+    metadata?: {
+      modelId?: string;
+      cacheTtl?: "5m" | "1h";
+      maxOutputTokens?: number;
+      hasFallback?: boolean;
+      draft?: boolean;
+      /** 早报月账本按完整请求天花板占款；缺失 usage、超时也按这笔上界结算。 */
+      strictCostUpperBound?: boolean;
+    },
   ): ModelClient;
   /** 按主模型的单价，这些要占多少钱；没有价格表是 null */
   planMicros(plan: SpendPlan): number | null;
   wrapSearch(search: SearchProvider): SearchProvider;
   wrapSearch(visitorId: string | null, scope: UsageScope, search: SearchProvider): SearchProvider;
+  wrapSearchAttempt(
+    visitorId: string | null,
+    scope: UsageScope,
+    search: SearchProvider,
+    metadata?: { strictCostUpperBound?: boolean },
+  ): SearchProvider;
 }
 
 type AtomicBudgetDb = Pick<CloudDb, "reserveUsage" | "settleUsage" | "releaseUsage" | "usageStatus"> & Partial<Pick<CloudDb, "commitMessage" | "releaseMessage">>;
@@ -95,6 +110,8 @@ export interface BudgetOptions {
   chatOutputTokens?: number;
   searchTokens?: number;
   moneyCostPolicy?: MoneyCostPolicy;
+  /** 共享早报首轮已经原子整包占款；子调用只在整包内结算。 */
+  briefingBudget?: BriefingBundleBudget;
   /** 每花一笔说一声；没有价格表时金额是 0 */
   onSpend?: (spend: { visitorId: string | null; kind: "model" | "search"; costMicros: number }) => void;
   /** 发现全站停用时说一声；每次发现都会说，由外面限次数 */
@@ -287,7 +304,7 @@ export function createBudget(options: BudgetOptions): Budget {
   let legacySpent = 0;
   let legacyKnown = false;
   async function legacyStatus(): Promise<UsageStatus> {
-    const day = localDate(options.now());
+    const day = beijingDate(options.now());
     if (legacyDay !== day) {
       legacyDay = day;
       legacySpent = 0;
@@ -307,7 +324,7 @@ export function createBudget(options: BudgetOptions): Budget {
 
   async function readStatus(db: AtomicBudgetDb, visitorId: string | null): Promise<UsageStatus> {
     return db.usageStatus(
-      localDate(options.now()),
+      beijingDate(options.now()),
       visitorId,
       options.dailyTokens,
       visitorLimit,
@@ -381,6 +398,22 @@ export function createBudget(options: BudgetOptions): Budget {
   }
 
   async function reserve(input: ReserveInput): Promise<string> {
+    const day = beijingDate(options.now());
+    if (options.briefingBudget !== undefined && input.scope === "background"
+        && input.taskKey !== undefined && new RegExp(`^briefing:${day}:(search|first)$`).test(input.taskKey)) {
+      try {
+        return await options.briefingBudget.reserveItem({
+          day,
+          taskKey: input.taskKey,
+          kind: input.kind,
+          reservedTokens: input.amount,
+          reservedCostMicros: input.costMicros,
+        });
+      } catch (error) {
+        const reason = error !== null && typeof error === "object" && "reason" in error ? error.reason : "background";
+        throw new BudgetError(typeof reason === "string" ? reason as BudgetError["reason"] : "background");
+      }
+    }
     const db = options.db;
     if (!atomic(db)) {
       const found = await legacyStatus();
@@ -389,7 +422,7 @@ export function createBudget(options: BudgetOptions): Budget {
     }
     if (await failedTooOften(input.visitorId)) throw new BudgetError("failures");
     const request: UsageReservationRequest = {
-      day: localDate(options.now()),
+      day,
       idempotencyKey: crypto.randomUUID(),
       visitorId: input.visitorId,
       scope: input.scope,
@@ -438,6 +471,10 @@ export function createBudget(options: BudgetOptions): Budget {
       options.onGuard?.({ type: "usage_overrun", at: options.now().toISOString() });
     }
     options.onSpend?.({ visitorId, kind: audit.searchRequests > 0 ? "search" : "model", costMicros: audit.actualCostMicros ?? 0 });
+    if (id.startsWith("briefing-item:") && options.briefingBudget !== undefined) {
+      await options.briefingBudget.settleItem(id, audit);
+      return;
+    }
     if (id === "legacy") {
       legacySpent = await (options.db as LegacyBudgetDb).addUsage(legacyDay, audit.actualTokens);
       return;
@@ -447,9 +484,14 @@ export function createBudget(options: BudgetOptions): Budget {
 
   /** 按真正发出去的请求体算；请求体拼不出来时，发送那一步会以「没有发出」失败并退还 */
   function measure(model: ModelClient, request: Parameters<ModelClient["complete"]>[0]): number {
-    const body = { system: request.system, messages: request.messages, tools: request.tools };
+    const body = {
+      system: request.system,
+      messages: request.messages,
+      tools: request.tools,
+      ...(request.maxOutputTokens === undefined ? {} : { maxOutputTokens: request.maxOutputTokens }),
+    };
     try {
-      return model.requestBytes?.(body) ?? bytes(body);
+      return model.requestBytes?.(request) ?? bytes(body);
     } catch {
       return bytes(body);
     }
@@ -465,6 +507,10 @@ export function createBudget(options: BudgetOptions): Budget {
 
   /** 不花钱的一次：退还预留，只留下为什么 */
   async function release(id: string, code: string, audit: UsageFailureAudit): Promise<void> {
+    if (id.startsWith("briefing-item:") && options.briefingBudget !== undefined) {
+      await options.briefingBudget.releaseItem(id, code, audit);
+      return;
+    }
     if (id === "legacy" || !atomic(options.db)) return;
     await options.db.releaseUsage(id, code, {
       ...audit,
@@ -530,19 +576,24 @@ export function createBudget(options: BudgetOptions): Budget {
     wrapModelAttempt(visitorId, scope, provider, model, metadata) {
       return {
         async complete(request) {
-          const requestBytes = measure(model, request);
           const outputCap = metadata?.maxOutputTokens ?? maxOutput;
           // 单个任务可以要求更低的输出上限，不能调高。访客这边说好了更低的，就只按那么多预留
           const outputLimit = Math.min(outputCap, request.maxOutputTokens ?? outputCap);
+          const requestBytes = measure(model, { ...request, maxOutputTokens: outputLimit });
           // 交互为输入上下文留出输出余量；共享早报使用单独的后台池。
           // 完整请求 JSON 的 UTF-8 字节数是输入 token 的天花板，包含工具 schema；预留只占一半。
-          const amount = Math.max(
+          const estimatedAmount = Math.max(
             scope === "background" ? backgroundReservation : outputLimit < maxOutput ? 0 : interactiveReservation,
             reserveInputTokens(requestBytes) + outputLimit,
           );
-          const ceilingTokens = Math.max(amount, requestBytes + outputLimit);
+          const ceilingTokens = metadata?.strictCostUpperBound === true
+            ? Math.max(1, requestBytes + outputLimit)
+            : Math.max(estimatedAmount, requestBytes + outputLimit);
+          const amount = metadata?.strictCostUpperBound === true ? ceilingTokens : estimatedAmount;
           const ceilingCostMicros = ceilingModelMicros(options.moneyCostPolicy, provider, metadata?.modelId, metadata?.cacheTtl, requestBytes, outputLimit);
-          const reservedCostMicros = reserveModelMicros(options.moneyCostPolicy, provider, metadata?.modelId, metadata?.cacheTtl, requestBytes, outputLimit);
+          const reservedCostMicros = metadata?.strictCostUpperBound === true
+            ? ceilingCostMicros
+            : reserveModelMicros(options.moneyCostPolicy, provider, metadata?.modelId, metadata?.cacheTtl, requestBytes, outputLimit);
           const reservation = await reserve({
             visitorId, scope, kind: "model", amount, taskKey: request.auditTaskId, costMicros: reservedCostMicros, signal: request.signal,
           });
@@ -550,9 +601,11 @@ export function createBudget(options: BudgetOptions): Budget {
             const response = await model.complete({ ...request, maxOutputTokens: outputLimit });
             const unusable = metadata?.draft === true && (request.check?.(response) ?? null) !== null;
             if (!unusable) await commitMessage(visitorId, request.auditTaskId);
-            const actualCostMicros = actualModelMicros(options.moneyCostPolicy, provider, metadata?.modelId, metadata?.cacheTtl, response);
+            const zeroUsage = metadata?.strictCostUpperBound === true
+              && response.usage.inputTokens + response.usage.outputTokens <= 0;
+            const actualCostMicros = zeroUsage ? null : actualModelMicros(options.moneyCostPolicy, provider, metadata?.modelId, metadata?.cacheTtl, response);
             const settledCostMicros = actualCostMicros ?? reservedCostMicros;
-            await settle(reservation, { ...modelAudit(
+            const audit = modelAudit(
               response,
               requestBytes,
               provider,
@@ -560,7 +613,14 @@ export function createBudget(options: BudgetOptions): Budget {
               settledCostMicros,
               settledCostMicros === null ? null : actualCostMicros === null ? "reserved_upper_bound"
                 : hasCacheConflict(response.usage) ? "provider_usage_worst_input" : "provider_usage_categories",
-            ), ceilingTokens, ceilingCostMicros, ...routeAudit(request.route) }, visitorId);
+            );
+            await settle(reservation, {
+              ...audit,
+              ...(zeroUsage ? { actualTokens: amount, basis: "conservative_failure_reservation" as const } : {}),
+              ceilingTokens,
+              ceilingCostMicros,
+              ...routeAudit(request.route),
+            }, visitorId);
             return response;
           } catch (error) {
             noteFailure(visitorId, error);
@@ -580,12 +640,14 @@ export function createBudget(options: BudgetOptions): Budget {
             const failedOutput = Math.min(outputLimit, FAILED_OUTPUT_TOKENS);
             const failedInput = Math.ceil(requestBytes / FAILED_BYTES_PER_TOKEN);
             await settle(reservation, { ...routeAudit(request.route), ...failureAudit({
-              amount: estimated ? failedInput + failedOutput : amount,
+              amount: metadata?.strictCostUpperBound === true ? amount : estimated ? failedInput + failedOutput : amount,
               requestBytes,
               provider,
               error,
               search: false,
-              reservedCostMicros: estimated ? modelMicros(options.moneyCostPolicy, provider, metadata?.modelId, metadata?.cacheTtl, failedInput, failedOutput) : reservedCostMicros,
+              reservedCostMicros: metadata?.strictCostUpperBound === true
+                ? reservedCostMicros
+                : estimated ? modelMicros(options.moneyCostPolicy, provider, metadata?.modelId, metadata?.cacheTtl, failedInput, failedOutput) : reservedCostMicros,
               modelId: metadata?.modelId,
               cacheTtl: metadata?.cacheTtl,
               pricingPolicy: options.moneyCostPolicy?.id,
@@ -598,6 +660,9 @@ export function createBudget(options: BudgetOptions): Budget {
     },
     wrapSearch(first: SearchProvider | string | null, second?: UsageScope, third?: SearchProvider): SearchProvider {
       const { visitorId, scope, search } = searchArgs(first, second, third);
+      return budget.wrapSearchAttempt(visitorId, scope, search);
+    },
+    wrapSearchAttempt(visitorId, scope, search, metadata) {
       return {
         async search(query, opts) {
           const reservedCostMicros = options.moneyCostPolicy?.searchMaxMicros ?? null;
@@ -606,7 +671,7 @@ export function createBudget(options: BudgetOptions): Budget {
           });
           try {
             const results = await search.search(query, opts);
-            if (results.length === 0) {
+            if (results.length === 0 && metadata?.strictCostUpperBound !== true) {
               // 没有结果，对方不收钱
               await release(reservation, "search_no_result", { requestBytes: Buffer.byteLength(query), billing: "no_result", provider: "search", searchRequests: 1 });
               return results;

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { localDateString } from "../../src/cli/research.js";
-import { createClock, localDate, localNineAm } from "../../src/pa/index.js";
+import { beijingDate, createClock, localDate, localNineAm } from "../../src/pa/clock.js";
 
 describe("clock", () => {
   it("AC-6: createClock 等于 realNow 加偏移;localNineAm 回到本地 09:00;localDate 与 localDateString 相同", () => {
@@ -34,6 +34,19 @@ describe("clock", () => {
       const day = String(sample.getDate()).padStart(2, "0");
       expect(localDate(sample)).toBe(localDateString(sample));
       expect(localDate(sample)).toBe(`${year}-${month}-${day}`);
+    }
+  });
+
+  it.each(["UTC", "America/Los_Angeles"])("%s 进程时区下北京时间元旦仍归 2027-01-01", (zone) => {
+    const before = process.env.TZ;
+    process.env.TZ = zone;
+    try {
+      expect(beijingDate(new Date("2026-12-31T23:00:00.000Z"))).toBe("2027-01-01");
+      expect(beijingDate(new Date("2027-01-01T15:59:59.999Z"))).toBe("2027-01-01");
+      expect(beijingDate(new Date("2027-01-01T16:00:00.000Z"))).toBe("2027-01-02");
+    } finally {
+      if (before === undefined) delete process.env.TZ;
+      else process.env.TZ = before;
     }
   });
 });

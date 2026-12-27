@@ -21,6 +21,7 @@ const providerConfigSchema = z.strictObject({
     .optional(),
   /** DeepSeek 的 JSON 模式：提示词里要写到 JSON；写不成时可能回一串空格，由格式检查接住 */
   json: z.boolean().optional(),
+  conservativeBilling: z.boolean().optional(),
 });
 
 export interface ProviderClientConfig extends z.input<typeof providerConfigSchema> {
@@ -44,6 +45,7 @@ export function createProviderClient(input: ProviderClientConfig): ModelClient {
     ...(input.reasoning === undefined ? {} : { reasoning: input.reasoning }),
     ...(input.cache === undefined ? {} : { cache: input.cache }),
     ...(input.json === undefined ? {} : { json: input.json }),
+    ...(input.conservativeBilling === undefined ? {} : { conservativeBilling: input.conservativeBilling }),
   });
   if (!parsed.success) invalid("供应商模型配置不合法");
   const config = parsed.data;
@@ -66,6 +68,7 @@ export function createProviderClient(input: ProviderClientConfig): ModelClient {
     model: config.model,
     fetchImpl: input.fetchImpl,
     outputTokenField: config.provider === "kimi" ? "max_completion_tokens" : "max_tokens",
+    conservativeBilling: config.conservativeBilling,
   };
   if (config.reasoning === "off") {
     options.thinkingMode = "disabled";

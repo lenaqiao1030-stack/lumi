@@ -7,6 +7,7 @@ import { createMemoryDb, type CloudDb, type UsageReservationRequest } from "../.
 import { createSharedReports } from "../../src/cloud/reports.js";
 import { createDemoFetch, createDemoSearch, resolveDemoHost } from "../../src/demo/web.js";
 import { MODEL_ENV, NOW } from "../helpers/cloud-harness.js";
+import { beijingDate } from "../../src/pa/clock.js";
 
 const ID = "3f1c2b6a-9d4e-4f7a-8b1c-2d3e4f5a6b7c";
 
@@ -435,7 +436,7 @@ describe("P-43 原子预算、早报与用量证据", () => {
     expect(left).toBeNull();
     expect(right).toBeNull();
     expect(complete).toHaveBeenCalledTimes(1);
-    expect(await make().todayState()).toMatchObject({ day: "2026-12-22", status: "failed", errorCode: "model_error" });
+    expect(await make().todayState()).toMatchObject({ day: beijingDate(NOW), status: "failed", errorCode: "model_error" });
     await make().today();
     expect(complete).toHaveBeenCalledTimes(1);
   });

@@ -235,7 +235,7 @@ export interface ProviderQueueOptions {
 
 export interface ProviderQueue {
   /** 包一层：排到了才发。对方嫌太快就按它说的等，再排 */
-  fetch(kind: "model" | "search", impl: typeof fetch): typeof fetch;
+  fetch(kind: "model" | "search", impl: typeof fetch, behavior?: { retryRateLimited?: boolean }): typeof fetch;
   visitor(): Turns;
   /** 有人正在等回答 */
   talking(): boolean;
@@ -258,7 +258,7 @@ export function createProviderQueue(options: ProviderQueueOptions): ProviderQueu
   /** 一次也没发，或发了被挡回来：都不花钱 */
   const stop = (refused: boolean, error: Error): Error => (refused ? markCallRejected(error) : markCallNotSent(error));
 
-  function queued(kind: "model" | "search", impl: typeof fetch): typeof fetch {
+  function queued(kind: "model" | "search", impl: typeof fetch, behavior: { retryRateLimited?: boolean } = {}): typeof fetch {
     const gate = kind === "model" ? model : search;
     return async (input, init) => {
       const turn = current.getStore() ?? turnOf(2);
@@ -284,6 +284,7 @@ export function createProviderQueue(options: ProviderQueueOptions): ProviderQueu
           if (!tooFast) return new Response(raw, { status: response.status, headers: response.headers });
           limited = Math.min(MAX_ASKED_MS, askedWaitMs(response.headers) ?? Math.max(1_000, Math.min(MAX_GUESS_MS, gate.nextWindowMs())));
           options.log(JSON.stringify({ event: "provider_rate_limited", kind, wait_ms: Math.round(limited) }));
+          if (behavior.retryRateLimited === false) return new Response(raw, { status: response.status, headers: response.headers });
         } finally {
           done(limited);
         }

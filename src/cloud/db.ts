@@ -147,6 +147,14 @@ export interface UsageStatus {
   tooManyFailures?: true;
 }
 
+export interface BriefingBudgetStatus {
+  state: "available" | "cost" | "pricing";
+  period: string;
+  spentMicros: number;
+  heldMicros: number;
+  remainingMicros: number;
+}
+
 export interface CloudDb {
   inviteOpen(code: string): Promise<boolean>;
   joinInvite(code: string, tokenHash: string): Promise<string | null>;
@@ -196,6 +204,8 @@ export interface CloudDb {
     visitorTrialLimit?: number,
     backgroundTrialLimit?: number,
   ): Promise<UsageStatus>;
+  /** 北京时间自然月的全站早报专用人民币账本；历史金额不完整时返回 pricing。 */
+  briefingBudgetStatus(day: string, firstRoundMicros: number): Promise<BriefingBudgetStatus>;
   /** 这一天对方坏了几次（断线、超时、5xx），同一份邀请合在一起数；subject 是这份邀请的代号 */
   failuresOn(visitorId: string, day: string): Promise<{ subject: string; count: number }>;
   /** 最近几天的早报，新的在前；失败记录也会返回，供产品明确标注。 */
@@ -272,6 +282,13 @@ const usageStatusRow = z.object({
   cost_held_micros: z.number().optional(),
   guard_type: z.string().nullable().optional(),
   guard_at: z.string().nullable().optional(),
+});
+const briefingBudgetStatusRow = z.object({
+  state: z.enum(["available", "cost", "pricing"]),
+  period: z.string().regex(/^\d{4}-\d{2}$/),
+  spent_micros: z.number().int().nonnegative(),
+  held_micros: z.number().int().nonnegative(),
+  remaining_micros: z.number().int().nonnegative(),
 });
 const subjectRow = z.object({ invites: z.object({ cost_subject: z.string().nullable() }) });
 const saveFilesRow = z.object({
@@ -522,6 +539,19 @@ export function createSupabaseDb(options: {
         ...(typeof row.guard_type === "string" ? { guard: { type: row.guard_type, at: row.guard_at ?? null } } : {}),
       };
     },
+    async briefingBudgetStatus(day, firstRoundMicros) {
+      const row = await call("查早报月额度", briefingBudgetStatusRow, "POST", "rpc/briefing_budget_status", {
+        p_day: day,
+        p_first_round_micros: firstRoundMicros,
+      });
+      return {
+        state: row.state,
+        period: row.period,
+        spentMicros: row.spent_micros,
+        heldMicros: row.held_micros,
+        remainingMicros: row.remaining_micros,
+      };
+    },
     async failuresOn(visitorId, day) {
       const owners = await call("查邀请", z.array(subjectRow), "GET", `visitors?select=invites(cost_subject)&id=${eq(visitorId)}`);
       const subject = owners[0]?.invites.cost_subject ?? null;
@@ -593,6 +623,21 @@ interface MemoryReservation {
   providerFailure: boolean;
 }
 
+const BRIEFING_MONTHLY_LIMIT_MICROS = 10_000_000;
+const briefingTask = (taskKey: string | undefined): { day: string; phase: string } | null => {
+  const match = /^briefing:(\d{4}-\d{2}-\d{2}):(bundle|search|first|retry)$/.exec(taskKey ?? "");
+  return match === null || match[1] === undefined || match[2] === undefined ? null : { day: match[1], phase: match[2] };
+};
+const historicalBriefingDay = (taskKey: string | undefined): string | null => {
+  const match = /^(?:daily|briefing):(\d{4}-\d{2}-\d{2})(?::(?:bundle|search|first|retry))?$/.exec(taskKey ?? "");
+  return match?.[1] ?? null;
+};
+
+function daysInMonth(day: string): number {
+  const [year, month] = day.split("-").map(Number);
+  return new Date(Date.UTC(year ?? 0, month ?? 0, 0)).getUTCDate();
+}
+
 /** 内存版记下的数和反馈，按「访客:日期」「访客:回复」放；测试从这里看 */
 export interface MemorySignals {
   days: Map<string, VisitorDay & { opened: boolean; tookMs: number[] }>;
@@ -650,16 +695,41 @@ export function createMemoryDb(
     for (const item of reservations.values()) {
       if (item.state === "released") continue;
       const charged = item.state === "settled" ? (item.audit?.actualTokens ?? item.input.reservedTokens) : item.input.reservedTokens;
-      trialGlobal += charged;
-      if (item.input.scope === "background") trialBackground += charged;
-      else trialInteractive += charged;
-      if (visitorId !== null && item.input.visitorId === visitorId) trialVisitor += charged;
+      const monthlyBriefing = briefingTask(item.input.taskKey) !== null;
+      if (!monthlyBriefing) {
+        trialGlobal += charged;
+        if (item.input.scope === "background") trialBackground += charged;
+        else trialInteractive += charged;
+        if (visitorId !== null && item.input.visitorId === visitorId) trialVisitor += charged;
+      }
       if (item.input.day !== day) continue;
       dailyGlobal += charged;
       if (item.input.scope === "background") dailyBackground += charged;
       if (visitorId !== null && item.input.visitorId === visitorId) dailyVisitor += charged;
     }
     return { dailyGlobal, dailyVisitor, dailyBackground, trialGlobal, trialInteractive, trialVisitor, trialBackground };
+  };
+
+  const briefingCosts = (period: string): { unknown: boolean; spent: number; held: number } => {
+    let unknown = false;
+    let spent = 0;
+    let held = 0;
+    for (const item of reservations.values()) {
+      const day = historicalBriefingDay(item.input.taskKey);
+      if (day?.slice(0, 7) !== period || item.state === "released") continue;
+      const reserved = item.input.reservedCostMicros;
+      const actual = item.audit?.actualCostMicros;
+      if (item.state === "reserved") {
+        if (reserved === null || reserved === undefined) unknown = true;
+        else held += reserved;
+      } else if (actual === null || actual === undefined) {
+        if (reserved === null || reserved === undefined) unknown = true;
+        else spent += reserved;
+      } else {
+        spent += actual;
+      }
+    }
+    return { unknown, spent, held };
   };
 
   const db: CloudDb = {
@@ -819,13 +889,29 @@ export function createMemoryDb(
         return { state: "idempotency" };
       }
       const current = totals(input.day, input.visitorId);
+      const dedicated = briefingTask(input.taskKey);
+      if (dedicated !== null) {
+        const cost = input.reservedCostMicros;
+        const month = briefingCosts(dedicated.day.slice(0, 7));
+        if (cost === null || cost === undefined || cost <= 0 || input.pricingPolicy === null || input.pricingPolicy === undefined || month.unknown) {
+          return { state: "pricing" };
+        }
+        const after = month.spent + month.held + cost;
+        if (after > BRIEFING_MONTHLY_LIMIT_MICROS) return { state: "cost" };
+        if (dedicated.phase === "retry") {
+          const dayNumber = Number(dedicated.day.slice(8, 10));
+          const futureDays = Math.max(0, daysInMonth(dedicated.day) - dayNumber);
+          const futureReserve = Math.floor(BRIEFING_MONTHLY_LIMIT_MICROS / daysInMonth(dedicated.day)) * futureDays;
+          if (BRIEFING_MONTHLY_LIMIT_MICROS - after < futureReserve) return { state: "cost" };
+        }
+      }
       const trialGlobalLimit = input.trialGlobalLimit ?? input.globalLimit;
       const interactiveTrialLimit = input.interactiveTrialLimit ?? trialGlobalLimit;
       const visitorTrialLimit = input.visitorTrialLimit ?? input.visitorLimit;
       const backgroundTrialLimit = input.backgroundTrialLimit ?? input.backgroundLimit;
-      if (current.dailyGlobal + input.reservedTokens > input.globalLimit || current.trialGlobal + input.reservedTokens > trialGlobalLimit) return { state: "global" };
+      if (current.dailyGlobal + input.reservedTokens > input.globalLimit || (dedicated === null && current.trialGlobal + input.reservedTokens > trialGlobalLimit)) return { state: "global" };
       if (input.scope === "interactive" && current.trialInteractive + input.reservedTokens > interactiveTrialLimit) return { state: "global" };
-      if (input.scope === "background" && (current.dailyBackground + input.reservedTokens > input.backgroundLimit || current.trialBackground + input.reservedTokens > backgroundTrialLimit)) return { state: "background" };
+      if (input.scope === "background" && (current.dailyBackground + input.reservedTokens > input.backgroundLimit || (dedicated === null && current.trialBackground + input.reservedTokens > backgroundTrialLimit))) return { state: "background" };
       if (input.visitorId !== null && (current.dailyVisitor + input.reservedTokens > input.visitorLimit || current.trialVisitor + input.reservedTokens > visitorTrialLimit)) return { state: "visitor" };
       const id = crypto.randomUUID();
       reservations.set(id, { id, input, state: "reserved", audit: null, errorCode: null, subject: input.visitorId === null ? null : (byId(input.visitorId)?.code ?? input.visitorId), providerFailure: false });
@@ -886,6 +972,18 @@ export function createMemoryDb(
             ? "background"
             : "available";
       return { state, globalRemaining, visitorRemaining, backgroundRemaining, trialGlobalRemaining, trialInteractiveRemaining, trialVisitorRemaining, trialBackgroundRemaining };
+    },
+    async briefingBudgetStatus(day, firstRoundMicros) {
+      const period = day.slice(0, 7);
+      const cost = briefingCosts(period);
+      const remainingMicros = Math.max(0, BRIEFING_MONTHLY_LIMIT_MICROS - cost.spent - cost.held);
+      return {
+        state: cost.unknown ? "pricing" : remainingMicros < firstRoundMicros ? "cost" : "available",
+        period,
+        spentMicros: cost.spent,
+        heldMicros: cost.held,
+        remainingMicros,
+      };
     },
     async recentReports() {
       return [...reports.values()]

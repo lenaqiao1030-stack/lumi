@@ -11,7 +11,7 @@ import { MAIN_PAUSE_MAX_MS, MAIN_PAUSE_MS, createLane, createModelRouter, create
 import { createKimiSearchProvider } from "../tools/index.js";
 import { accessFromEnv } from "./access.js";
 import { modelAttemptLog } from "./attempt-log.js";
-import { createBriefingSchedule } from "./briefing-schedule.js";
+import { MORNING_UTC_HOUR, PREPARE_MINUTES, startBriefingTimer } from "./briefing-schedule.js";
 import { DEFAULT_OUTPUT_TOKENS } from "./briefing.js";
 import { BRIEFING_MONTHLY_LIMIT_MICROS, briefingFirstRoundMicros, briefingFirstRoundTokens, createBriefingMonthlyBudget } from "./briefing-monthly-budget.js";
 import { BudgetError, SEARCH_TOKENS, createBudget } from "./budget.js";
@@ -370,7 +370,10 @@ function buildCloud(): CloudHandler | null {
     }),
     onAttempt: attemptAudit,
   });
+  const morningBriefing = env.LUMI_BRIEFING_UTC_HOUR === MORNING_UTC_HOUR;
   const reports = createSharedReports({
+    // 备稿后紧急关闭调度并重启，也不能把当天的稿件或失败状态提前公开。
+    publishUtcHour: morningBriefing || env.LUMI_BRIEFING_UTC_HOUR === undefined ? MORNING_UTC_HOUR : undefined,
     db,
     deps: { env: modelEnv, stdout: quiet, stderr: quiet, writeTrace: quiet, fetchImpl: fetch, resolveHost, signal: new AbortController().signal, now },
     model: briefingModels.forTask("final_writing"),
@@ -387,10 +390,9 @@ function buildCloud(): CloudHandler | null {
     }),
     log,
   });
+  let stopBriefing: (() => void) | undefined;
   if (env.LUMI_BRIEFING_UTC_HOUR !== undefined) {
-    const schedule = createBriefingSchedule({ utcHour: env.LUMI_BRIEFING_UTC_HOUR, now, reports });
-    void schedule.tick();
-    setInterval(() => void schedule.tick(), 5 * 60 * 1000).unref();
+    stopBriefing = startBriefingTimer({ utcHour: env.LUMI_BRIEFING_UTC_HOUR, now, reports });
   } else {
     log("真实版早报调度未开启；打开邀请或看板不会触发早报费用");
   }
@@ -403,6 +405,7 @@ function buildCloud(): CloudHandler | null {
   const modelNames = [...new Set([env.LUMI_LLM_PROVIDER, ...(rawCandidate === null ? [] : [candidateProvider])])].map((name) => PROVIDER_NAMES[name]);
   const signals = createSignals({ db, now, log });
   const handler = createCloudHandler({
+    morningReports: morningBriefing ? reports : undefined,
     db,
     signals,
     budget,
@@ -496,6 +499,7 @@ function buildCloud(): CloudHandler | null {
     research: lean ? "lean" : "steps",
     number_every_days: env.LUMI_NUMBER_EVERY_DAYS,
     briefing: env.LUMI_BRIEFING_UTC_HOUR !== undefined,
+    ...(morningBriefing ? { briefing_publish_utc_hour: MORNING_UTC_HOUR, briefing_prepare_minutes: PREPARE_MINUTES } : {}),
     briefing_monthly_limit_micros: BRIEFING_MONTHLY_LIMIT_MICROS,
     briefing_first_round_micros: briefingFirstRound,
     // 填了 off、当成没填的变量
@@ -504,6 +508,7 @@ function buildCloud(): CloudHandler | null {
   const close = handler.close;
   return Object.assign(handler, {
     async close() {
+      stopBriefing?.();
       round?.stop();
       await close();
       // 断开的那几笔可能这时才开始记账

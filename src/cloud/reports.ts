@@ -4,6 +4,7 @@ import { beijingDate } from "../pa/clock.js";
 import { reportSchema } from "../schemas/index.js";
 import type { SearchProvider } from "../tools/index.js";
 import { writeBriefing, type BriefingOutcome, type BriefingPrice } from "./briefing.js";
+import { dueAt } from "./briefing-schedule.js";
 import type { CloudDb, SharedReport, SharedReportState } from "./db.js";
 
 /** 全站每天只真实生成一份早报，所有访客共用。 */
@@ -19,7 +20,9 @@ const ASK_AGAIN_MS = 15_000;
 export interface SharedReports {
   latest(): Promise<SharedReport | null>;
   /** 今天的早报：没有就生成，正在生成就等它。没生成成功返回 null，当天不再试 */
-  today(): Promise<SharedReport | null>;
+  today(mayStart?: () => boolean): Promise<SharedReport | null>;
+  /** 备稿期间，连已经存进访客历史的当日记录也先不展示。 */
+  hiddenFromDay?(): string | undefined;
   /** 供真实版明确区分：尚未执行、生成中、失败、成功。 */
   todayState(): Promise<SharedReportState | null>;
 }
@@ -27,6 +30,8 @@ export interface SharedReports {
 export function reportIdOf(report: SharedReport): string {
   return `${report.day}-ai`;
 }
+
+export function sharedBriefingId(day: string): string { return `b_${day}_lumi`; }
 
 function usable(content: string): boolean {
   try {
@@ -46,6 +51,8 @@ export function createSharedReports(options: {
   /** 单次输出上限，含思考 */
   maxOutputTokens?: number;
   price?: BriefingPrice;
+  /** 当天成稿和状态在这个 UTC 钟点才对访客可见；未配置则即时展示。 */
+  publishUtcHour?: number;
   /** 测试用 */
   askAgainMs?: number;
   log?: (text: string) => void;
@@ -54,18 +61,26 @@ export function createSharedReports(options: {
     beforeRun(day: string): Promise<{ allowed: boolean; reason: string | null; remainingMicros: number }>;
     finishRun?(day: string): Promise<boolean>;
   };
-}): SharedReports {
+}): SharedReports & { preparationState(): Promise<SharedReportState | null> } {
   const log = options.log ?? ((): void => {});
   let cached: SharedReport | null = null;
+  let previous: SharedReport | null = null;
   let running: Promise<SharedReport | null> | null = null;
   const askAgainMs = options.askAgainMs ?? ASK_AGAIN_MS;
+
+  function beforePublication(now: Date): boolean {
+    return options.publishUtcHour !== undefined && now < dueAt(now, options.publishUtcHour);
+  }
+
   /** 每次打开页面都要看早报：同一天、15 秒内问过的就不再问数据库 */
   function remember<T>(ask: (day: string) => Promise<T>): { get(day: string): Promise<T>; forget(): void } {
-    let kept: { day: string; at: number; value: Promise<T> } | null = null;
+    let kept: { key: string; at: number; value: Promise<T> } | null = null;
     return {
       get(day) {
-        if (kept !== null && kept.day === day && performance.now() - kept.at < askAgainMs) return kept.value;
-        const mine = { day, at: performance.now(), value: ask(day) };
+        // 另一实例可能刚写完，到发布时不能沿用备稿期的空结果。
+        const key = beforePublication(options.deps.now()) ? `${day}:early` : day;
+        if (kept !== null && kept.key === key && performance.now() - kept.at < askAgainMs) return kept.value;
+        const mine = { key, at: performance.now(), value: ask(day) };
         kept = mine;
         // 没问到的不留着
         mine.value.catch(() => {
@@ -78,7 +93,13 @@ export function createSharedReports(options: {
       },
     };
   }
-  const recent = remember(async () => (await options.db.recentReports()).find((report) => usable(report.content)));
+  const recent = remember(async (through) => {
+    const rows = options.publishUtcHour === undefined
+      ? await options.db.recentReports()
+      : await options.db.recentReports(through);
+    // 兼容不支持日期过滤的旧存储，发布边界也在本层验证。
+    return rows.find((report) => report.day <= through && usable(report.content));
+  });
   const state = remember(async (day): Promise<SharedReportState | null> => {
     if (options.db.reportState !== undefined) return options.db.reportState(day);
     const found = (await options.db.recentReports()).find((report) => report.day === day);
@@ -86,16 +107,33 @@ export function createSharedReports(options: {
     return { day, status: usable(found.content) ? "ready" : "failed", content: found.content, errorCode: usable(found.content) ? null : "unknown", attempt: 1 };
   });
 
-  async function latest(): Promise<SharedReport | null> {
-    const today = beijingDate(options.deps.now());
-    if (cached !== null && cached.day === today) return cached;
+  async function latest(now: Date, includeDraft: boolean): Promise<SharedReport | null> {
+    const today = beijingDate(now);
+    const hideToday = !includeDraft && beforePublication(now);
+    if (!hideToday && cached?.day === today) return cached;
+    if (cached !== null && cached.day < today && (!previous || cached.day > previous.day)) previous = cached;
     try {
-      const found = await recent.get(today);
-      if (found !== undefined) cached = found;
+      const through = hideToday ? beijingDate(new Date(now.getTime() - 86_400_000)) : today;
+      const found = await recent.get(through);
+      if (found?.day === today) cached = found;
+      else if (found && (!previous || found.day > previous.day)) previous = found;
     } catch {
       /* 读不到就用手上这份 */
     }
-    return cached;
+    if (!hideToday && cached?.day === today) return cached;
+    return previous !== null && previous.day < today ? previous : null;
+  }
+
+  async function preparationState(): Promise<SharedReportState | null> {
+    const day = beijingDate(options.deps.now());
+    if (cached?.day === day) return { day, status: "ready", content: cached.content, errorCode: null, attempt: 1 };
+    const found = await state.get(day);
+    // 重启后调度已读到成稿，即使发布时数据库暂时断开，也可直接展示。
+    if (options.publishUtcHour !== undefined && found?.status === "ready" && found.day === day && usable(found.content)) {
+      if (cached && cached.day < day && (!previous || cached.day > previous.day)) previous = cached;
+      cached = { day, content: found.content };
+    }
+    return found;
   }
 
   /** 先记下「今天试过了」再开始，中途重启也算数；记不上就不生成 */
@@ -188,17 +226,22 @@ export function createSharedReports(options: {
   }
 
   return {
-    latest,
-    async todayState() {
-      const day = beijingDate(options.deps.now());
-      if (cached?.day === day) return { day, status: "ready", content: cached.content, errorCode: null, attempt: 1 };
-      return state.get(day);
+    latest: () => latest(options.deps.now(), false),
+    hiddenFromDay() {
+      const at = options.deps.now();
+      return beforePublication(at) ? beijingDate(at) : undefined;
     },
-    async today() {
-      const day = beijingDate(options.deps.now());
-      const found = await latest();
+    preparationState,
+    async todayState() {
+      return beforePublication(options.deps.now()) ? null : preparationState();
+    },
+    async today(mayStart) {
+      const now = options.deps.now();
+      const day = beijingDate(now);
+      const found = await latest(now, true);
       if (found !== null && found.day === day) return found;
       if (running !== null) return running;
+      if (mayStart && !mayStart()) return null;
       running = generate(day)
         .finally(() => {
           running = null;

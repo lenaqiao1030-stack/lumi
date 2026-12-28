@@ -23,7 +23,7 @@ import { createFileStore, type FsLike } from "../store/index.js";
 import type { SearchProvider } from "../tools/index.js";
 import { CloudDbConflictError, type CloudDb, type LoadedFiles, type SharedReport } from "./db.js";
 import { TALK_FILE, mergeTalk } from "./merge-talk.js";
-import { reportIdOf, type SharedReports } from "./reports.js";
+import { reportIdOf, sharedBriefingId, type SharedReports } from "./reports.js";
 
 /** 一位访客的 Lumi：数据先放内存，改动随后存进数据库；下次打开从数据库读回来。 */
 
@@ -328,7 +328,7 @@ export async function openCloudSession(options: SessionOptions): Promise<CloudSe
     const file = store.read("briefings", briefingsFileSchema, { version: 1, items: [] });
     if (file.items.some((item) => item.date === report.day && item.reportId !== null)) return;
     const record = {
-      id: newBriefingId(report.day, Math.random),
+      id: sharedBriefingId(report.day),
       userId: "me",
       date: report.day,
       reportId,
@@ -430,6 +430,7 @@ export async function openCloudSession(options: SessionOptions): Promise<CloudSe
         void options.db.releaseMessage?.(options.visitorId, key).catch(() => {});
       },
       newsWriting: () => newsWriting,
+      newsHiddenFrom: options.reports.hiddenFromDay,
       newsOff: options.newsOff,
       modelNames: options.modelNames,
     },

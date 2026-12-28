@@ -208,8 +208,8 @@ export interface CloudDb {
   briefingBudgetStatus(day: string, firstRoundMicros: number): Promise<BriefingBudgetStatus>;
   /** 这一天对方坏了几次（断线、超时、5xx），同一份邀请合在一起数；subject 是这份邀请的代号 */
   failuresOn(visitorId: string, day: string): Promise<{ subject: string; count: number }>;
-  /** 最近几天的早报，新的在前；失败记录也会返回，供产品明确标注。 */
-  recentReports(): Promise<SharedReport[]>;
+  /** 默认含失败和生成中记录。按发布日查询时，先筛选截至该日的成稿，再取最近几份。 */
+  recentReports(readyThrough?: string): Promise<SharedReport[]>;
   saveReport(report: SharedReport): Promise<void>;
   claimReport(day: string, leaseExpiresAt: string): Promise<boolean>;
   finishReport(day: string, status: "ready" | "failed", content: string, errorCode: string | null): Promise<void>;
@@ -560,8 +560,10 @@ export function createSupabaseDb(options: {
         `usage_reservations?select=id&day=${eq(day)}&${whose}&audit->>providerFailure=eq.true&limit=100`);
       return { subject: subject ?? visitorId, count: rows.length };
     },
-    async recentReports() {
-      const rows = await call("读早报", z.array(reportRow), "GET", "shared_reports?select=day,content,status,error_code,attempt,lease_expires_at&order=day.desc&limit=5");
+    async recentReports(readyThrough) {
+      const filter = readyThrough === undefined ? "" : `&status=eq.ready&day=lte.${encodeURIComponent(readyThrough)}`;
+      const rows = await call("读早报", z.array(reportRow), "GET",
+        `shared_reports?select=day,content,status,error_code,attempt,lease_expires_at${filter}&order=day.desc&limit=5`);
       return rows.map((row) => ({ day: row.day, content: row.content }));
     },
     async saveReport(report) {
@@ -985,8 +987,9 @@ export function createMemoryDb(
         remainingMicros,
       };
     },
-    async recentReports() {
+    async recentReports(readyThrough) {
       return [...reports.values()]
+        .filter((row) => readyThrough === undefined || (row.status === "ready" && row.day <= readyThrough))
         .sort((a, b) => b.day.localeCompare(a.day))
         .slice(0, 5)
         .map(({ day, content }) => ({ day, content }));

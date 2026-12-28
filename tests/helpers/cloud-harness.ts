@@ -130,6 +130,7 @@ export async function withCloud(
     search?: SearchProvider;
     dailyTokens?: number;
     reports?: SharedReports;
+    morningBriefing?: boolean;
     evidenceStore?: EvidenceStore;
     onModelTask?: (task: ModelTask) => void;
     env?: Record<string, string | undefined>;
@@ -177,6 +178,7 @@ export async function withCloud(
   const budget = createBudget({ db, dailyTokens: options.dailyTokens ?? 1_000_000, now, onSpend: (spend) => round.spent(spend) });
   const signals = createSignals({ db, now, log: options.log ?? (() => {}) });
   const handler = createCloudHandler({
+    morningReports: options.morningBriefing ? options.reports ?? NO_REPORTS : undefined,
     db,
     signals,
     budget,

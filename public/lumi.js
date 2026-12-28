@@ -66,9 +66,11 @@
   /** 服务器自己的毛病（5xx）和断线一样，过一会儿会好 */
   const down = (res) => res === null || res.status >= 500;
   /** 取一页；断了、太久没回都返回 null。带上版本号，没变就只回一句 204 */
-  async function getPage(url, seen = "") {
+  async function getPage(url, seen = "", briefing = false) {
     try {
-      const res = await fetch(url, { signal: AbortSignal.timeout(20000), headers: seen === "" ? {} : { "x-lumi-seen": seen } });
+      const headers = seen === "" ? {} : { "x-lumi-seen": seen };
+      if (briefing) headers["x-lumi-briefing"] = "1";
+      const res = await fetch(url, { signal: AbortSignal.timeout(20000), headers });
       return { res, html: await res.text() };
     } catch {
       return { res: null, html: "" };
@@ -945,6 +947,44 @@
   const pageName = doc.body.dataset.page || "";
   const onBoard = pageName === "board" && location.pathname === "/";
   let field = null;
+
+  // 真实版北京早 7 点只问一次。只换早报，不动输入框和弹窗；没有 WebGL 时也能用。
+  let readingBriefing = false;
+  if (!demo && (onBoard || location.pathname === "/news") && doc.querySelector('meta[name="lumi-briefing-utc-hour"][content="23"]')) {
+    // 按服务端给出的剩余时间等，避免设备钟快几秒就错过整天。只有旧页才按设备 UTC 推算。
+    const day = 86400000;
+    const start = Date.now();
+    const delay = Number(doc.querySelector('meta[name="lumi-briefing-wait-ms"]')?.getAttribute("content") || NaN);
+    const local = new Date(start).setUTCHours(23, 0, 0, 0);
+    let at = Number.isInteger(delay) && delay >= 0 && delay <= day ? start + delay : local > start ? local : local + day;
+    let timer = 0;
+    const check = async () => {
+      clearTimeout(timer);
+      if (doc.hidden) return;
+      const now = Date.now();
+      const due = now >= at;
+      if (due) at += (Math.floor((now - at) / day) + 1) * day;
+      timer = setTimeout(check, at - now);
+      if (!due) return;
+      readingBriefing = true;
+      const { res, html } = await getPage(location.pathname, seenOf(doc), true);
+      readingBriefing = false;
+      if (!res?.ok || res.status === 204 || !html) return;
+      const fresh = new DOMParser().parseFromString(html, "text/html");
+      const selector = onBoard ? "main .news" : "main > ul";
+      const block = fresh.querySelector(selector);
+      const old = doc.querySelector(selector);
+      if (!block || fresh.body.dataset.page !== pageName || old?.outerHTML === block.outerHTML) return;
+      const body = old?.querySelector(".news-body");
+      const content = block.querySelector(".news-body");
+      if (body && content) body.replaceWith(doc.importNode(content, true));
+      else if (old) old.replaceWith(doc.importNode(block, true));
+      else doc.querySelector(onBoard ? ".col-r" : "main")?.append(doc.importNode(block, true));
+    };
+    doc.addEventListener("visibilitychange", check);
+    addEventListener("pageshow", check);
+    check();
+  }
 
   /* ---------- 整页的对话：停在最新一条 ---------- */
   if (isChatPage && !demo && doc.querySelector(".chat-top") !== null) {
@@ -2549,7 +2589,7 @@ void main(){
       look();
     });
     doc.addEventListener("visibilitychange", () => {
-      if (!doc.hidden) look();
+      if (!doc.hidden && (!readingBriefing || live || missed || performance.now() < until)) look();
     });
     doc.addEventListener("click", (event) => {
       if (doc.querySelector("body > .lumi-cloud-bar") === null) return;

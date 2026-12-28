@@ -253,6 +253,7 @@ export interface CliDeps {
     saveFirst?: () => Promise<boolean>;
     /** 今天的早报正在写 */
     newsWriting?: () => boolean;
+    newsHiddenFrom?: () => string | undefined;
     /** 没配早报钟点：看板不放早报这张卡，只留往期入口 */
     newsOff?: boolean;
     /** 用户的话会发给哪几家的模型；「关于 Lumi」里写明 */

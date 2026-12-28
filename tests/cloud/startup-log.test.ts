@@ -163,6 +163,18 @@ describe("P-65 可以不填的变量填 off 等于没填", () => {
     expect(asked().filter((url) => url.includes("shared_report"))).toEqual([]);
   });
 
+  it.each([["22:44:59", false], ["22:45:00", true]] as const)("AC-1: UTC %s 真实入口按北京时刻备稿并保留月上限", async (at, due) => {
+    vi.useFakeTimers({ now: new Date(`2026-12-31T${at}Z`), toFake: ["Date"] });
+    try {
+      const lines = await start({ LUMI_BRIEFING_UTC_HOUR: "23", LUMI_BRIEFING_MAX_OUTPUT_TOKENS: "1800", TZ: "UTC" });
+      expect(config(lines)).toMatchObject({ briefing: true, briefing_publish_utc_hour: 23, briefing_prepare_minutes: 15,
+        briefing_monthly_limit_micros: 10_000_000, briefing_first_round_micros: 511_400 });
+      expect(asked().some((url) => url.includes("shared_report"))).toBe(due);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("AC-1: 没关的时候会去领早报，证明上一条不是空的", async () => {
     vi.useFakeTimers({ now: new Date("2026-12-24T05:00:00Z"), toFake: ["Date"] });
     try {

@@ -3,6 +3,9 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { ICON_LINKS } from "../page/icon.js";
 import type { AppRequest, AppResponse } from "../server/handler.js";
 import type { CloudAccess } from "./access.js";
+import { refreshBriefing } from "./briefing-refresh.js";
+import { dueAt, MORNING_UTC_HOUR } from "./briefing-schedule.js";
+import type { SharedReports } from "./reports.js";
 import type { Budget } from "./budget.js";
 import type { CloudDb, Visitor } from "./db.js";
 import { CODE_ELSEWHERE, endedVisit, exitedVisit, holdsOther, removeByRecovery, seeDemo, sendInviteEnded } from "./ended.js";
@@ -37,6 +40,8 @@ const LOCAL_ORIGIN = `http://${LOCAL_HOST}`;
 const DEMO_ONLY = new Set(["/demo", "/clock", "/briefings/generate", SEE_DEMO_PATH]);
 
 export interface CloudOptions {
+  /** 只在真实版早 7 点发布时，让已打开的页面到点检查一次。 */
+  morningReports?: Pick<SharedReports, "latest">;
   db: CloudDb;
   budget: Pick<Budget, "open" | "status">;
   /** quiet：不是访客自己来的，不更新「最近来过」 */
@@ -119,8 +124,13 @@ function withSeen(html: string, seen: string): string {
 }
 
 /** 脚本地址带上内容的指纹：一百 KB 的脚本只下载一次，换了版本马上用新的。顺便放上图标 */
-function withScript(html: string, version: string | undefined): string {
-  const page = html.replace("</head>", `${ICON_LINKS}</head>`);
+function withScript(html: string, version: string | undefined, started?: Date): string {
+  let marker = "";
+  if (started !== undefined) {
+    const wait = dueAt(started, MORNING_UTC_HOUR).getTime() - started.getTime();
+    marker = `<meta name="lumi-briefing-utc-hour" content="23"><meta name="lumi-briefing-wait-ms" content="${String(wait > 0 ? wait : wait + 86400000)}">`;
+  }
+  const page = html.replace("</head>", `${ICON_LINKS}${marker}</head>`);
   return version === undefined ? page : page.replace('src="/assets/lumi.js"', `src="/assets/lumi.js?v=${version}"`);
 }
 
@@ -322,6 +332,7 @@ export function createCloudHandler(options: CloudOptions): CloudHandler {
   }
 
   async function visit(visitor: Visitor, token: string, secure: boolean, publicOrigin: string, req: IncomingMessage, res: ServerResponse): Promise<void> {
+    const started = options.morningReports ? options.now() : undefined;
     const method = (req.method ?? "GET").toUpperCase();
     const path = req.url ?? "/";
     const pathname = path.split("?")[0] ?? "/";
@@ -451,7 +462,7 @@ export function createCloudHandler(options: CloudOptions): CloudHandler {
       if (session.storageStatus() === "saving") await session.flush();
       availability ??= await options.budget.status(visitor.id, "interactive");
       const bar = cloudBar(Math.max(0, left), availability, session.storageStatus());
-      const shown = withBar(withScript(response.body, assets("lumi.js")?.version), bar);
+      const shown = withBar(withScript(response.body, assets("lumi.js")?.version, started), bar);
       const last = entry as Entry | null;
       send(res, response.status, { ...out, ...waitHeader() }, mark === undefined || last === null || response.status !== 200 ? shown : withSeen(shown, seenOf(last, path, mark, bar)));
     } finally {
@@ -517,6 +528,18 @@ export function createCloudHandler(options: CloudOptions): CloudHandler {
       // 只是看的，15 秒内问过就不再问；要改东西、说话的每次都问
       const find = facts !== null && method === "GET" ? facts.visitor : options.db.findVisitor;
       const visitor = token !== null ? await find(hashToken(token)) : null;
+      if (method === "GET" && (pathname === "/" || pathname === "/news") && first(req.headers["x-lumi-briefing"]) === "1") {
+        if (!visitor || !options.morningReports || !(await acquire())) return send(res, 204, HTML, "");
+        let leave: (() => void) | undefined;
+        try {
+          leave = await options.pressure?.enter(1);
+          const html = await refreshBriefing(pathname, options.now(), visitor.id, options.db, options.morningReports);
+          return send(res, html === null ? 204 : 200, HTML, html ?? "");
+        } finally {
+          leave?.();
+          release();
+        }
+      }
       const known = visitor === null && token !== null ? ((await options.access?.byToken(hashToken(token))) ?? null) : null;
       const ended = known === null || known.state === "open" ? null : { id: known.id, why: known.state };
       if (code !== undefined) {

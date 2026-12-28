@@ -547,6 +547,7 @@ export async function runServe(deps: CliDeps): Promise<number> {
     guideStart: deps.hosted !== undefined,
     newsForYou: deps.hosted !== undefined,
     newsWriting: deps.hosted?.newsWriting,
+    newsHiddenFrom: deps.hosted?.newsHiddenFrom,
     newsOff: deps.hosted?.newsOff,
     modelNames: deps.hosted?.modelNames,
     tooManyFailures: deps.hosted?.tooManyFailures,

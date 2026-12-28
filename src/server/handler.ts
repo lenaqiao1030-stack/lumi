@@ -97,6 +97,8 @@ export interface HandlerContext {
   guideStart?: boolean;
   /** 真实版传入:今天的早报是不是正在写 */
   newsWriting?: () => boolean;
+  /** 备稿期间不展示这个北京日期起的记录。 */
+  newsHiddenFrom?: () => string | undefined;
   /** 真实版没开早报时传 true:看板不放早报这张卡;有往期才留一个入口 */
   newsOff?: boolean;
   /** 真实版：用户的话会发给哪几家的模型 */
@@ -238,7 +240,9 @@ function byNewest(items: readonly Briefing[]): Briefing[] {
 export function createHandler(ctx: HandlerContext): (req: AppRequest) => Promise<AppResponse> {
   function readBriefings(): Briefing[] {
     const file = ctx.store.read("briefings", briefingsFileSchema, { version: 1, items: [] });
-    return byNewest(ownBriefings(file.items, ctx.userId));
+    const from = ctx.newsHiddenFrom?.();
+    const mine = ownBriefings(file.items, ctx.userId);
+    return byNewest(from === undefined ? mine : mine.filter((item) => item.date < from));
   }
 
   function loadReport(reportId: string | null): Report | null {
@@ -426,7 +430,8 @@ export function createHandler(ctx: HandlerContext): (req: AppRequest) => Promise
     // 早报关着、今天也没有：看板上不放这张卡，往期从 /news 看
     if (ctx.newsOff === true && readBriefings()[0]?.date !== localDate(ctx.clock.now())) return { body: null, drawer: "", bubble: true };
     if (ctx.newsWriting?.() === true) return writingNews(query);
-    const latest = readBriefings()[0];
+    const items = readBriefings();
+    const latest = ctx.newsHiddenFrom?.() ? items.find((item) => item.reportId !== null) : items[0];
     if (latest === undefined) return { body: newsParagraph(COPY.newsEmpty), drawer: "", bubble: true };
     const report = loadReport(latest.reportId);
     if (report === null || latest.reportId === null) {
